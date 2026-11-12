@@ -902,6 +902,7 @@ func (s *Server) routes(siteFS fs.FS) {
 						r.Delete("/{repoSlug}", s.handleRemoveRepo)
 						r.Get("/{repoSlug}/removal-preview", s.handleGetRepositoryRemovalPreview)
 						r.Get("/{repoSlug}", s.handleGetRepo)
+						s.managedRoutes(r)
 						r.Get("/{repoSlug}/releases", s.handleListReleases)
 						r.Post("/{repoSlug}/releases/{releaseID}/divergence", s.handleResolveReleaseDivergence)
 						r.Post("/{repoSlug}/releases/{releaseID}/clients", s.handleAddReleaseClient)
