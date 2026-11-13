@@ -14,6 +14,7 @@ export interface RemediationUnit {
   vulns: string[]
   upgrade_level: 'patch' | 'minor' | 'major'
   direct_packages?: { name: string; version: string; recommended_version?: string }[]
+  toolchain?: { id: string; fingerprint: string; node_version: string; npm_version: string }
 }
 export interface RemediationModule {
   manifest: string
@@ -35,7 +36,7 @@ export interface RemediationJob {
     artifact?: {
       sha256: string
       changes: { path: string; before_sha256: string; after_sha256: string }[]
-      units: { id: string; updates: { name: string; from: string; to: string }[] }[]
+      units: { id: string; updates: { name: string; from: string; to: string }[]; toolchain?: RemediationUnit['toolchain'] }[]
       verification: { dependency_files_consistent: boolean; selected_vulns_addressed: boolean; no_introduced_vulns: boolean }[]
     }
   }

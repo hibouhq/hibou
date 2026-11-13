@@ -46,6 +46,18 @@ var workloadControllerCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		images := make(map[string]bool, len(managed.Profiles))
+		for _, profile := range managed.Profiles {
+			images[profile.Image] = true
+		}
+		if len(images) != len(workloadConfig.Images) {
+			return errors.New("workload image allowlist differs from the approved toolchain catalog")
+		}
+		for _, image := range workloadConfig.Images {
+			if !images[image] {
+				return errors.New("workload image allowlist differs from the approved toolchain catalog")
+			}
+		}
 		runner, err := workload.NewRunner(workloadConfig, client, broker)
 		if err != nil {
 			return err

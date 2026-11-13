@@ -798,6 +798,8 @@ definitions:
         items:
           type: string
         type: array
+      toolchain:
+        $ref: '#/definitions/toolchain.Selection'
       upgrade_level:
         type: string
       version_targets:
@@ -821,6 +823,8 @@ definitions:
         items:
           $ref: '#/definitions/remediation.VersionTarget'
         type: array
+      toolchain:
+        $ref: '#/definitions/toolchain.Selection'
       updates:
         items:
           $ref: '#/definitions/remediation.Update'
@@ -5558,6 +5562,21 @@ definitions:
       created_at:
         type: string
       reason:
+        type: string
+    type: object
+  toolchain.Selection:
+    properties:
+      fingerprint:
+        type: string
+      id:
+        type: string
+      input_sha256:
+        additionalProperties:
+          type: string
+        type: object
+      node_version:
+        type: string
+      npm_version:
         type: string
     type: object
   uuid.NullUUID:
@@ -10928,9 +10947,10 @@ paths:
       - remediation
   /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/capabilities:
     get:
-      description: Reports opt-in Kubernetes execution readiness for the exact configured
-        image/toolchain/mirror profile and caller permissions. Historical runtime-controller
-        heartbeats cannot enable it. No dependency tools run in the API process.
+      description: Reports opt-in Kubernetes execution readiness for the exact approved
+        toolchain catalog/mirror and caller permissions. Repository constraints select
+        a pinned profile per module. Historical single-profile controller heartbeats
+        cannot enable it. No dependency tools run in the API process.
       parameters:
       - description: Forge provider
         in: path

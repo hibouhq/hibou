@@ -159,7 +159,7 @@ func (q *Queries) RemediationControllerAvailable(ctx context.Context) (bool, err
 }
 
 func (q *Queries) RemediationControllerReady(ctx context.Context, profile string) (bool, error) {
-	if !strings.HasPrefix(profile, "kubernetes-v1:") {
+	if !strings.HasPrefix(profile, "kubernetes-v2:") {
 		return false, errors.New("an approved Kubernetes workload profile is required")
 	}
 	var ready bool

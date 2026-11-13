@@ -45,7 +45,11 @@ func TestManagedPreparationDoesNotNeedNativeTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := ManagedInput{BaseSHA: sha, Operation: "prepare", Tool: Tool{Path: filepath.Join(t.TempDir(), "does-not-exist")}}
+	profiles := managedTestProfiles()
+	for i := range profiles {
+		profiles[i].NPMPath = filepath.Join(t.TempDir(), "does-not-exist")
+	}
+	input := ManagedInput{BaseSHA: sha, Operation: "prepare", Profiles: profiles}
 	result, err := PrepareManagedModules(t.Context(), root, input, snapshot, npmMatchFixture)
 	if err != nil || len(result.Modules) != 1 || result.Modules[0].Unit == nil {
 		t.Fatalf("data-only discovery tried to execute a tool: %+v %v", result, err)

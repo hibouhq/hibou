@@ -137,7 +137,7 @@ spec:
          constraint to accommodate RuntimeClass-injected Pod defaults. */}}
     - expression: >-
         variables.c.name == 'workload' &&
-        variables.c.image == {{ $root.Values.workload.image | toJson }} &&
+        variables.c.image in {{ include "hibou.workloadImages" $root }} &&
         variables.c.imagePullPolicy == 'IfNotPresent' &&
         variables.c.command == ['/usr/local/bin/hibou', 'workload-execute'] &&
         (!has(variables.c.args) || size(variables.c.args) == 0) &&

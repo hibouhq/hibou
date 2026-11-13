@@ -1,16 +1,18 @@
 package workload
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
 
 func TestConfigFromEnvResourcesAndDeadline(t *testing.T) {
 	f := setup(t)
+	images, _ := json.Marshal(f.cfg.Images)
 	for k, v := range map[string]string{
 		"HIBOU_WORKLOAD_NAMESPACE":            f.cfg.Namespace,
 		"HIBOU_WORKLOAD_CONTROLLER_NAMESPACE": f.cfg.ControllerNamespace,
-		"HIBOU_WORKLOAD_IMAGE":                f.cfg.Image,
+		"HIBOU_WORKLOAD_IMAGES":               string(images),
 		"HIBOU_WORKLOAD_RUNTIME_CLASS":        f.cfg.RuntimeClass,
 		"HIBOU_WORKLOAD_RUNTIME_VALIDATED":    "true",
 		"HIBOU_WORKLOAD_SERVICE_ACCOUNT":      f.cfg.ServiceAccount,

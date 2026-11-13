@@ -15,11 +15,13 @@ import (
 
 func chartValues() map[string]any {
 	return map[string]any{
-		"hibou":              map[string]any{"baseURL": "https://hibou.internal"},
-		"managedRemediation": map[string]any{"enabled": true, "registry": map[string]any{"url": "https://mirror.internal/npm"}, "profile": map[string]any{"npmVersion": "11.0.0", "nodeVersion": "22.0.0"}},
+		"hibou": map[string]any{"baseURL": "https://hibou.internal"},
+		"managedRemediation": map[string]any{"enabled": true, "registry": map[string]any{"url": "https://mirror.internal/npm"}, "profiles": []any{
+			map[string]any{"id": "node22-npm11", "image": "mirror.internal/workload@sha256:" + strings.Repeat("a", 64), "npmVersion": "11.0.0", "nodeVersion": "22.0.0", "npmPath": "/usr/local/bin/npm", "nodePath": "/usr/local/bin/node", "toolPath": "/usr/local/bin:/usr/bin:/bin"},
+			map[string]any{"id": "node24-npm12", "image": "mirror.internal/workload@sha256:" + strings.Repeat("b", 64), "npmVersion": "12.0.0", "nodeVersion": "v24.0.0", "npmPath": "/opt/node/bin/npm", "nodePath": "/opt/node/bin/node", "toolPath": "/opt/node/bin:/usr/bin:/bin"},
+		}},
 		"workload": map[string]any{
 			"enabled": true, "runtimeValidated": true, "runtimeClassName": "sandbox",
-			"image":    "mirror.internal/workload@sha256:" + strings.Repeat("a", 64),
 			"caBundle": "-----BEGIN CERTIFICATE-----\npublic-test-ca\n-----END CERTIFICATE-----",
 			"tls":      map[string]any{"existingSecret": "operator-broker-tls"},
 		},
@@ -132,7 +134,7 @@ func TestChartSecureDeploymentAndAdmission(t *testing.T) {
 				e := v.(map[string]any)
 				env[e["name"].(string)] = e["value"]
 			}
-			if env["HIBOU_WORKLOAD_NAMESPACE"] != "security-test-hibou-workloads" || env["HIBOU_WORKLOAD_CONTROLLER_NAMESPACE"] != "application" || env["HIBOU_WORKLOAD_BROKER_URL"] != "https://security-test-hibou-workload-controller.application.svc:8443" || env["HIBOU_REMEDIATION_NPM_VERSION"] != "11.0.0" {
+			if env["HIBOU_WORKLOAD_NAMESPACE"] != "security-test-hibou-workloads" || env["HIBOU_WORKLOAD_CONTROLLER_NAMESPACE"] != "application" || env["HIBOU_WORKLOAD_BROKER_URL"] != "https://security-test-hibou-workload-controller.application.svc:8443" || env["HIBOU_REMEDIATION_PROFILES"] == nil {
 				t.Fatal("controller environment contract mismatch")
 			}
 		case "ValidatingAdmissionPolicy":

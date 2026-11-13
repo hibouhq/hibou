@@ -18,6 +18,8 @@ import (
 	"deps.dev/util/resolve"
 	"deps.dev/util/semver"
 	purl "github.com/package-url/packageurl-go"
+
+	"github.com/hibouhq/hibou/internal/toolchain"
 )
 
 type npmManifest struct {
@@ -77,7 +79,9 @@ func (b NPMBackend) Validate(u Unit) error {
 	for _, file := range u.RequiredFiles {
 		switch filepath.Base(file) {
 		case ".nvmrc", ".node-version", ".tool-versions":
-			return errors.New("this runtime pin format needs a validated toolchain-profile adapter")
+			if u.Toolchain == nil {
+				return errors.New("runtime pin requires committed toolchain-profile selection")
+			}
 		case ".npmrc":
 			return errors.New("repository npmrc requires an approved registry-configuration adapter")
 		}
@@ -291,6 +295,9 @@ func (b NPMBackend) strictCheck(ctx context.Context, root string, u Unit) error 
 	for _, file := range u.RequiredFiles {
 		relative, err := filepath.Rel(module, file)
 		if err != nil || !safePath(filepath.ToSlash(relative)) {
+			if err == nil && toolchain.RuntimeFile(filepath.Base(file)) && u.Toolchain != nil {
+				continue
+			}
 			return errors.New("npm verification requires a complete module boundary")
 		}
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
@@ -422,6 +429,21 @@ func readNPMProject(root string, u Unit, tool Tool) ([]npmPackage, error) {
 	if err != nil {
 		return nil, err
 	}
+	if u.Toolchain != nil {
+		files := map[string][]byte{u.Manifest: data}
+		for _, file := range u.RequiredFiles {
+			if toolchain.RuntimeFile(filepath.Base(file)) {
+				pin, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+				if err != nil {
+					return nil, err
+				}
+				files[file] = pin
+			}
+		}
+		if err := toolchain.Check(files, u.Manifest, tool.RuntimeVersionOutput, tool.VersionOutput); err != nil {
+			return nil, err
+		}
+	}
 	lockData, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(u.Lockfile)))
 	if err != nil {
 		return nil, err
@@ -437,16 +459,13 @@ func parseNPMProject(data, lockData []byte, tool Tool) ([]npmPackage, error) {
 	if len(manifest.Workspaces) != 0 && string(manifest.Workspaces) != "null" {
 		return nil, errors.New("npm workspaces require a separately validated adapter")
 	}
-	if (len(manifest.DevEngines) > 0 && string(manifest.DevEngines) != "null") || (len(manifest.Volta) > 0 && string(manifest.Volta) != "null") {
-		return nil, errors.New("devEngines/Volta pins need a validated toolchain-profile adapter")
+	if err := toolchain.Check(map[string][]byte{"package.json": data}, "package.json", tool.RuntimeVersionOutput, tool.VersionOutput); err != nil {
+		return nil, err
 	}
 	for _, configuration := range []json.RawMessage{manifest.Overrides, manifest.Resolutions} {
 		if len(configuration) > 0 && string(configuration) != "null" && string(configuration) != "{}" {
 			return nil, errors.New("dependency overrides/resolutions require a separately validated adapter")
 		}
-	}
-	if manifest.PackageManager != "" && manifest.PackageManager != "npm@"+tool.VersionOutput {
-		return nil, errors.New("installed npm does not match the repository packageManager pin")
 	}
 	for _, requirements := range []map[string]string{manifest.Dependencies, manifest.DevDependencies, manifest.OptionalDependencies, manifest.PeerDependencies} {
 		for name, constraint := range requirements {
@@ -455,14 +474,6 @@ func parseNPMProject(data, lockData []byte, tool Tool) ([]npmPackage, error) {
 			}
 			if _, err := semver.NPM.ParseConstraint(constraint); err != nil {
 				return nil, fmt.Errorf("non-registry dependency %s is not supported by this adapter", name)
-			}
-		}
-	}
-	for name, version := range map[string]string{"npm": tool.VersionOutput, "node": strings.TrimPrefix(tool.RuntimeVersionOutput, "v")} {
-		if constraint := manifest.Engines[name]; constraint != "" {
-			parsed, err := semver.NPM.ParseConstraint(constraint)
-			if err != nil || version == "" || !parsed.Match(version) {
-				return nil, fmt.Errorf("installed %s does not satisfy the repository engines constraint", name)
 			}
 		}
 	}
@@ -533,7 +544,7 @@ func (b NPMBackend) PrepareMetadata(ctx context.Context, repository, sha, manife
 		return Unit{}, err
 	}
 	for _, file := range u.RequiredFiles {
-		if name := path.Base(file); name != "package.json" && name != "package-lock.json" {
+		if name := path.Base(file); name != "package.json" && name != "package-lock.json" && !toolchain.RuntimeFile(name) {
 			return Unit{}, errors.New("managed npm metadata requires an independent module without repository manager/runtime controls")
 		}
 	}

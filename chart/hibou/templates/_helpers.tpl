@@ -26,7 +26,25 @@
 {{- join "," $names -}}
 {{- end -}}
 
+{{- define "hibou.workloadImages" -}}
+{{- $images := list -}}
+{{- range .Values.managedRemediation.profiles -}}
+{{- $images = append $images .image -}}
+{{- end -}}
+{{- $images | uniq | sortAlpha | toJson -}}
+{{- end -}}
+
 {{- define "hibou.validateWorkload" -}}
+{{- if or (hasKey .Values.workload "image") (hasKey .Values.managedRemediation "profile") -}}
+{{- fail "workload.image and managedRemediation.profile are retired; migrate to managedRemediation.profiles" -}}
+{{- end -}}
+{{- $ids := dict -}}
+{{- range .Values.managedRemediation.profiles -}}
+{{- if or (not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" .id)) (hasKey $ids .id) -}}
+{{- fail "managedRemediation.profiles requires unique valid profile IDs" -}}
+{{- end -}}
+{{- $_ := set $ids .id true -}}
+{{- end -}}
 {{- if .Values.workload.enabled -}}
 {{- if not (semverCompare ">=1.33.0-0 <1.37.0-0" .Capabilities.KubeVersion.Version) -}}
 {{- fail "workload supports Kubernetes 1.33-1.36 only; hostUsers:false support must be operator-qualified" -}}
@@ -44,14 +62,19 @@
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$" .Values.workload.image) -}}
-{{- fail "workload.image must be an offline-ready image pinned by sha256 digest" -}}
-{{- end -}}
 {{- if or (not .Values.workload.runtimeValidated) (not .Values.workload.runtimeClassName) -}}
 {{- fail "workload.runtimeClassName and workload.runtimeValidated=true require operator sandbox/user namespace qualification" -}}
 {{- end -}}
-{{- if and .Values.managedRemediation.enabled (or (not .Values.managedRemediation.profile.npmVersion) (not .Values.managedRemediation.profile.nodeVersion) (not .Values.managedRemediation.profile.npmPath) (not .Values.managedRemediation.profile.nodePath) (not .Values.managedRemediation.profile.toolPath)) -}}
-{{- fail "managedRemediation.profile.npmVersion and nodeVersion must identify the exact preinstalled workload image profile" -}}
+{{- if and .Values.managedRemediation.enabled (or (eq (len .Values.managedRemediation.profiles) 0) (gt (len .Values.managedRemediation.profiles) 32)) -}}
+{{- fail "managedRemediation.profiles requires one to 32 approved toolchain profiles" -}}
+{{- end -}}
+{{- range .Values.managedRemediation.profiles -}}
+{{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$" .image) -}}
+{{- fail "managedRemediation.profiles images must be pinned by sha256 digest" -}}
+{{- end -}}
+{{- if or (not .npmPath) (not .nodePath) (not .toolPath) (not .npmVersion) (not .nodeVersion) -}}
+{{- fail "managedRemediation.profiles requires explicit paths and exact preinstalled tool versions" -}}
+{{- end -}}
 {{- end -}}
 {{- if and .Values.managedRemediation.enabled (not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" .Values.managedRemediation.registry.url)) -}}
 {{- fail "managedRemediation.registry.url must identify the approved HTTPS npm mirror" -}}

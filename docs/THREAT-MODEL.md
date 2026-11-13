@@ -437,6 +437,19 @@ Cluster admission/CNI/runtime enforcement requires live operator qualification;
 unit tests, rendered manifests and successful API dry runs do not prove node
 isolation or blocked network traffic.
 
+Repositories constrain toolchain selection but cannot authorize executable
+paths/images. A bounded operator-approved catalog supplies digest-pinned images
+and exact binary identities; supported committed requirements are intersected
+per module. The selected ID/fingerprint/versions and pin-file hashes bind the
+draft and attempts, with no runtime downloads or unsatisfied-constraint fallback.
+Every per-module image must satisfy both runner and admission allowlists.
+Different modules may run different profiles, but one failed module prevents a
+ready batch artifact. Profile changes require new preparation, and legacy
+single-profile readiness cannot enable catalog-based execution. Operators must
+qualify and patch every catalog image; automatic selection is not evidence that
+an approved toolchain has no vulnerabilities or that an undeclared historical
+toolchain has been reproduced.
+
 ### Assets and boundaries
 
 - **TB-8, controller to Kubernetes:** a separate trusted controller holds narrow

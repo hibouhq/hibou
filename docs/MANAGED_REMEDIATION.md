@@ -15,18 +15,55 @@ risks and required cluster qualification. Fake API/native fixture/chart tests do
 not prove live admission, CNI or runtime enforcement.
 
 Capabilities remain unavailable and preparation/generation return HTTP 503
-unless an enabled installation has a live controller for its exact image,
-toolchain and mirror profile. Historical runtime-controller heartbeats do not
-count. Source SHA and profile are bound to drafts; changing the profile requires
+unless an enabled installation has a live controller for its exact approved
+toolchain catalog and mirror. Historical runtime-controller heartbeats do not
+count. Source SHA and catalog are bound to drafts; changing the catalog requires
 new preparation. Existing artifact read, cancellation and publication retain their
 state, verification, expiry and authorization checks independently.
 
 The controller performs committed-data discovery without native tools, then
-launches generation and a fresh verification Job. Inputs are bounded dependency
+selects a compatible approved profile for each module, then launches generation
+and a fresh verification Job using that profile. Inputs are bounded dependency
 files over an authenticated HTTPS attempt broker, not controller bind mounts or
 Git credentials. The controller independently reconstructs candidate patches and
 rechecks source hashes, versions and advisory/policy decisions before storing a
 ready artifact. A worker's `verified` flags do not authorize a patch or PR.
+Multi-module batches may use different images/versions. Every selected module
+must pass; only then are independently checked patches combined into one
+verified artifact. No partial batch is published as successful.
+
+## Repository-driven toolchain selection
+
+The pinned repository commit declares requirements; installation configuration
+only defines which toolchains are approved and available. Each supported module
+gets a deterministic profile ID, fingerprint and exact Node/npm versions in its
+draft and artifact summary. Clients cannot supply executable paths, images or
+an arbitrary profile through generation requests.
+
+The initial selector intersects `package.json`'s exact npm `packageManager`,
+Node/npm `engines`, supported `volta` and `devEngines` declarations, plus the nearest
+applicable `.nvmrc`, `.node-version` and `.tool-versions` files. Each pin-file kind
+is searched from the module directory to the repository root; all applicable
+constraints must agree. `.tool-versions` currently supports explicit Node/npm
+entries only. Dynamic aliases such as `lts/*`, external configuration inheritance,
+other managers, install expressions and unsupported platform constraints fail
+explicitly. No repository file is executed to discover versions.
+
+Selection chooses the highest compatible **approved stable** Node version, then
+npm version, then lexical profile ID to break ties. Without declarations, this
+same explicit policy chooses the highest approved stable pair; it does not
+contact upstream for `latest` or claim to reproduce an unknown historical
+toolchain. Review the selected versions before generating. Exact pins/ranges
+are never relaxed to fit the installed tools.
+
+Conflicting requirements or an absent compatible profile mark that module
+unavailable with a reason; the operator must provision/approve a compatible
+image rather than the Job installing tools. Source hashes include applicable
+ancestor pin files, which are transferred as read-only inputs. A moved pin,
+changed catalog or rebuilt/removed selected profile invalidates the draft.
+Each generation and independent verification attempt uses the same pinned
+image/profile; the generic runner and admission independently reject images
+outside the approved catalog.
 
 ## Local IDE execution
 
@@ -88,7 +125,6 @@ workload:
   namespace:
     create: true
     name: "" # default: release-derived dedicated execution namespace
-  image: registry.internal/hibou-npm@sha256:<approved-64-hex-digest>
   imagePullSecrets:
     - name: internal-oci-auth
   runtimeClassName: your-qualified-userns-compatible-runtime
@@ -104,13 +140,36 @@ managedRemediation:
     existingSecret: hibou-remediation-registry
     tokenEnabled: true
     caEnabled: true
-  profile:
-    npmPath: /usr/local/bin/npm
-    npmVersion: "<exact npm --version output>"
-    nodePath: /usr/local/bin/node
-    nodeVersion: "<exact node --version output>"
-    toolPath: /usr/local/bin:/usr/bin:/bin
+  profiles:
+    - id: node20-npm10
+      image: registry.internal/hibou-node20@sha256:<approved-64-hex-digest>
+      npmPath: /usr/local/bin/npm
+      npmVersion: "10.8.2"
+      nodePath: /usr/local/bin/node
+      nodeVersion: "v20.19.0"
+      toolPath: /usr/local/bin:/usr/bin:/bin
+    - id: node22-npm10
+      image: registry.internal/hibou-node22@sha256:<approved-64-hex-digest>
+      npmPath: /usr/local/bin/npm
+      npmVersion: "10.9.4"
+      nodePath: /usr/local/bin/node
+      nodeVersion: "v22.16.0"
+      toolPath: /usr/local/bin:/usr/bin:/bin
 ```
+
+The versions above illustrate distinct profiles, not recommended current
+versions. Supply maintained, operator-qualified images and their actual exact
+`npm --version` / `node --version` output. The catalog is bounded to 32 entries
+with unique IDs; no profile is approved implicitly.
+
+The singular `workload.image` and `managedRemediation.profile` interface is
+retired and rejected rather than silently ignored. For non-Helm deployments,
+replace `HIBOU_WORKLOAD_IMAGE` and the singular Node/npm version/path variables
+with `HIBOU_REMEDIATION_PROFILES` (the JSON catalog above) on API and controller,
+and `HIBOU_WORKLOAD_IMAGES` (JSON approved-image array) on the controller.
+The controller rejects image allowlists that differ from its catalog.
+Existing first-draft jobs must be prepared again: the readiness/catalog
+fingerprint is versioned to prevent reuse of old single-profile heartbeats.
 
 Use normal values files/`helm upgrade --install`, not plaintext credentials in
 `--set`, arbitrary Pod templates or runtime security-context overrides. The
@@ -165,7 +224,7 @@ Paths are below
 `/api/v1/orgs/{provider}/{slug}/repos/{repoSlug}/remediation`.
 These interfaces use installation-managed execution, not per-repository CI.
 
-* `GET /capabilities`: explicit execution readiness and caller permissions,
+* `GET /capabilities`: explicit catalog/controller readiness and caller permissions,
   maintenance settings and publication conditions.
 * `POST /prepare`: returns 202 when ready, or **503 after authorization with no
   enqueue** when unavailable. The

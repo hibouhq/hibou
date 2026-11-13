@@ -19,6 +19,7 @@ import (
 	"github.com/hibouhq/hibou/internal/remediation"
 	"github.com/hibouhq/hibou/internal/secretscan"
 	"github.com/hibouhq/hibou/internal/store"
+	"github.com/hibouhq/hibou/internal/toolchain"
 	"github.com/hibouhq/hibou/internal/workload"
 )
 
@@ -26,14 +27,6 @@ type ManagedWorkloadRunner interface {
 	Ready(context.Context) error
 	Run(context.Context, workload.Request) (workload.Result, error)
 	Cleanup(context.Context) error
-}
-
-func managedTool(cfg config.ManagedExecutionConfig) remediation.Tool {
-	return remediation.Tool{
-		Path: cfg.NPMPath, VersionOutput: cfg.NPMVersion, PATH: cfg.ToolPath,
-		RuntimePath: cfg.NodePath, RuntimeVersionOutput: cfg.NodeVersion,
-		RegistryOrigin: cfg.RegistryURL,
-	}
 }
 
 // RunManagedController belongs to the separately deployed controller, never
@@ -127,6 +120,11 @@ func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloa
 }
 
 func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, registry *http.Client, jobTimeout time.Duration) (returnErr error) {
+	var request remediation.ManagedInput
+	if job.State == "generating" && json.Unmarshal(job.Request, &request) == nil &&
+		len(request.Units) > 1 && len(request.Units) <= remediation.MaxUnits {
+		jobTimeout *= time.Duration(len(request.Units))
+	}
 	workCtx, cancel := context.WithTimeout(ctx, min(jobTimeout, time.Until(job.ExpiresAt)))
 	defer cancel()
 	renewDone := make(chan struct{})
@@ -209,7 +207,8 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 	if input.BaseSHA != job.BaseSHA || input.Profile != cfg.Profile() {
 		return nil, errors.New("managed source/profile changed; prepare a new draft")
 	}
-	input.Tool = managedTool(cfg)
+	input.Profiles = cfg.Profiles
+	input.Tool.RegistryOrigin = cfg.RegistryURL
 	repo, err := s.queries.GetRepositoryByID(ctx, job.RepoID)
 	if err != nil || repo == nil {
 		return nil, errors.New("managed repository unavailable")
@@ -235,6 +234,44 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 	if job.State != "generating" || input.Operation != "generate" {
 		return nil, errors.New("managed job is not an executable generation claim")
 	}
+	if len(input.Units) == 0 || len(input.Units) > remediation.MaxUnits {
+		return nil, errors.New("managed generation requires bounded selected units")
+	}
+	profiles := make([]toolchain.Profile, len(input.Units))
+	for i, unit := range input.Units {
+		profiles[i], err = remediation.ValidateUnitToolchain(snapshot, unit, cfg.Profiles)
+		if err != nil {
+			return nil, err
+		}
+	}
+	parts := make([]*remediation.ManagedResult, 0, len(input.Units))
+	for i, unit := range input.Units {
+		single := input
+		single.Units = []remediation.Unit{unit}
+		single.Tool = remediation.ProfileTool(profiles[i], cfg.RegistryURL)
+		part, err := s.executeManagedUnit(ctx, runner, cfg, job, repo, checkout.Dir, snapshot, single, profiles[i], registry, i)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, part)
+	}
+	if _, _, _, err := s.managedLiveTarget(ctx, repo); err != nil {
+		return nil, err
+	}
+	for i, unit := range input.Units {
+		single := input
+		single.Units = []remediation.Unit{unit}
+		backend := remediation.NPMBackend{Tool: remediation.ProfileTool(profiles[i], cfg.RegistryURL), Match: match}
+		if err := remediation.VerifyManagedCandidate(ctx, checkout.Dir, single, parts[i], backend, false); err != nil {
+			return nil, err
+		}
+	}
+	return remediation.MergeManagedResults(ctx, checkout.Dir, input, parts)
+}
+
+func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, repo *store.Repository, repository string, snapshot remediation.ManagedSnapshot, input remediation.ManagedInput, profile toolchain.Profile, registry *http.Client, index int) (*remediation.ManagedResult, error) {
+	match := s.managedMatch(repo)
+	var err error
 	snapshot, err = remediation.SelectManagedSnapshot(snapshot, input.Units)
 	if err != nil {
 		return nil, err
@@ -254,7 +291,7 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 		return nil, err
 	}
 	run := workload.Request{
-		ID: job.ID.String(), Fence: job.LeaseToken.UUID.String(), Class: workload.ClassRemediation, Input: payload, Handler: handler,
+		ID: fmt.Sprintf("%s-%d", job.ID, index), Fence: job.LeaseToken.UUID.String(), Class: workload.ClassRemediation, Image: profile.Image, Input: payload, Handler: handler,
 		OnIdentity: func(ctx context.Context, identity workload.Identity) error {
 			return s.queries.BindRemediationWorkload(ctx, job.ID, job.LeaseToken.UUID, identity.Attempt, identity.JobUID, identity.PodUID)
 		},
@@ -268,11 +305,11 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 		return nil, err
 	}
 	backend := remediation.NPMBackend{Tool: input.Tool, Match: match}
-	if err := remediation.VerifyManagedCandidate(ctx, checkout.Dir, input, &result, backend, false); err != nil {
+	if err := remediation.VerifyManagedCandidate(ctx, repository, input, &result, backend, false); err != nil {
 		return nil, err
 	}
 	if err := s.queries.RecordRemediationEvent(ctx, job.ID, "candidate_checked", map[string]string{
-		"job_uid": completed.JobUID, "pod_uid": completed.PodUID, "profile": cfg.Profile(),
+		"job_uid": completed.JobUID, "pod_uid": completed.PodUID, "catalog": cfg.Profile(), "toolchain": profile.Fingerprint(),
 	}); err != nil {
 		return nil, err
 	}
@@ -297,14 +334,14 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 	if _, _, _, err := s.managedLiveTarget(ctx, repo); err != nil {
 		return nil, err
 	}
-	if err := remediation.VerifyManagedCandidate(ctx, checkout.Dir, input, &result, backend, false); err != nil {
+	if err := remediation.VerifyManagedCandidate(ctx, repository, input, &result, backend, false); err != nil {
 		return nil, err
 	}
 	if err := closeBroker(); err != nil {
 		return nil, err
 	}
 	if err := s.queries.RecordRemediationEvent(ctx, job.ID, "verified", map[string]string{
-		"job_uid": verified.JobUID, "pod_uid": verified.PodUID, "profile": cfg.Profile(),
+		"job_uid": verified.JobUID, "pod_uid": verified.PodUID, "catalog": cfg.Profile(), "toolchain": profile.Fingerprint(),
 	}); err != nil {
 		return nil, err
 	}

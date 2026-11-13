@@ -47,6 +47,15 @@ Implementation increment (2026-11-11):
   activate them. ADR-056 defines isolated native Jobs, mandatory Linux user
   namespaces, dedicated execution namespace and bounded HTTPS attempt transport.
   The API pod never executes package managers; repository CI is not a prerequisite.
+- Toolchain catalog increment (2026-11-12): Helm supplies a bounded approved
+  profile catalog, not global Node/npm versions. Committed `packageManager`,
+  Node/npm `engines`, supported Volta/devEngines and nearest applicable
+  `.nvmrc`/`.node-version`/`.tool-versions` declarations select a profile per
+  module. Exact versions, profile fingerprint and declaration hashes bind
+  preparation, generation and independent verification. Each selected module
+  may use a different approved image; the batch becomes ready only after all
+  units pass and the combined patch is checked. No runtime installers or
+  repository-selected images/paths are permitted.
 - The initial API prefix is repository-relative `/remediation` (singular).
   Maintenance mappings/settings are organization-scoped managed settings;
   broader `.hibou.yaml` examples and all-maintained-line policy below remain
@@ -519,6 +528,16 @@ the website never requires running a local command to complete a supported
 managed-generation job.
 
 #### 2.3 Select the toolchain version from repository intent and a catalog
+
+**Implemented initial policy:** the npm adapter intersects supported committed
+declarations and chooses the highest compatible approved stable Node version,
+then npm version, then lexical profile ID. The draft exposes the selected tuple
+before generation. With no constraints, the same catalog-only policy applies;
+it is not a claim about the original lockfile producer. Dynamic aliases,
+unsupported declarations, conflicts and missing compatible profiles are explicit
+errors. The broader default-choice/acknowledgment and static-CI-discovery UX below
+remains proposed, not implemented selection behavior. See
+[the operator guide](../MANAGED_REMEDIATION.md#repository-driven-toolchain-selection).
 
 Package-manager version is separate from the dependency version chosen in §1.
 The lockfile's format number alone rarely identifies the exact producer

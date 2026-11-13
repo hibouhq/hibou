@@ -47,6 +47,8 @@ type fakeAPI struct {
 	version           string
 	listed            []Job
 	deny              int
+	dryRunImages      []string
+	dryRunImage       string
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +70,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		j.Metadata.UID = "job-uid"
-		if r.URL.Query().Get("dryRun") != "All" {
+		if r.URL.Query().Get("dryRun") == "All" {
+			f.dryRunImages = append(f.dryRunImages, j.Spec.Template.Spec.Containers[0].Image)
+			if f.dryRunImage != "" {
+				j.Spec.Template.Spec.Containers[0].Image = f.dryRunImage
+			}
+		} else {
 			f.job = j
 			f.pod = Pod{Metadata: Metadata{Name: "pod-one", UID: "pod-uid", OwnerReferences: []OwnerReference{{"batch/v1", "Job", j.Metadata.Name, "job-uid", true}}}, Spec: j.Spec.Template.Spec}
 			f.pod.Status.Phase = "Running"
@@ -150,7 +157,7 @@ func setup(t *testing.T) fixture {
 	b := NewBroker()
 	bs := httptest.NewTLSServer(b)
 	t.Cleanup(bs.Close)
-	cfg := Config{Namespace: "execution", ControllerNamespace: "app", Image: "mirror.internal/workload@sha256:" + strings.Repeat("a", 64), RuntimeClass: "sandbox", RuntimeValidated: true, ServiceAccount: "remediation", BrokerURL: bs.URL, CABundle: certPEM(bs), PollInterval: 100 * time.Millisecond, Deadline: 3 * time.Second, MaxInputBytes: 1024, MaxOutputBytes: 1024}
+	cfg := Config{Namespace: "execution", ControllerNamespace: "app", Images: []string{"mirror.internal/workload@sha256:" + strings.Repeat("a", 64)}, RuntimeClass: "sandbox", RuntimeValidated: true, ServiceAccount: "remediation", BrokerURL: bs.URL, CABundle: certPEM(bs), PollInterval: 100 * time.Millisecond, Deadline: 3 * time.Second, MaxInputBytes: 1024, MaxOutputBytes: 1024}
 	r, err := NewRunner(cfg, c, b)
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +192,7 @@ func waitInput(t *testing.T, w *WorkerTransport) []byte {
 	}
 }
 func request() Request {
-	return Request{ID: "intent", Fence: "fence", Class: ClassRemediation, Input: []byte("source"), OnIdentity: func(context.Context, Identity) error { return nil }}
+	return Request{ID: "intent", Fence: "fence", Class: ClassRemediation, Image: "mirror.internal/workload@sha256:" + strings.Repeat("a", 64), Input: []byte("source"), OnIdentity: func(context.Context, Identity) error { return nil }}
 }
 
 func TestRunnerSpecBrokerAndLifecycle(t *testing.T) {
@@ -452,7 +459,7 @@ func TestVersionMatrixConfigAndOrphanOwnership(t *testing.T) {
 		}
 	}
 	for _, mutate := range []func(*Config){
-		func(c *Config) { c.Namespace = c.ControllerNamespace }, func(c *Config) { c.Image = "image:latest" },
+		func(c *Config) { c.Namespace = c.ControllerNamespace }, func(c *Config) { c.Images = []string{"image:latest"} },
 		func(c *Config) { c.RuntimeValidated = false }, func(c *Config) { c.BrokerURL = "http://broker" },
 		func(c *Config) { c.CABundle = "" }, func(c *Config) { c.MaxOutputBytes = MaxBodyBytes + 1 },
 		func(c *Config) { c.PollInterval = time.Millisecond },
@@ -463,7 +470,7 @@ func TestVersionMatrixConfigAndOrphanOwnership(t *testing.T) {
 			t.Fatal("invalid config accepted")
 		}
 	}
-	j := f.runner.config.job(randomID(), randomToken(), "orphan")
+	j := f.runner.config.job(randomID(), randomToken(), "orphan", f.cfg.Images[0])
 	j.Metadata.UID = "orphan-uid"
 	old := time.Now().Add(-time.Hour)
 	j.Metadata.CreationTimestamp = &old

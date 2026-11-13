@@ -31,7 +31,7 @@ func (s *Server) managedExecutionReady(ctx context.Context) (bool, string) {
 		return false, "Managed Kubernetes controller readiness is unavailable."
 	}
 	if !ready {
-		return false, "No ready Kubernetes controller for the configured remediation image, toolchain and mirror profile (ADR-056)."
+		return false, "No ready Kubernetes controller for the configured toolchain catalog and mirror (ADR-056)."
 	}
 	return true, ""
 }

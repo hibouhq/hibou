@@ -6,12 +6,14 @@ package workload
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,9 +39,11 @@ func DefaultResources() Resources {
 }
 
 type Config struct {
-	Namespace, ControllerNamespace, Image, RuntimeClass, ServiceAccount string
-	BrokerURL, CABundle                                                 string
-	ImagePullSecrets                                                    []string
+	Namespace, ControllerNamespace, RuntimeClass, ServiceAccount string
+	// Images is the operator-approved digest allowlist, not repository input.
+	Images              []string
+	BrokerURL, CABundle string
+	ImagePullSecrets    []string
 	// RuntimeValidated attests operator qualification of user namespaces and the
 	// chosen sandbox runtime on every eligible node; API version alone cannot.
 	RuntimeValidated              bool
@@ -69,9 +73,18 @@ func (c Config) normalized() (Config, error) {
 		seen[name] = true
 	}
 	c.ImagePullSecrets = append([]string(nil), c.ImagePullSecrets...)
-	if !digestImage.MatchString(c.Image) {
-		return c, errors.New("workload image must be pinned by sha256 digest")
+	if len(c.Images) == 0 || len(c.Images) > 32 {
+		return c, errors.New("workload requires one to 32 approved digest images")
 	}
+	images := make(map[string]bool, len(c.Images))
+	for _, image := range c.Images {
+		if len(image) > 2048 || !digestImage.MatchString(image) || images[image] {
+			return c, errors.New("workload images must be unique and pinned by sha256 digest")
+		}
+		images[image] = true
+	}
+	c.Images = append([]string(nil), c.Images...)
+	sort.Strings(c.Images)
 	if !c.RuntimeValidated {
 		return c, errors.New("operator must validate sandbox runtime and user namespace support")
 	}
@@ -116,10 +129,16 @@ func (c Config) normalized() (Config, error) {
 func ConfigFromEnv() (Config, error) {
 	c := Config{
 		Namespace: os.Getenv("HIBOU_WORKLOAD_NAMESPACE"), ControllerNamespace: os.Getenv("HIBOU_WORKLOAD_CONTROLLER_NAMESPACE"),
-		Image: os.Getenv("HIBOU_WORKLOAD_IMAGE"), RuntimeClass: os.Getenv("HIBOU_WORKLOAD_RUNTIME_CLASS"),
+		RuntimeClass:   os.Getenv("HIBOU_WORKLOAD_RUNTIME_CLASS"),
 		ServiceAccount: os.Getenv("HIBOU_WORKLOAD_SERVICE_ACCOUNT"), BrokerURL: os.Getenv("HIBOU_WORKLOAD_BROKER_URL"),
 		CABundle: os.Getenv("HIBOU_WORKLOAD_CA"), RuntimeValidated: os.Getenv("HIBOU_WORKLOAD_RUNTIME_VALIDATED") == "true",
 		Resources: DefaultResources(),
+	}
+	if os.Getenv("HIBOU_WORKLOAD_IMAGE") != "" {
+		return c, errors.New("HIBOU_WORKLOAD_IMAGE is retired; configure HIBOU_WORKLOAD_IMAGES")
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("HIBOU_WORKLOAD_IMAGES")), &c.Images); err != nil {
+		return c, errors.New("HIBOU_WORKLOAD_IMAGES must be a JSON array of approved digest images")
 	}
 	if names := os.Getenv("HIBOU_WORKLOAD_IMAGE_PULL_SECRETS"); names != "" {
 		c.ImagePullSecrets = strings.Split(names, ",")
@@ -147,6 +166,19 @@ func ConfigFromEnv() (Config, error) {
 		c.Deadline = time.Duration(n) * time.Second
 	}
 	return c.normalized()
+}
+
+func (c Config) approvedImage(image string) bool {
+	for _, approved := range c.Images {
+		if image == approved {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Config) approvedPodImage(p PodSpec) bool {
+	return len(p.Containers) == 1 && c.approvedImage(p.Containers[0].Image)
 }
 
 func secureURL(raw string) (*url.URL, error) {

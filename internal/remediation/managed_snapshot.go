@@ -186,7 +186,7 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 		if err != nil {
 			return err
 		}
-		bound := UnitResult{ID: unit.ID, baseline: before, RequestedTargets: slices.Clone(unit.VersionTargets)}
+		bound := UnitResult{ID: unit.ID, baseline: before, RequestedTargets: slices.Clone(unit.VersionTargets), Toolchain: unit.Toolchain}
 		var verified Verification
 		if native {
 			verified, err = backend.Verify(ctx, root, unit, bound)

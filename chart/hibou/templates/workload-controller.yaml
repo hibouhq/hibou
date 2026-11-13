@@ -82,8 +82,10 @@ spec:
               value: {{ include "hibou.workloadNamespace" . | quote }}
             - name: HIBOU_WORKLOAD_CONTROLLER_NAMESPACE
               value: {{ .Release.Namespace | quote }}
-            - name: HIBOU_WORKLOAD_IMAGE
-              value: {{ .Values.workload.image | quote }}
+            - name: HIBOU_WORKLOAD_IMAGES
+              value: {{ include "hibou.workloadImages" . | quote }}
+            - name: HIBOU_REMEDIATION_PROFILES
+              value: {{ .Values.managedRemediation.profiles | toJson | quote }}
             - name: HIBOU_WORKLOAD_IMAGE_PULL_SECRETS
               value: {{ include "hibou.workloadImagePullSecretNames" . | quote }}
             - name: HIBOU_WORKLOAD_RUNTIME_CLASS
@@ -108,10 +110,6 @@ spec:
               value: /etc/hibou/workload-tls/tls.crt
             - name: HIBOU_WORKLOAD_TLS_KEY_FILE
               value: /etc/hibou/workload-tls/tls.key
-            {{- range $key, $value := dict "NPM_PATH" .Values.managedRemediation.profile.npmPath "NPM_VERSION" .Values.managedRemediation.profile.npmVersion "NODE_PATH" .Values.managedRemediation.profile.nodePath "NODE_VERSION" .Values.managedRemediation.profile.nodeVersion "TOOL_PATH" .Values.managedRemediation.profile.toolPath }}
-            - name: {{ printf "HIBOU_REMEDIATION_%s" $key }}
-              value: {{ $value | quote }}
-            {{- end }}
             - name: TMPDIR
               value: /scratch
           resources:

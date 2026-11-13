@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -24,15 +25,22 @@ func lintChart(t *testing.T, values map[string]any) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 func setChartValue(values map[string]any, path []string, value any) {
+	var current any = values
 	for _, key := range path[:len(path)-1] {
-		next, ok := values[key].(map[string]any)
+		if array, ok := current.([]any); ok {
+			index, _ := strconv.Atoi(key)
+			current = array[index]
+			continue
+		}
+		object := current.(map[string]any)
+		next, ok := object[key]
 		if !ok {
 			next = map[string]any{}
-			values[key] = next
+			object[key] = next
 		}
-		values = next
+		current = next
 	}
-	values[path[len(path)-1]] = value
+	current.(map[string]any)[path[len(path)-1]] = value
 }
 func TestChartSchemaRejectsUnsafeValues(t *testing.T) {
 	for _, tc := range []struct {
@@ -45,10 +53,10 @@ func TestChartSchemaRejectsUnsafeValues(t *testing.T) {
 		{"missing-runtime", "workload.runtimeClassName", "", true},
 		{"missing-ca", "workload.caBundle", "", true},
 		{"malformed-ca", "workload.caBundle", "-----BEGIN CERTIFICATE-----without-end", true},
-		{"tagged-image", "workload.image", "mirror/tool:latest", true},
-		{"short-digest", "workload.image", "mirror/tool@sha256:" + strings.Repeat("a", 63), true},
-		{"wrong-digest-algorithm", "workload.image", "mirror/tool@sha512:" + strings.Repeat("a", 64), true},
-		{"uppercase-digest", "workload.image", "mirror/tool@sha256:" + strings.Repeat("A", 64), true},
+		{"tagged-image", "managedRemediation.profiles.0.image", "mirror/tool:latest", true},
+		{"short-digest", "managedRemediation.profiles.0.image", "mirror/tool@sha256:" + strings.Repeat("a", 63), true},
+		{"wrong-digest-algorithm", "managedRemediation.profiles.0.image", "mirror/tool@sha512:" + strings.Repeat("a", 64), true},
+		{"uppercase-digest", "managedRemediation.profiles.0.image", "mirror/tool@sha256:" + strings.Repeat("A", 64), true},
 		{"string-enable", "workload.enabled", "true", true},
 		{"namespace-create-type", "workload.namespace.create", "false", true},
 		{"root-override", "workload.securityContext", map[string]any{"runAsUser": 0}, true},
@@ -76,11 +84,19 @@ func TestChartSchemaRejectsUnsafeValues(t *testing.T) {
 		{"registry-type", "managedRemediation.registry.tokenEnabled", "true", true},
 		{"missing-token-secret", "managedRemediation.registry.tokenEnabled", true, true},
 		{"missing-ca-secret", "managedRemediation.registry.caEnabled", true, true},
-		{"missing-npm-version", "managedRemediation.profile.npmVersion", "", true},
-		{"floating-npm-version", "managedRemediation.profile.npmVersion", "latest", true},
-		{"missing-node-version", "managedRemediation.profile.nodeVersion", "", true},
-		{"relative-tool-path", "managedRemediation.profile.toolPath", "bin:/usr/bin", true},
-		{"unknown-profile-key", "managedRemediation.profile.path", "/bin", true},
+		{"missing-npm-version", "managedRemediation.profiles.0.npmVersion", "", true},
+		{"floating-npm-version", "managedRemediation.profiles.0.npmVersion", "latest", true},
+		{"npm-leading-v", "managedRemediation.profiles.0.npmVersion", "v11.0.0", true},
+		{"invalid-prerelease", "managedRemediation.profiles.0.npmVersion", "11.0.0-01", true},
+		{"missing-node-version", "managedRemediation.profiles.0.nodeVersion", "", true},
+		{"relative-tool-path", "managedRemediation.profiles.0.toolPath", "bin:/usr/bin", true},
+		{"unknown-profile-key", "managedRemediation.profiles.0.path", "/bin", true},
+		{"invalid-profile-id", "managedRemediation.profiles.0.id", "Node_22", true},
+		{"long-profile-id", "managedRemediation.profiles.0.id", strings.Repeat("a", 64), true},
+		{"empty-catalog", "managedRemediation.profiles", []any{}, true},
+		{"duplicate-profile-id", "managedRemediation.profiles.1.id", "node22-npm11", false},
+		{"old-image", "workload.image", "mirror/tool@sha256:" + strings.Repeat("a", 64), true},
+		{"old-profile", "managedRemediation.profile", map[string]any{"npmVersion": "11.0.0"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := chartValues()

@@ -7,7 +7,7 @@
 The user approved implementation with simple namespace management and mandatory
 Linux user namespaces. The initial implementation is **opt-in and disabled by
 default**. API availability requires a live Kubernetes controller for the exact
-configured image/toolchain/mirror profile; historical controller heartbeats and
+configured approved toolchain catalog/mirror; historical controller heartbeats and
 organization consent alone cannot activate it. Local IDE execution is independent.
 
 The shared workload facility supports remediation generation and independent
@@ -87,6 +87,21 @@ become a Kubernetes Job.
 
 Clients submit typed intent, not Pod specs, executable URLs, shell commands,
 images, mounts, service accounts or arbitrary environment variables.
+
+Repository-driven toolchain selection uses a bounded operator-approved catalog
+(`managedRemediation.profiles`), not one deployment-wide Node/npm version.
+The controller intersects supported committed manager/runtime declarations
+per module, selects the highest compatible approved stable Node/npm pair
+(lexical profile ID as a final tie-break), and exposes exact versions plus
+profile fingerprint in the draft. Missing/conflicting requirements fail
+explicitly. An undeclared toolchain follows that same recorded policy; it is
+not represented as the historical toolchain used to create the lockfile.
+Runtime aliases/installers, arbitrary images/paths and public fallback are
+never repository-controlled. Catalog/source/pin changes invalidate preparation.
+Selection is data-only; each module then runs generation and fresh independent
+verification in its selected image, with whole-batch success only after all
+selected units pass and the combined patch is checked. Runner and admission
+enforce exact approved-image membership independently of selection logic.
 
 The initial controller uses one replica with non-overlapping replacement because
 attempt broker state is in memory. Durable leases and UID bindings support

@@ -23,7 +23,7 @@ func TestApprovedExecutionImagePullSecrets(t *testing.T) {
 	if err := r.Ready(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	j := r.config.job(randomID(), randomToken(), "fence")
+	j := r.config.job(randomID(), randomToken(), "fence", c.Images[0])
 	p := j.Spec.Template.Spec
 	if !r.config.approvedPullSecrets(p) || len(p.Volumes) != 1 || p.Volumes[0].Name != "scratch" {
 		t.Fatal("pull credentials must be approved references, never mounted volumes")

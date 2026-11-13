@@ -44,7 +44,12 @@ func TestManagedDecodeRejectsInjectedExecutionFields(t *testing.T) {
 		Revision int                `json:"revision"`
 		Units    []managedSelection `json:"units"`
 	}
-	for _, body := range []string{`{"revision":1,"repository":"/host","units":[]}`, `{"revision":1,"units":[]} {}`, `{"units":[{"id":"x","upgrade_level":"patch","required_files":["secret"]}]}`} {
+	for _, body := range []string{
+		`{"revision":1,"repository":"/host","units":[]}`,
+		`{"revision":1,"units":[]} {}`,
+		`{"units":[{"id":"x","upgrade_level":"patch","required_files":["secret"]}]}`,
+		`{"units":[{"id":"x","upgrade_level":"patch","toolchain":{"id":"unapproved","image":"attacker/image:latest"}}]}`,
+	} {
 		w := httptest.NewRecorder()
 		if decodeManaged(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), &req) {
 			t.Fatalf("execution fields accepted: %s", body)

@@ -3,7 +3,7 @@ package remediation
 import "testing"
 
 func TestManagedProfileRejectsAncestorControls(t *testing.T) {
-	for _, file := range []string{".npmrc", ".nvmrc", "apps/.node-version", "apps/web/.tool-versions"} {
+	for _, file := range []string{".npmrc", "apps/.yarnrc", "apps/web/.yarnrc.yml"} {
 		if managedNPMControlReason("apps/web/package.json", []string{file}) == "" {
 			t.Fatalf("ancestor configuration silently omitted: %s", file)
 		}

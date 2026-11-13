@@ -8,17 +8,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hibouhq/hibou/internal/toolchain"
 )
 
 // ManagedInput is controller-created, never accepted directly from an API caller.
 type ManagedInput struct {
-	Operation string         `json:"operation"`
-	Profile   string         `json:"profile"`
-	BaseSHA   string         `json:"base_sha"`
-	Units     []Unit         `json:"units,omitempty"`
-	Vulns     []string       `json:"vulns,omitempty"`
-	Tool      Tool           `json:"tool"`
-	Candidate *ManagedResult `json:"candidate,omitempty"`
+	Operation string              `json:"operation"`
+	Profile   string              `json:"profile"`
+	BaseSHA   string              `json:"base_sha"`
+	Units     []Unit              `json:"units,omitempty"`
+	Vulns     []string            `json:"vulns,omitempty"`
+	Tool      Tool                `json:"tool"`
+	Profiles  []toolchain.Profile `json:"-"`
+	Candidate *ManagedResult      `json:"candidate,omitempty"`
 }
 
 type ManagedModule struct {

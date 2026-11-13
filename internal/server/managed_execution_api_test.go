@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -19,11 +20,9 @@ import (
 
 func TestManagedKubernetesAPIRequiresMatchingProfileAndPinsDraft(t *testing.T) {
 	for name, value := range map[string]string{
-		"HIBOU_REMEDIATION_ENABLED": "true", "HIBOU_WORKLOAD_IMAGE": "registry.internal/workload@sha256:" + strings.Repeat("a", 64),
+		"HIBOU_REMEDIATION_ENABLED":      "true",
 		"HIBOU_REMEDIATION_NPM_REGISTRY": "https://mirror.internal/npm",
-		"HIBOU_REMEDIATION_NPM_PATH":     "/usr/local/bin/npm", "HIBOU_REMEDIATION_NPM_VERSION": "10.9.4",
-		"HIBOU_REMEDIATION_NODE_PATH": "/usr/local/bin/node", "HIBOU_REMEDIATION_NODE_VERSION": "v22.16.0",
-		"HIBOU_REMEDIATION_TOOL_PATH": "/usr/local/bin:/usr/bin:/bin",
+		"HIBOU_REMEDIATION_PROFILES":     `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
 	} {
 		t.Setenv(name, value)
 	}
@@ -96,7 +95,8 @@ func TestManagedKubernetesAPIRequiresMatchingProfileAndPinsDraft(t *testing.T) {
 		if _, err := s.db.ExecContext(ctx, `UPDATE remediation_jobs SET state='awaiting_selection',result=$2 WHERE id=$1`, job.ID, result); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("HIBOU_REMEDIATION_NPM_VERSION", "11.0.0")
+		updatedCatalog := strings.ReplaceAll(os.Getenv("HIBOU_REMEDIATION_PROFILES"), `"10.9.4"`, `"11.0.0"`)
+		t.Setenv("HIBOU_REMEDIATION_PROFILES", updatedCatalog)
 		newProfile, err := config.ManagedExecutionFromEnv()
 		if err != nil {
 			t.Fatal(err)

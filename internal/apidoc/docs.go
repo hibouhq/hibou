@@ -7968,7 +7968,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Reports opt-in Kubernetes execution readiness for the exact configured image/toolchain/mirror profile and caller permissions. Historical runtime-controller heartbeats cannot enable it. No dependency tools run in the API process.",
+                "description": "Reports opt-in Kubernetes execution readiness for the exact approved toolchain catalog/mirror and caller permissions. Repository constraints select a pinned profile per module. Historical single-profile controller heartbeats cannot enable it. No dependency tools run in the API process.",
                 "produces": [
                     "application/json"
                 ],
@@ -13713,6 +13713,9 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "toolchain": {
+                    "$ref": "#/definitions/toolchain.Selection"
+                },
                 "upgrade_level": {
                     "type": "string"
                 },
@@ -13747,6 +13750,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/remediation.VersionTarget"
                     }
+                },
+                "toolchain": {
+                    "$ref": "#/definitions/toolchain.Selection"
                 },
                 "updates": {
                     "type": "array",
@@ -20582,6 +20588,29 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "toolchain.Selection": {
+            "type": "object",
+            "properties": {
+                "fingerprint": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "input_sha256": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "node_version": {
+                    "type": "string"
+                },
+                "npm_version": {
                     "type": "string"
                 }
             }

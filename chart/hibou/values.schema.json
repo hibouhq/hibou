@@ -6,7 +6,7 @@
     "workload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "namespace", "image", "imagePullSecrets", "runtimeClassName", "runtimeValidated", "deadlineSeconds", "caBundle", "tls", "job", "controller", "quota", "dns"],
+      "required": ["enabled", "namespace", "imagePullSecrets", "runtimeClassName", "runtimeValidated", "deadlineSeconds", "caBundle", "tls", "job", "controller", "quota", "dns"],
       "properties": {
         "enabled": {"type": "boolean"},
         "namespace": {
@@ -18,7 +18,6 @@
             "create": {"type": "boolean"}
           }
         },
-        "image": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/digestImage"}]},
         "imagePullSecrets": {
           "type": "array",
           "maxItems": 8,
@@ -96,7 +95,6 @@
       "if": {"properties": {"enabled": {"const": true}}},
       "then": {
         "properties": {
-          "image": {"$ref": "#/definitions/digestImage"},
           "runtimeClassName": {"minLength": 1},
           "runtimeValidated": {"const": true},
           "caBundle": {"pattern": "-----BEGIN CERTIFICATE-----[\\s\\S]+-----END CERTIFICATE-----"},
@@ -107,7 +105,7 @@
     "managedRemediation": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "registry", "profile", "maintenanceBranchAllowlist"],
+      "required": ["enabled", "registry", "profiles", "maintenanceBranchAllowlist"],
       "properties": {
         "enabled": {"type": "boolean"},
         "maintenanceBranchAllowlist": {
@@ -134,16 +132,22 @@
           },
           "then": {"properties": {"existingSecret": {"minLength": 1}}}
         },
-        "profile": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["npmPath", "npmVersion", "nodePath", "nodeVersion", "toolPath"],
-          "properties": {
-            "npmPath": {"type": "string", "pattern": "^/[^\\s:]+$", "maxLength": 1024},
-            "npmVersion": {"$ref": "#/definitions/pinnedVersion"},
-            "nodePath": {"type": "string", "pattern": "^/[^\\s:]+$", "maxLength": 1024},
-            "nodeVersion": {"$ref": "#/definitions/pinnedVersion"},
-            "toolPath": {"type": "string", "pattern": "^/[^\\s:]+(:/[^\\s:]+)*$", "maxLength": 4096}
+        "profiles": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "image", "npmPath", "npmVersion", "nodePath", "nodeVersion", "toolPath"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+              "image": {"$ref": "#/definitions/digestImage"},
+              "npmPath": {"type": "string", "pattern": "^/[^\\s:]+$", "maxLength": 1024},
+              "npmVersion": {"$ref": "#/definitions/npmVersion"},
+              "nodePath": {"type": "string", "pattern": "^/[^\\s:]+$", "maxLength": 1024},
+              "nodeVersion": {"$ref": "#/definitions/nodeVersion"},
+              "toolPath": {"type": "string", "pattern": "^/[^\\s:]+(:/[^\\s:]+)*$", "maxLength": 4096}
+            }
           }
         }
       }
@@ -163,12 +167,7 @@
           "managedRemediation": {
             "properties": {
               "registry": {"properties": {"url": {"$ref": "#/definitions/httpsURL"}}},
-              "profile": {
-                "properties": {
-                  "npmVersion": {"minLength": 1, "pattern": "^[^\\s]+$"},
-                  "nodeVersion": {"minLength": 1, "pattern": "^[^\\s]+$"}
-                }
-              }
+              "profiles": {"minItems": 1}
             }
           }
         }
@@ -207,10 +206,15 @@
         {"type": "string", "pattern": "^[1-9][0-9]*m?$", "maxLength": 16}
       ]
     },
-    "pinnedVersion": {
+    "npmVersion": {
       "type": "string",
       "maxLength": 128,
-      "pattern": "^$|^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "nodeVersion": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
     },
     "storage": {
       "type": "string",

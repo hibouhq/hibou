@@ -163,7 +163,7 @@ func hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToS
 func (c Config) owner() string {
 	return hash(c.ControllerNamespace + "/" + c.Namespace + "/" + c.ServiceAccount)
 }
-func (c Config) job(attempt, token, fence string) Job {
+func (c Config) job(attempt, token, fence, image string) Job {
 	labels := map[string]string{ownerLabel: c.owner(), attemptLabel: attempt, fenceLabel: hash(fence), classLabel: ClassRemediation}
 	j := Job{APIVersion: "batch/v1", Kind: "Job", Metadata: Metadata{Name: "hibou-" + attempt, Labels: labels}}
 	j.Spec.BackoffLimit = 0
@@ -178,7 +178,7 @@ func (c Config) job(attempt, token, fence string) Job {
 	}
 	p.SecurityContext = PodSecurity{RunAsNonRoot: true, RunAsUser: UID, RunAsGroup: UID, FSGroup: UID}
 	p.SecurityContext.SeccompProfile.Type = "RuntimeDefault"
-	w := Container{Name: "workload", Image: c.Image, ImagePullPolicy: "IfNotPresent", Command: []string{"/usr/local/bin/hibou", "workload-execute"}, WorkingDir: "/scratch"}
+	w := Container{Name: "workload", Image: image, ImagePullPolicy: "IfNotPresent", Command: []string{"/usr/local/bin/hibou", "workload-execute"}, WorkingDir: "/scratch"}
 	w.SecurityContext.ReadOnlyRootFilesystem = true
 	w.SecurityContext.Capabilities.Drop = []string{"ALL"}
 	w.Resources.Requests = map[string]string{"cpu": c.Resources.CPURequest, "memory": c.Resources.MemoryRequest, "ephemeral-storage": c.Resources.StorageRequest}

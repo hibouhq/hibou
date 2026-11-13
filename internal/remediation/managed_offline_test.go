@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/hibouhq/hibou/internal/toolchain"
 )
 
 func TestManagedNPMUsesOnlyInternalMirrorWithRealNativeTools(t *testing.T) {
@@ -87,12 +89,21 @@ func TestManagedNPMUsesOnlyInternalMirrorWithRealNativeTools(t *testing.T) {
 	manifest, lock := npmFixture(t, "1.0.0", "1.0.0")
 	lock = strings.ReplaceAll(lock, "https://registry.npmjs.org/fixture-dependency/-/fixture.tgz", origin+"/fixture-dependency/-/fixture-1.0.0.tgz")
 	lock = strings.ReplaceAll(lock, "sha512-"+base64.StdEncoding.EncodeToString(make([]byte, 64)), integrities["1.0.0"])
-	repo, sha := repository(t, map[string]string{"package.json": manifest, "package-lock.json": lock})
+	repo, sha := repository(t, map[string]string{"package.json": manifest, "package-lock.json": lock, ".node-version": tool.RuntimeVersionOutput + "\n"})
 	backend := NPMBackend{Tool: tool, Match: npmMatchFixture, RegistryClient: client}
-	unit, err := backend.Prepare(t.Context(), repo, sha, "package.json", nil, "patch")
+	snapshot, err := CaptureManagedSnapshot(t.Context(), repo, sha)
 	if err != nil {
 		t.Fatal(err)
 	}
+	profiles := []toolchain.Profile{{
+		ID: "native-fixture", Image: "registry.internal/native-fixture@sha256:" + strings.Repeat("a", 64),
+		NPMPath: tool.Path, NPMVersion: tool.VersionOutput, NodePath: tool.RuntimePath, NodeVersion: tool.RuntimeVersionOutput, ToolPath: tool.PATH,
+	}}
+	prepared, err := PrepareManagedModules(t.Context(), repo, ManagedInput{BaseSHA: sha, Tool: tool, Profiles: profiles}, snapshot, npmMatchFixture)
+	if err != nil || len(prepared.Modules) != 1 || prepared.Modules[0].Unit == nil {
+		t.Fatalf("repository-selected native profile unavailable: %+v %v", prepared, err)
+	}
+	unit := *prepared.Modules[0].Unit
 	unit.VersionTargets = []VersionTarget{{Name: "fixture-dependency", Mode: "exact", Version: "1.0.1"}}
 	artifact, err := (Engine{Backend: backend}).Generate(t.Context(), Request{Repository: repo, BaseSHA: sha, Units: []Unit{unit}})
 	if err != nil {

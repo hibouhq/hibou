@@ -53,7 +53,7 @@ func (s *Server) managedAuthorized(w http.ResponseWriter, r *http.Request, mutat
 
 // handleRemediationCapabilities reports managed execution and mutation readiness.
 // @Summary      Get managed remediation capabilities
-// @Description  Reports opt-in Kubernetes execution readiness for the exact configured image/toolchain/mirror profile and caller permissions. Historical runtime-controller heartbeats cannot enable it. No dependency tools run in the API process.
+// @Description  Reports opt-in Kubernetes execution readiness for the exact approved toolchain catalog/mirror and caller permissions. Repository constraints select a pinned profile per module. Historical single-profile controller heartbeats cannot enable it. No dependency tools run in the API process.
 // @Tags         remediation
 // @Produce      json
 // @Security     BearerAuth
@@ -111,7 +111,7 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 		"maintenance_creation_available": maintenanceReason == "", "maintenance_creation_reason": maintenanceReason,
 		"target_suggestions_url":    "maintenance-targets?release_id=<release UUID>",
 		"target_suggestions_reason": "Suggestions require explicit organization release-tag mappings and live tag/ancestry evidence; inventory branch patterns are not maintenance mappings.",
-		"limits":                    []string{"Independent package-lock v3 modules only", "Approved internal npm mirror and preprovisioned Node/npm profile; no public fallback or executable bootstrap", "Private namespaces, aliases, workspaces, repository registry/runtime controls and zero-network execution are unsupported", "Builds/application tests are not run; graph/policy checks and independent native lockfile verification are mandatory"},
+		"limits":                    []string{"Independent package-lock v3 modules only", "Committed Node/npm constraints select from approved preprovisioned profiles; missing/conflicting profiles fail explicitly", "No public fallback or executable bootstrap; private namespaces, aliases, workspaces, repository registry overrides and zero-network execution are unsupported", "Builds/application tests are not run; every selected unit and the combined patch must pass independent verification"},
 	})
 }
 

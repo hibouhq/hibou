@@ -14,8 +14,10 @@ import (
 type Identity struct{ Attempt, JobUID, PodUID string }
 type Request struct {
 	ID, Fence, Class string
-	Input            []byte
-	Handler          http.Handler
+	// Image must explicitly select an entry in Config.Images; there is no fallback.
+	Image   string
+	Input   []byte
+	Handler http.Handler
 	// OnIdentity persists resource UIDs with the durable fenced attempt before
 	// input/output or delegated operations are accepted. It must reject lost
 	// claims. It is called for the Job, every authenticated live-Pod request and
@@ -52,13 +54,15 @@ func (r *Runner) Ready(ctx context.Context) error {
 	if err := r.client.version(ctx); err != nil {
 		return err
 	}
-	var response Job
-	if err := r.client.request(ctx, "POST", r.client.jobs(r.config.Namespace)+"?dryRun=All&fieldValidation=Strict", r.config.job(randomID(), randomToken(), "preflight"), &response); err != nil {
-		return err
-	}
-	p := response.Spec.Template.Spec
-	if !p.hostUsersPresent || p.HostUsers || p.RuntimeClassName != r.config.RuntimeClass || p.ServiceAccountName != r.config.ServiceAccount || p.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p) {
-		return errors.New("admission did not preserve required user namespace/runtime/identity fields")
+	for _, image := range r.config.Images {
+		var response Job
+		if err := r.client.request(ctx, "POST", r.client.jobs(r.config.Namespace)+"?dryRun=All&fieldValidation=Strict", r.config.job(randomID(), randomToken(), "preflight", image), &response); err != nil {
+			return err
+		}
+		p := response.Spec.Template.Spec
+		if !p.hostUsersPresent || p.HostUsers || !r.config.approvedPodImage(p) || p.Containers[0].Image != image || p.RuntimeClassName != r.config.RuntimeClass || p.ServiceAccountName != r.config.ServiceAccount || p.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p) {
+			return errors.New("admission did not preserve required image/user namespace/runtime/identity fields")
+		}
 	}
 	return nil
 }
@@ -78,6 +82,9 @@ func randomToken() string {
 }
 
 func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error) {
+	if !r.config.approvedImage(req.Image) {
+		return result, errors.New("workload request must select an approved digest image")
+	}
 	if req.Class != ClassRemediation || !boundedString(req.ID, 256) || !boundedString(req.Fence, 256) || req.OnIdentity == nil {
 		return result, errors.New("remediation class, bounded ID/fence and durable identity callback required")
 	}
@@ -103,11 +110,14 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 	result.Attempt = randomID()
 	a := &attempt{token: randomToken(), fence: req.Fence, input: append([]byte(nil), req.Input...), handler: req.Handler, maxInput: r.config.MaxInputBytes, maxOutput: r.config.MaxOutputBytes, sem: make(chan struct{}, 2)}
 	a.ctx, a.cancel = context.WithCancel(ctx)
-	job := r.config.job(result.Attempt, a.token, req.Fence)
+	job := r.config.job(result.Attempt, a.token, req.Fence, req.Image)
 	var created Job
 	err = r.client.request(ctx, "POST", r.client.jobs(r.config.Namespace)+"?fieldValidation=Strict", job, &created)
 	if err == nil && (created.Metadata.UID == "" || created.Metadata.Name != job.Metadata.Name) {
 		err = errors.New("invalid Job identity returned by Kubernetes")
+	}
+	if err == nil && (!r.config.approvedPodImage(created.Spec.Template.Spec) || created.Spec.Template.Spec.Containers[0].Image != req.Image) {
+		err = errors.New("admission changed selected workload image")
 	}
 	if err != nil {
 		// A lost CREATE response may still have created the Job. Reconcile only
@@ -147,6 +157,9 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 		if err != nil {
 			return err
 		}
+		if pod.Spec.Containers[0].Image != req.Image {
+			return errors.New("live Pod changed selected workload image")
+		}
 		if a.podUID != "" && a.podUID != pod.Metadata.UID {
 			return errors.New("workload Pod replaced")
 		}
@@ -179,7 +192,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 		if err = r.client.request(ctx, "GET", r.client.jobs(r.config.Namespace)+"/"+job.Metadata.Name, nil, &current); err != nil {
 			return result, err
 		}
-		if !r.owned(current, result.JobUID, result.Attempt, req.Fence) {
+		if !r.owned(current, result.JobUID, result.Attempt, req.Fence) || current.Spec.Template.Spec.Containers[0].Image != req.Image {
 			return result, errors.New("Job identity or fence changed")
 		}
 		if current.Status.Failed > 0 {
@@ -216,6 +229,7 @@ func (r *Runner) owned(j Job, uid, attempt, fence string) bool {
 		j.Metadata.Labels[ownerLabel] == r.config.owner() && j.Metadata.Labels[attemptLabel] == attempt &&
 		j.Metadata.Labels[fenceLabel] == hash(fence) && j.Metadata.Labels[classLabel] == ClassRemediation &&
 		j.Spec.Template.Spec.ServiceAccountName == r.config.ServiceAccount &&
+		r.config.approvedPodImage(j.Spec.Template.Spec) &&
 		j.Spec.Template.Spec.RuntimeClassName == r.config.RuntimeClass
 }
 func (r *Runner) livePod(ctx context.Context, name, jobUID, podUID, attempt, fence string) (Pod, error) {
@@ -257,7 +271,7 @@ func (r *Runner) livePod(ctx context.Context, name, jobUID, podUID, attempt, fen
 		return Pod{}, err
 	}
 	if p.Metadata.UID != podUID || p.Metadata.DeletionTimestamp != nil || p.Spec.ServiceAccountName != r.config.ServiceAccount || p.Spec.RuntimeClassName != r.config.RuntimeClass || !p.Spec.hostUsersPresent || p.Spec.HostUsers ||
-		len(p.Spec.Containers) != 1 || p.Spec.Containers[0].Image != r.config.Image || p.Spec.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p.Spec) {
+		!r.config.approvedPodImage(p.Spec) || p.Spec.Containers[0].Image != j.Spec.Template.Spec.Containers[0].Image || p.Spec.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p.Spec) {
 		return Pod{}, errors.New("invalid live Pod identity")
 	}
 	if p.Status.Phase != "Running" && p.Status.Phase != "Succeeded" {
@@ -293,6 +307,7 @@ func (r *Runner) Cleanup(ctx context.Context) error {
 	}
 	for _, j := range list.Items {
 		if j.Metadata.Labels[ownerLabel] != r.config.owner() || j.Metadata.Labels[classLabel] != ClassRemediation ||
+			!r.config.approvedPodImage(j.Spec.Template.Spec) ||
 			j.Spec.Template.Spec.ServiceAccountName != r.config.ServiceAccount || j.Spec.Template.Spec.RuntimeClassName != r.config.RuntimeClass ||
 			j.Metadata.Name != "hibou-"+j.Metadata.Labels[attemptLabel] || j.Metadata.UID == "" {
 			return errors.New("unrecognized owned orphan; operator reconciliation required")

@@ -243,6 +243,12 @@
               {{ module.unavailable }}
             </p>
             <template v-if="module.unit">
+              <p
+                v-if="module.unit.toolchain"
+                class="mt-3 text-xs text-gray-500"
+              >
+                Toolchain: {{ module.unit.toolchain.id }} / Node {{ module.unit.toolchain.node_version }} / npm {{ module.unit.toolchain.npm_version }} (pinned to this draft)
+              </p>
               <p class="mt-3 text-xs text-gray-500">
                 {{ module.unit.vulns.join(' · ') }}
               </p>
@@ -330,6 +336,12 @@
             <h3 class="font-mono text-xs text-gray-300">
               {{ unit.id }}
             </h3>
+            <p
+              v-if="unit.toolchain"
+              class="mt-2 text-xs text-gray-500"
+            >
+              Verified with {{ unit.toolchain.id }} / Node {{ unit.toolchain.node_version }} / npm {{ unit.toolchain.npm_version }}
+            </p>
             <p
               v-for="update in unit.updates"
               :key="`${update.name}:${update.from}:${update.to}`"

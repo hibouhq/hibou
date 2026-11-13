@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/hibouhq/hibou/internal/toolchain"
 )
 
 const (
@@ -45,9 +47,10 @@ type Unit struct {
 	UpgradeLevel  string   `json:"upgrade_level"`
 	// InputSHA256 binds discovery to the committed file set, including files
 	// whose absence influences manager detection.
-	InputSHA256    map[string]string `json:"input_sha256"`
-	VersionTargets []VersionTarget   `json:"version_targets,omitempty"`
-	DirectPackages []DirectPackage   `json:"direct_packages,omitempty"`
+	InputSHA256    map[string]string    `json:"input_sha256"`
+	VersionTargets []VersionTarget      `json:"version_targets,omitempty"`
+	DirectPackages []DirectPackage      `json:"direct_packages,omitempty"`
+	Toolchain      *toolchain.Selection `json:"toolchain,omitempty"`
 }
 
 type Update struct {
@@ -60,7 +63,8 @@ type UnitResult struct {
 	ID               string   `json:"id"`
 	Updates          []Update `json:"updates"`
 	baseline         []npmPackage
-	RequestedTargets []VersionTarget `json:"requested_targets,omitempty"`
+	RequestedTargets []VersionTarget      `json:"requested_targets,omitempty"`
+	Toolchain        *toolchain.Selection `json:"toolchain,omitempty"`
 }
 
 type Verification struct {
@@ -213,6 +217,7 @@ func (e Engine) Generate(ctx context.Context, req Request) (*Artifact, error) {
 		if result.ID != unit.ID {
 			return nil, errors.New("backend returned an incorrect resolution unit")
 		}
+		result.Toolchain = unit.Toolchain
 		artifact.Units = append(artifact.Units, result)
 	}
 	generatedHashes := make(map[string]string, len(files))
