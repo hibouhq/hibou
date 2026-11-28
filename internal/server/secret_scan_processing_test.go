@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,6 +127,61 @@ func TestProcessClaimedSecretScanJobRetryableFailureStaysClaimable(t *testing.T)
 	}
 	if after.LastError != "clone blew up" {
 		t.Fatalf("last_error = %q, want the cause recorded", after.LastError)
+	}
+}
+
+func TestProcessClaimedSecretScanJobTimeoutIsNotRetried(t *testing.T) {
+	srv, org := newSecretScanTestServer(t)
+	srv.cfg.SecretScan.Timeout = 50 * time.Millisecond
+	enqueueTestSecretScanJob(t, srv, org)
+	job := claimTestSecretScanJob(t, srv)
+
+	withSecretScanHook(t, func(ctx context.Context, _ *Server, _ *store.SecretScanJob) error {
+		<-ctx.Done()
+		return errors.New("provider gitleaks full scan: run gitleaks git: signal: killed")
+	})
+	srv.processClaimedSecretScanJob(context.Background(), job)
+
+	after, err := srv.queries.GetSecretScanJob(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("GetSecretScanJob: %v", err)
+	}
+	if after.Status != store.SecretScanStatusFailed {
+		t.Fatalf("status = %s, want failed", after.Status)
+	}
+	// attempts=1 < max=3, but a timeout repeats: the job must be finished.
+	if after.FinishedAt == nil {
+		t.Fatal("timed-out job left retryable; each retry would burn another full timeout")
+	}
+	if !strings.Contains(after.LastError, "timed out after 50ms (secret_scan.timeout)") {
+		t.Fatalf("last_error = %q, want the timeout named", after.LastError)
+	}
+	claimed, err := srv.queries.ClaimNextSecretScanJob(context.Background(), srv.artifactWorkerID, time.Now().Add(time.Minute), int32(srv.cfg.SecretScan.MaxAttempts))
+	if err != nil || claimed != nil {
+		t.Fatalf("timed-out job must not be claimable: job=%v err=%v", claimed, err)
+	}
+}
+
+func TestSecretScanAllBranches(t *testing.T) {
+	for _, tt := range []struct {
+		name, ref, defaultBranch, from, to string
+		want                               bool
+	}{
+		{"default baseline", "main", "main", "", "", true},
+		{"normalized default baseline", "refs/heads/main", "refs/heads/main", "", "", true},
+		{"branch retry", "feature", "main", "", "", false},
+		{"normalized branch retry", "refs/heads/feature", "refs/heads/main", "", "", false},
+		{"new default branch push", "main", "main", "", "head", false},
+		{"new branch push", "feature", "main", gitZeroSHA, "head", false},
+		{"incremental range", "main", "main", "base", "head", false},
+		{"unknown default branch", "main", "", "", "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &store.SecretScanJob{RefName: tt.ref, FromCommit: tt.from, ToCommit: tt.to}
+			if got := secretScanAllBranches(job, tt.defaultBranch); got != tt.want {
+				t.Fatalf("allBranches=%v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

@@ -682,7 +682,16 @@ func (s *Server) purgeObjectStoreKeys(ctx context.Context, keys []string) {
 	}
 }
 
+// repositoryRemovalTimeout bounds a repository removal on its own. It replaces
+// the request timeout and the client connection as the deadline: either one
+// cancelled the delete of a large repository halfway, which rolled it back.
+const repositoryRemovalTimeout = store.RepositoryRemovalStatementTimeout
+
 func (s *Server) handleRemoveRepo(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), repositoryRemovalTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
+
 	org, repo, user, ok := s.loadAuthorizedRepoWithUser(w, r, true)
 	if !ok {
 		return

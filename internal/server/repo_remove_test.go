@@ -316,3 +316,62 @@ func TestDeleteRepositorySerializesWithIncidentReconciliation(t *testing.T) {
 		t.Fatalf("retained reconciled scope=%+v err=%v", scope, err)
 	}
 }
+
+// A client that disconnects (a proxy timeout, a closed tab) cancels the
+// request context. The removal must still commit, not roll back halfway.
+func TestRemoveRepositorySurvivesClientDisconnect(t *testing.T) {
+	f := newRepoRemovalFixture(t)
+	req := newRepoRequest(t, f.admin, http.MethodDelete, "/", "github", f.org.Slug, f.repo.Slug)
+	gone, cancel := context.WithCancel(req.Context())
+	cancel()
+	response := httptest.NewRecorder()
+	f.srv.handleRemoveRepo(response, req.WithContext(gone))
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var count int
+	if err := f.srv.db.QueryRowContext(context.Background(), `SELECT count(*) FROM repositories WHERE id=$1`, f.repo.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("repository retained: rows=%d err=%v", count, err)
+	}
+}
+
+// Removing a repository frees its slug and forge identity at once: enrolling
+// it again right away creates a new, empty repository.
+func TestRemovedRepositoryCanBeEnrolledAgain(t *testing.T) {
+	f := newRepoRemovalFixture(t)
+	if response := f.remove(t); response.Code != http.StatusNoContent {
+		t.Fatalf("remove status=%d body=%s", response.Code, response.Body.String())
+	}
+	ctx := context.Background()
+	again, err := f.srv.queries.CreateRepository(ctx, f.repo.OrgID, nil, f.repo.Name, f.repo.Slug, f.repo.Provider, f.repo.ProviderID, f.repo.DefaultBranch, "enrolled")
+	if err != nil {
+		t.Fatalf("enrol again: %v", err)
+	}
+	if again.ID == f.repo.ID {
+		t.Fatalf("re-enrolment reused the removed repository id %s", again.ID)
+	}
+	for _, query := range []string{
+		`SELECT count(*) FROM refs WHERE repo_id=$1`,
+		`SELECT count(*) FROM releases WHERE repo_id=$1`,
+		`SELECT count(*) FROM incidents WHERE repo_id=$1`,
+	} {
+		var count int
+		if err := f.srv.db.QueryRowContext(ctx, query, again.ID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s: rows=%d err=%v", query, count, err)
+		}
+	}
+
+}
+
+func TestRemoveRepositoryCancelledRequestStillRequiresAdmin(t *testing.T) {
+	f := newRepoRemovalFixture(t)
+	req := newRepoRequest(t, f.member, http.MethodDelete, "/", "github", f.org.Slug, f.repo.Slug)
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
+	response := httptest.NewRecorder()
+	f.srv.handleRemoveRepo(response, req.WithContext(ctx))
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	f.assertIntact(t)
+}

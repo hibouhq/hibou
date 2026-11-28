@@ -109,6 +109,53 @@ ingress:
     existingSecret: ""
 ```
 
+### Large repositories and secret scans
+
+A full-history secret scan of the default branch covers all branches. A manual
+scan of another branch covers that branch only; push scans with a commit range
+remain incremental. If `secret_scan.timeout` expires, the job is terminal on its
+first timeout rather than automatically repeating the same scan. Its error names
+the configured timeout. Lost claims and shutdown cancellation are not classified
+as scan timeouts.
+
+For a large first baseline, tune the timeout and worker resources based on
+measurements. For example:
+
+```yaml
+hibou:
+  secretScan:
+    enabled: true
+    timeout: 4h
+  worker:
+    enabled: true
+    background:
+      secretScan: true
+    scratch:
+      sizeLimit: 10Gi
+    resources:
+      limits:
+        cpu: "4"
+        memory: 4Gi
+        ephemeral-storage: 12Gi
+```
+
+These are starting estimates, not guarantees or new defaults. After changing
+the deployment, request one scan on the default branch, not simultaneous retries
+on multiple branches.
+
+Repository removal uses a bounded 15-minute operation context independent of
+client disconnects and the ordinary HTTP request timeout. Its transaction raises
+only its own PostgreSQL statement timeout; other pooled queries keep their
+existing limit. Migration 00085 indexes the cascade foreign keys that made large
+removals exceed 60 seconds.
+
+A proxy may time out while deletion continues. Refresh the repository list before
+retrying or enrolling the same repository: the name and forge identity become
+available after commit, not when the client connection closes. Active deployments
+still block removal; inactive history requires explicit purge consent. Incidents
+remain detached with the removed repository name, and artifact cleanup occurs
+only after deletion commits.
+
 ### Database Secret
 
 The Secret must contain a single key:

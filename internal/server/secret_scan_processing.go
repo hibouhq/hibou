@@ -34,6 +34,11 @@ const (
 // change the outcome.
 var errSecretScanSkipped = errors.New("secret scan skipped")
 
+// errSecretScanTimedOut marks a job stopped by secret_scan.timeout. The same
+// clone scanned with the same limits times out again, so it is not retried:
+// the fix is a larger timeout or more CPU, not another attempt.
+var errSecretScanTimedOut = errors.New("secret scan timed out")
+
 // secretScanExecuteHook lets tests intercept job execution; production always
 // runs executeSecretScanJob.
 var secretScanExecuteHook = func(ctx context.Context, srv *Server, job *store.SecretScanJob) error {
@@ -163,7 +168,13 @@ func (s *Server) processClaimedSecretScanJob(ctx context.Context, job *store.Sec
 		// worker. Independent — a long scan renews its lease and is legal.
 		scanCtx, cancel := context.WithTimeout(runCtx, s.cfg.SecretScan.Timeout)
 		defer cancel()
-		return secretScanExecuteHook(scanCtx, s, job)
+		err := secretScanExecuteHook(scanCtx, s, job)
+		// exec.CommandContext kills the scanner with SIGKILL on the deadline,
+		// so its error only says "signal: killed". Name the real cause.
+		if err != nil && errors.Is(scanCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
+			return fmt.Errorf("%w after %s (secret_scan.timeout): %w", errSecretScanTimedOut, s.cfg.SecretScan.Timeout, err)
+		}
+		return err
 	})
 
 	switch {
@@ -178,7 +189,7 @@ func (s *Server) processClaimedSecretScanJob(ctx context.Context, job *store.Sec
 		s.log.Warn().Err(err).Str("job_id", job.ID.String()).Str("repo_id", job.RepoID.String()).Msg("secret scan skipped")
 	case err != nil:
 		metrics.SecretScansTotal.WithLabelValues(job.Mode, "failed").Inc()
-		markFinished := int(job.Attempts) >= s.cfg.SecretScan.MaxAttempts
+		markFinished := int(job.Attempts) >= s.cfg.SecretScan.MaxAttempts || errors.Is(err, errSecretScanTimedOut)
 		if _, failErr := s.queries.FailSecretScanJob(ctx, job.ID, s.artifactWorkerID, truncateSecretScanError(err), markFinished); failErr != nil {
 			s.log.Error().Err(failErr).Str("job_id", job.ID.String()).Msg("finalize failed secret scan")
 		}
@@ -232,16 +243,18 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 		return err
 	}
 
-	branch := strings.TrimPrefix(job.RefName, "refs/heads/")
+	branch := strings.TrimPrefix(normalizeStoredRefName(job.RefName), "refs/heads/")
 	incremental := job.Mode == store.SecretScanModeIncremental && job.FromCommit != "" && job.FromCommit != gitZeroSHA
 	var created int
 	if incremental {
 		created, err = s.secretScanner.RunIncrementalScan(ctx, repo.ID, snapshot.ID, target.cloneURL, branch, job.FromCommit, job.ToCommit, token)
 	} else {
-		// A full job with no commit range is a baseline (enrolment, manual
-		// rescan): scan every branch so branch-only history isn't dark forever.
-		// A new-branch push records its head and stays scoped to that branch.
-		allBranches := strings.TrimSpace(job.FromCommit) == "" && strings.TrimSpace(job.ToCommit) == ""
+		// A full job with no commit range on the default branch is a baseline
+		// (enrolment, manual rescan): scan every branch so branch-only history
+		// isn't dark forever. A rescan requested for another branch, and a
+		// new-branch push, stay scoped to that branch: re-walking every branch
+		// for one branch's retry repeats the baseline's work.
+		allBranches := secretScanAllBranches(job, repo.DefaultBranch)
 		created, err = s.secretScanner.RunFullScan(ctx, repo.ID, snapshot.ID, target.cloneURL, branch, token, allBranches)
 	}
 	s.recordSecretScanRun(ctx, snapshot.ID, job, incremental, created, err)
@@ -251,6 +264,13 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 	}
 	s.completeScanOnlySnapshot(ctx, repo.ID, snapshot)
 	return nil
+}
+
+func secretScanAllBranches(job *store.SecretScanJob, defaultBranch string) bool {
+	branch := strings.TrimPrefix(normalizeStoredRefName(job.RefName), "refs/heads/")
+	defaultBranch = strings.TrimPrefix(normalizeStoredRefName(defaultBranch), "refs/heads/")
+	return strings.TrimSpace(job.FromCommit) == "" && strings.TrimSpace(job.ToCommit) == "" &&
+		(defaultBranch == "" || branch == defaultBranch)
 }
 
 // secretScanProducer is the producer key of server-side secret scanning

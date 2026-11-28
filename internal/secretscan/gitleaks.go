@@ -85,7 +85,9 @@ func (p *GitleaksProvider) ScanFilesystem(ctx context.Context, dir string) ([]Se
 // scan. home is a Hibou-created directory used as HOME (see scannerEnv).
 func (p *GitleaksProvider) runGitleaks(ctx context.Context, home, reportDir string, args ...string) ([]SecretFinding, error) {
 	reportPath := filepath.Join(reportDir, "gitleaks-report.json")
-	args = append(args, "--report-format=json", "--report-path="+reportPath, "--exit-code=0")
+	// --no-banner: the ASCII logo is the first thing gitleaks prints, so a
+	// run killed early recorded only the logo as its error output.
+	args = append(args, "--report-format=json", "--report-path="+reportPath, "--exit-code=0", "--no-banner")
 	// #nosec G204 -- binary path comes from LookPath during provider construction.
 	cmd := exec.CommandContext(ctx, p.bin, args...)
 	cmd.Env = scannerEnv(home)

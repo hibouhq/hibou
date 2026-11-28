@@ -17,7 +17,8 @@ type ScanRepoOptions struct {
 	TempDir   string
 	// AllBranches clones every ref so history-walking scanners (both gitleaks
 	// and trufflehog walk --all) cover branch-only commits. Baseline scans set
-	// it; a new-branch push stays scoped to its branch.
+	// it on the default branch; other branch rescans and new-branch pushes
+	// stay scoped to their branch.
 	AllBranches bool
 }
 

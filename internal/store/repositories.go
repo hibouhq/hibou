@@ -398,6 +398,10 @@ func (q *Queries) UpdateRepository(ctx context.Context, id uuid.UUID, teamID *uu
 	), nil
 }
 
+// RepositoryRemovalStatementTimeout replaces DefaultStatementTimeout for the
+// statements of a repository removal.
+const RepositoryRemovalStatementTimeout = 15 * time.Minute
+
 var ErrRepositoryHasDeployments = errors.New("repository has client deployments recorded against its releases")
 var ErrRepositoryHasActiveDeployments = errors.New("repository has active client deployments")
 
@@ -425,6 +429,12 @@ func (q *Queries) deleteRepository(ctx context.Context, id uuid.UUID, purgeHisto
 			return err
 		}
 		return tx.Commit()
+	}
+	// The cascade from a large repository can outlast the pool's 60s
+	// statement_timeout on slow storage. SET LOCAL ends with the transaction;
+	// the caller's context still bounds the whole removal.
+	if _, err := q.tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, RepositoryRemovalStatementTimeout.Milliseconds())); err != nil {
+		return fmt.Errorf("raise statement timeout: %w", err)
 	}
 	var name string
 	if err := q.tx.QueryRowContext(ctx, `SELECT name FROM repositories WHERE id=$1 FOR UPDATE`, id).Scan(&name); err != nil {

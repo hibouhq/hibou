@@ -3,6 +3,7 @@ package secretscan
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,6 +87,49 @@ func TestScannerEnvIsAllowlisted(t *testing.T) {
 	}
 	if strings.Contains(env, "GIT_CONFIG_COUNT") {
 		t.Fatal("expected no git auth config without a token")
+	}
+}
+
+func TestCloneBranchScope(t *testing.T) {
+	for _, allBranches := range []bool{false, true} {
+		t.Run(fmt.Sprintf("allBranches=%v", allBranches), func(t *testing.T) {
+			argsFile, _ := fakeGit(t)
+			_, _, err := cloneRepositoryOptions(context.Background(), t.TempDir(), "https://github.com/acme/repo.git", "feature", "", 0, allBranches)
+			if err == nil {
+				t.Fatal("expected fake git to fail")
+			}
+			args, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			singleBranch := strings.Contains(string(args), "--single-branch\n")
+			if singleBranch == allBranches {
+				t.Fatalf("allBranches=%v singleBranch=%v argv=%s", allBranches, singleBranch, args)
+			}
+		})
+	}
+}
+
+func TestGitleaksDisablesBanner(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args")
+	bin := filepath.Join(dir, "gitleaks")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsFile + "\nfor arg in \"$@\"; do\ncase \"$arg\" in\n--report-path=*) printf '[]' > \"${arg#--report-path=}\" ;;\nesac\ndone\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	provider := &GitleaksProvider{bin: bin}
+	for _, command := range []string{"detect", "dir"} {
+		if _, err := provider.runGitleaks(context.Background(), dir, dir, command, dir); err != nil {
+			t.Fatal(err)
+		}
+		args, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(args), "\n--no-banner\n") {
+			t.Fatalf("%s must disable the banner: %s", command, args)
+		}
 	}
 }
 
