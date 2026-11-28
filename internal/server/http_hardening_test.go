@@ -86,7 +86,19 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 
 	spa := serve("https://hibou.example.com", "/orgs/github/acme")
 	csp := spa.Get("Content-Security-Policy")
-	for _, want := range []string{"frame-ancestors 'none'", "script-src 'self';", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "wss://hibou.example.com"} {
+	for _, want := range []string{
+		"default-src 'none'",
+		"script-src 'self';",
+		"style-src-elem 'self'",
+		"style-src-attr 'unsafe-inline'",
+		"manifest-src 'self'",
+		"object-src 'none'",
+		"base-uri 'none'",
+		"form-action 'self'",
+		"frame-ancestors 'none'",
+		"wss://hibou.example.com",
+		"upgrade-insecure-requests",
+	} {
 		if !strings.Contains(csp, want) {
 			t.Errorf("SPA CSP %q lacks %q", csp, want)
 		}
@@ -95,10 +107,12 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 		t.Errorf("SPA CSP must not allow inline script: %q", csp)
 	}
 	for header, want := range map[string]string{
-		"X-Frame-Options":           "DENY",
-		"X-Content-Type-Options":    "nosniff",
-		"Referrer-Policy":           "strict-origin-when-cross-origin",
-		"Strict-Transport-Security": "max-age=31536000",
+		"X-Frame-Options":              "DENY",
+		"X-Content-Type-Options":       "nosniff",
+		"Referrer-Policy":              "strict-origin-when-cross-origin",
+		"Cross-Origin-Opener-Policy":   "same-origin",
+		"Cross-Origin-Resource-Policy": "same-origin",
+		"Strict-Transport-Security":    "max-age=31536000",
 	} {
 		if got := spa.Get(header); got != want {
 			t.Errorf("%s = %q, want %q", header, got, want)
@@ -108,11 +122,51 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 	if got := serve("https://hibou.example.com", "/api/v1/orgs/github/acme/repos/app/snapshots/x/files/y").Get("Content-Security-Policy"); !strings.Contains(got, "sandbox") {
 		t.Errorf("API/download CSP = %q, want a sandbox", got)
 	}
-	if got := serve("", "/api/v1/docs/index.html").Get("Content-Security-Policy"); !strings.Contains(got, "'unsafe-inline'") || !strings.Contains(got, "frame-ancestors 'none'") {
-		t.Errorf("swagger CSP = %q, want inline script allowed and framing denied", got)
+	swaggerCSP := serve("", "/api/v1/docs/index.html").Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "script-src 'self';", "style-src-elem 'self'", "form-action 'self'", "frame-ancestors 'none'"} {
+		if !strings.Contains(swaggerCSP, want) {
+			t.Errorf("swagger CSP %q lacks %q", swaggerCSP, want)
+		}
 	}
-	if got := serve("http://localhost:8585", "/").Get("Strict-Transport-Security"); got != "" {
+	if strings.Contains(swaggerCSP, "script-src 'self' 'unsafe-inline'") {
+		t.Errorf("swagger CSP must not allow inline script: %q", swaggerCSP)
+	}
+	plainHTTP := serve("http://localhost:8585", "/")
+	if got := plainHTTP.Get("Strict-Transport-Security"); got != "" {
 		t.Errorf("HSTS on a plain-http base URL = %q, want none", got)
+	}
+	if got := plainHTTP.Get("Content-Security-Policy"); strings.Contains(got, "upgrade-insecure-requests") {
+		t.Errorf("plain-http CSP must not upgrade insecure requests: %q", got)
+	}
+
+	// Swagger handler serves index.html without inline script/style tags and
+	// exposes the external bootstrap assets.
+	docsHandler := swaggerDocsHandler()
+	for _, tc := range []struct {
+		path        string
+		contentType string
+		want        string
+		forbid      string
+	}{
+		{"/api/v1/docs/index.html", "text/html", `src="./swagger-init.js"`, "<style"},
+		{"/api/v1/docs/swagger-init.js", "application/javascript", "SwaggerUIBundle", ""},
+		{"/api/v1/docs/swagger-init.css", "text/css", "box-sizing", ""},
+	} {
+		rec := httptest.NewRecorder()
+		docsHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", tc.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, tc.contentType) {
+			t.Errorf("GET %s Content-Type = %q, want %q", tc.path, ct, tc.contentType)
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, tc.want) {
+			t.Errorf("GET %s body lacks %q", tc.path, tc.want)
+		}
+		if tc.forbid != "" && strings.Contains(body, tc.forbid) {
+			t.Errorf("GET %s body must not contain %q", tc.path, tc.forbid)
+		}
 	}
 }
 

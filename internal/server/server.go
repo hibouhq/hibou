@@ -22,7 +22,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/rs/zerolog"
-	httpSwagger "github.com/swaggo/http-swagger/v2"
 	"golang.org/x/oauth2"
 
 	"github.com/hibouhq/hibou/internal/advisory"
@@ -600,12 +599,9 @@ func (s *Server) routes(siteFS fs.FS) {
 			r.Get("/version", s.handleVersion)
 			r.Get("/schemas/hibou-config.schema.json", s.handleGetConfigSchema)
 			r.Get("/ws", s.wsHub.HTTPHandler(s.authMgr, s.queries))
-			// Swagger UI ships an inline script and a CSP exception: only
-			// with api.docs.enabled (default: development).
+			// Swagger UI is opt-in (default: development).
 			if s.cfg.APIDocsEnabled {
-				r.Get("/docs/*", httpSwagger.Handler(
-					httpSwagger.URL("/api/v1/docs/doc.json"),
-				))
+				r.Get("/docs/*", swaggerDocsHandler())
 			}
 			// Public: the login page shows announcement banners too.
 			r.Get("/instance/banners", s.handleListActiveBanners)

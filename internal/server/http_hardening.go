@@ -233,11 +233,12 @@ func (s *Server) requestTimeoutMiddleware(next http.Handler) http.Handler {
 }
 
 // securityHeadersMiddleware sets the browser hardening headers on every
-// response. The SPA bundle is self-hosted with no inline script; Vue and
-// Chart.js set inline styles, and avatars come from forge hosts, hence the
-// style and img allowances. API responses never render, so they get a
-// sandboxing policy that also covers raw artifact downloads. Swagger UI ships
-// an inline bootstrap script and gets its own relaxed policy.
+// response. The SPA bundle is self-hosted with no inline script or <style>
+// tags; Vue and Chart.js set inline style attributes (style-src-attr), and
+// avatars come from forge hosts, hence the style-attr and img allowances. API
+// responses never render, so they get a sandboxing policy that also covers raw
+// artifact downloads. Swagger UI loads its bootstrap script as a same-origin
+// file via swaggerDocsHandler so script-src stays 'self' across the whole origin.
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 	spaPolicy := spaContentSecurityPolicy(s.cfg.BaseURL)
 	hsts := strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.cfg.BaseURL)), "https://")
@@ -247,6 +248,8 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		header.Set("X-Frame-Options", "DENY")
 		header.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+		header.Set("Cross-Origin-Opener-Policy", "same-origin")
+		header.Set("Cross-Origin-Resource-Policy", "same-origin")
 		if hsts {
 			header.Set("Strict-Transport-Security", "max-age=31536000")
 		}
@@ -264,23 +267,27 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 
 const (
 	apiContentSecurityPolicy     = "default-src 'none'; frame-ancestors 'none'; sandbox"
-	swaggerContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+	swaggerContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 
 func spaContentSecurityPolicy(baseURL string) string {
 	connect := "'self'"
+	upgrade := ""
 	// Older Safari does not let 'self' cover ws(s): name the origin outright.
 	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); err == nil && parsed.Host != "" {
 		switch parsed.Scheme {
 		case "https":
 			connect += " wss://" + parsed.Host
+			upgrade = "; upgrade-insecure-requests"
 		case "http":
 			connect += " ws://" + parsed.Host
 		}
 	}
-	return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-		"img-src 'self' data: blob: https:; font-src 'self' data:; connect-src " + connect + "; " +
-		"worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	return "default-src 'none'; script-src 'self'; " +
+		"style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; " +
+		"img-src 'self' data: blob: https:; font-src 'self' data:; manifest-src 'self'; " +
+		"connect-src " + connect + "; worker-src 'self' blob:; " +
+		"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" + upgrade
 }
 
 // rateLimiters holds the token buckets of rate_limit.*. A nil field means

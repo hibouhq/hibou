@@ -105,7 +105,11 @@ kubectl get pods -A
 6. Point DNS at the server IP:
    - Create an `A` record for `$HIBOU_DOMAIN`
    - Set it to the `server_ip` Terraform output
-   - Since your domain is on Scaleway, you can create the A record directly in the Scaleway DNS console.
+   - Add DNS `CAA` records restricting certificate issuance to Let's Encrypt:
+     - `0 issue "letsencrypt.org"`
+     - `0 issuewild ";"` *(or `"letsencrypt.org"` for wildcard certificates)*
+     - *(optional)* `0 iodef "mailto:security@example.com"`
+   - Since your domain is on Scaleway, you can create the A and CAA records directly in the Scaleway DNS console.
    - Check scaleway DNS return the right IP `dig +short "$HIBOU_DOMAIN" @ns0.dom.scw.cloud`
    - Wait until `dig +short "$HIBOU_DOMAIN"` returns the server IP
 
@@ -402,12 +406,13 @@ backup, and `k3s etcd-snapshot save` or a copy of `/var/lib/rancher/k3s/server/d
    k3s secrets-encrypt status   # expect "Encryption Status: Enabled"
    ```
 
-3. Traefik timeouts and client IP preservation
+3. Traefik timeouts, client IP preservation, and TLS 1.2+ AEAD-only `TLSOption`
    ([`traefik-config.yaml`](traefik-config.yaml)):
 
    ```bash
    kubectl apply -f infra/dogfood/traefik-config.yaml
    kubectl -n kube-system rollout status deploy/traefik
+   kubectl -n kube-system get tlsoptions.traefik.io default
    kubectl -n kube-system get svc traefik -o jsonpath='{.spec.externalTrafficPolicy}'   # Local
    ```
 
