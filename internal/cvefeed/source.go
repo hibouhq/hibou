@@ -70,6 +70,9 @@ type GitSource struct {
 	// SeedCommittedAt is that commit's date, used to deepen by date when a
 	// server refuses to serve a bare SHA.
 	SeedCommittedAt time.Time
+	// RevisionAt is when Revision was last synced, used to bound --shallow-since
+	// when recovering a lost Revision on a mirror that refuses bare SHA fetches.
+	RevisionAt time.Time
 
 	// head is the revision the last Changed resolved, and the revision records
 	// are read at.
@@ -179,12 +182,16 @@ func (g *GitSource) Changed(ctx context.Context) ([]string, string, error) {
 		return nil, head, nil
 	}
 
-	diff, err := g.exec(ctx, "diff", "--name-only", g.Revision, head)
+	diff, err := g.exec(ctx, "diff", "--name-only", "--diff-filter=ACMR", g.Revision, head)
 	if err != nil {
-		if resolved := g.fetchCommit(ctx, g.Revision, g.SeedCommittedAt); resolved == "" {
+		since := g.RevisionAt
+		if since.IsZero() {
+			since = g.SeedCommittedAt
+		}
+		if resolved := g.fetchCommit(ctx, g.Revision, since); resolved == "" {
 			return nil, "", fmt.Errorf("recover CVE feed revision %s: %w", g.Revision, err)
 		}
-		diff, err = g.exec(ctx, "diff", "--name-only", g.Revision, head)
+		diff, err = g.exec(ctx, "diff", "--name-only", "--diff-filter=ACMR", g.Revision, head)
 		if err != nil {
 			return nil, "", fmt.Errorf("diff CVE feed revisions: %w", err)
 		}
@@ -235,7 +242,7 @@ func (g *GitSource) Record(ctx context.Context, cveID string) ([]byte, error) {
 		return nil, fmt.Errorf("read %s: %w", cveID, err)
 	}
 	if len(out) > MaxRecordBytes {
-		return nil, fmt.Errorf("%w: %s", errTooLarge, cveID)
+		return nil, fmt.Errorf("%w: %s", ErrTooLarge, cveID)
 	}
 	return out, nil
 }
@@ -271,8 +278,8 @@ func (g *GitSource) RemoteHead(ctx context.Context) (string, error) {
 // protocol negotiation that every server supports.
 //
 // Full SHA only: a short ref would mean guessing which commit the corpus was
-// seeded from. Returns "" when neither route works — the caller starts from
-// head, which loses the window but beats refusing to run.
+// seeded from. Returns "" when neither route works — the caller fails closed
+// rather than silently advancing past unseen changes.
 func (g *GitSource) fetchCommit(ctx context.Context, commit string, committedAt time.Time) string {
 	if !commitPattern.MatchString(commit) {
 		return ""

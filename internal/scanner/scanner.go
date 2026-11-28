@@ -183,7 +183,9 @@ func (s *Service) runScan(ctx context.Context, snapshotID uuid.UUID, providerNam
 	for _, providerName := range resolvedProviders {
 		providerResult, err := s.runScanProvider(ctx, scanRecord.ID, snapshotID, providerName, components, packageQueries)
 		if err != nil {
-			providerFailed++
+			if !errors.Is(err, provider.ErrInitializing) {
+				providerFailed++
+			}
 			continue
 		}
 		mergeFreshMatchIDs(freshMatchIDsByType, providerResult.matchIDsByType)
@@ -517,7 +519,7 @@ func (s *Service) finalizeScan(ctx context.Context, completion scanCompletion) (
 	// notify layer dedups against what the repo was already told about.
 	// Malware findings are split onto their own event so they carry critical
 	// urgency end to end instead of drowning in the generic batch.
-	if finalStatus == "complete" && len(completion.created) > 0 {
+	if completion.providerSucceeded > 0 && len(completion.created) > 0 {
 		identifiers := make([]string, 0, len(completion.created))
 		findings := make([]map[string]any, 0, len(completion.created))
 		malwareIdentifiers := make([]string, 0, 2)
@@ -638,15 +640,6 @@ func (s *Service) matchComponentRanges(ctx context.Context, snapshotID uuid.UUID
 			// upstream database carries their coordinates, which is why they
 			// were authored at all — so they are eligible on every pass.
 			if !triageAuthored(affectedRange.Source) {
-				continue
-			}
-			advisoryRecord, err := s.loadMatchedAdvisory(ctx, affectedRange.AdvisoryID, state)
-			if err != nil {
-				return err
-			}
-			// A provider lane never serves a withdrawn advisory; this lane
-			// reads stored data, so it must check.
-			if advisoryRecord.WithdrawnAt.Valid {
 				continue
 			}
 		}

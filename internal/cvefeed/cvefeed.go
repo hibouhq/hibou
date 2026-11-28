@@ -2,11 +2,9 @@
 // Program's own feed into the projection hibou stores.
 //
 // Product-only records still need a human identity mapping (ADR-028). Explicit
-// CNA package coordinates also feed the cvelistv5 advisory provider. Both paths
-// share decoding, synchronization and storage; neither guesses package identity
-// from a product name. When a CNA explicitly
-// supplies packageURL, it also projects that coordinate without inferring one
-// from product names or reference URLs.
+// CNA packageURL coordinates also feed the cvelistv5 advisory provider. Both
+// paths share decoding, synchronization and storage; neither infers package
+// identity from product names or reference URLs.
 //
 // Two rules shape the whole package, and both fail closed:
 //
@@ -44,7 +42,8 @@ const (
 	StateRejected  = "REJECTED"
 )
 
-var errTooLarge = errors.New("cve record exceeds size cap")
+// ErrTooLarge reports that a single CVE record exceeds MaxRecordBytes.
+var ErrTooLarge = errors.New("cve record exceeds size cap")
 
 // Projection is the stored form of one CVE record.
 //
@@ -118,7 +117,7 @@ func (s Severity) Scored() bool { return s.Vector != "" }
 // Decode parses one CVE record into its projection.
 func Decode(data []byte) (Projection, error) {
 	if len(data) > MaxRecordBytes {
-		return Projection{}, fmt.Errorf("%w: %d bytes", errTooLarge, len(data))
+		return Projection{}, fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
 	}
 	var raw record
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -141,7 +140,9 @@ func Decode(data []byte) (Projection, error) {
 		Description: englishDescription(raw.Containers.CNA.Descriptions),
 		References:  collectReferences(raw),
 	}
-	projection.Packages, projection.PackageErrors = collectPackages(raw.Containers.CNA.Affected)
+	if !projection.Withdrawn() {
+		projection.Packages, projection.PackageErrors = collectPackages(raw.Containers.CNA.Affected)
+	}
 	return projection, nil
 }
 

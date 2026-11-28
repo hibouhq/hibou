@@ -93,6 +93,8 @@ hibou:
   trivy:
     url: ""
   advisory:
+    # -- Package advisory providers (HIBOU_ADVISORY_SCAN_PROVIDERS). Empty uses the server default (osv,trivy,cvelistv5).
+    providers: []
     cache:
       ttl: "6h"
     osv:

@@ -46,6 +46,18 @@ trivy:
 # OSV API
 osv:
   url: https://api.osv.dev
+  # Opt into repository-tag inference when explicit package coordinates are unavailable.
+  # Requires deps.dev source metadata; disabled by default in favor of cvelistv5.
+  git_ranges: false
+
+# Advisory scan providers (default: osv, trivy, cvelistv5)
+advisory_scan:
+  providers:
+    - osv
+    - trivy
+    - cvelistv5
+  interval: 6h
+  max_concurrency: 2
 
 # Advisory cache TTL
 cache:

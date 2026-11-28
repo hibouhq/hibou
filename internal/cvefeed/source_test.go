@@ -138,6 +138,21 @@ func TestGitSourceAgainstLocalRepo(t *testing.T) {
 		t.Error("revision did not advance")
 	}
 
+	// Deleted files must not be queued into the pending retry loop.
+	source.Revision = rev2
+	if err := os.Remove(filepath.Join(upstream, "cves/2026/59xxx/CVE-2026-59083.json")); err != nil {
+		t.Fatal(err)
+	}
+	git(upstream, "add", "-A")
+	git(upstream, "commit", "--quiet", "-m", "delete record")
+	ids, rev3, err := source.Changed(ctx)
+	if err != nil {
+		t.Fatalf("Changed after delete: %v", err)
+	}
+	if len(ids) != 0 || rev3 == rev2 {
+		t.Fatalf("deleted file should not be reported as changed: ids=%v rev3=%s rev2=%s", ids, rev3, rev2)
+	}
+
 	// A lost revision must not silently advance past updates it cannot compare.
 	source.Revision = strings.Repeat("0", 40)
 	ids, _, err = source.Changed(ctx)

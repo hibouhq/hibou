@@ -157,6 +157,13 @@ func (q *Queries) ListDistinctComponentPurlsBySnapshots(ctx context.Context, sna
 	if len(snapshotIDs) == 0 {
 		return []string{}, nil
 	}
+	if q.tx != nil {
+		purls, err := q.db.ListDistinctComponentPurlsBySnapshots(ctx, snapshotIDs)
+		if err != nil {
+			return nil, fmt.Errorf("list package signals candidate purls: %w", err)
+		}
+		return purls, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, packageSignalsQueryTimeout)
 	defer cancel()
 	tx, err := q.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})

@@ -297,7 +297,7 @@ func mergedAdvisoryUpsert(existing dbgen.Advisory, found bool, canonicalID strin
 	// databases ship entity-encoded text, sometimes truncated mid-entity
 	// (PLAN §6) — stored dirty, it leaks into every UI and export.
 	title := sanitize.Text(result.Title)
-	if title == "" && found {
+	if found && existing.Title != "" && (title == "" || strings.EqualFold(title, canonicalID)) {
 		title = existing.Title
 	}
 

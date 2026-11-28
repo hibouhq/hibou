@@ -59,7 +59,21 @@ WHERE s.id = sqlc.arg(snapshot_id)
   AND sc.providers_requested = sqlc.arg(providers)::text[]
   AND sc.completed_at > sqlc.arg(not_before)::timestamptz
   AND (NOT ('cvelistv5'=ANY(sqlc.arg(providers)::text[]))
-       OR sc.completed_at > (SELECT updated_at FROM cve_package_feed_state WHERE singleton))
+       OR (sc.completed_at > (SELECT removed_at FROM cve_package_feed_state WHERE singleton)
+           AND NOT EXISTS (
+               SELECT 1
+               FROM inventory_set_components isc
+               JOIN components c ON c.id = isc.component_id
+               JOIN cve_package_advisories p
+                 ON p.ecosystem = c.ecosystem
+                AND p.package_name = CASE
+                      WHEN c.ecosystem = 'pypi' THEN regexp_replace(lower(c.name), '[-_.]+', '-', 'g')
+                      WHEN c.ecosystem = 'nuget' THEN lower(c.name)
+                      ELSE c.name
+                    END
+               WHERE isc.set_id = s.inventory_set_id
+                 AND p.updated_at >= sc.completed_at
+           )))
   AND sc.completed_at > GREATEST(
         COALESCE((SELECT max(a.updated_at) FROM advisories a), '-infinity'::timestamptz),
         COALESCE((SELECT max(r.created_at) FROM affected_ranges r), '-infinity'::timestamptz))

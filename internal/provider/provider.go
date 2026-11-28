@@ -3,10 +3,16 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/hibouhq/hibou/internal/advisory"
 )
+
+// ErrInitializing reports that a local advisory mirror has not yet completed
+// its one-time initial import. Cache and reuse still fail closed, while scans
+// with other healthy providers can complete during the bootstrap window.
+var ErrInitializing = errors.New("provider is initializing")
 
 type PackageQuery struct {
 	Ecosystem string

@@ -150,6 +150,21 @@ func TestSeedDoesNotReportSuccessAfterBatchStorageFailure(t *testing.T) {
 	}
 }
 
+func TestSeedDoesNotEnqueueOversizedRecordForInfiniteRetry(t *testing.T) {
+	oversized := bytes.Repeat([]byte("a"), cvefeed.MaxRecordBytes+10)
+	snapshot := &tarSnapshot{files: map[string][]byte{
+		"cves/2026/59xxx/CVE-2026-59084.json": realRecord(t),
+		"cves/2026/59xxx/CVE-2026-59099.json": oversized,
+	}}
+	result, err := Seed(context.Background(), snapshot, &countingStore{}, nil)
+	if err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
+	if result.Stored != 1 || result.Failed != 1 || len(result.FailedIDs) != 0 {
+		t.Fatalf("oversized record should be counted without queueing retries: %+v", result)
+	}
+}
+
 func TestSeedReportsASnapshotFailure(t *testing.T) {
 	snapshot := &tarSnapshot{failWith: errors.New("remote unreachable")}
 	if _, err := Seed(context.Background(), snapshot, &countingStore{}, nil); err == nil {

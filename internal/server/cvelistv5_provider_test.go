@@ -19,6 +19,7 @@ import (
 
 func TestCVEListV5MatchesUndiciWithoutDepsDevAndRefreshesCachedFindings(t *testing.T) {
 	srv, org, _, _ := newDiscoveryTestServer(t)
+	restoreCVEFeedSingletonState(t, srv)
 	ctx := context.Background()
 	raw, err := os.ReadFile("../cvefeed/testdata/CVE-2026-120474.json")
 	if err != nil {

@@ -122,11 +122,6 @@ func (f *fakeStore) FeedSeed(context.Context) (FeedSeed, error) {
 	return FeedSeed{Commit: f.seedCommit}, nil
 }
 
-func (f *fakeStore) SetFeedRevision(_ context.Context, revision string) error {
-	f.revision = revision
-	return nil
-}
-
 func (f *fakeStore) EnqueueFeedChanges(_ context.Context, ids []string, revision string) error {
 	if f.enqueueErr != nil {
 		return f.enqueueErr
@@ -358,9 +353,22 @@ func TestSweepDrainsBoundedBacklogWithoutRepeatingUpstreamChanges(t *testing.T) 
 		t.Fatalf("first bounded pass: %+v %v", first, err)
 	}
 	source.ids = nil
-	second, err := sweeper.Sweep(context.Background())
+	second, err := sweeper.DrainPending(context.Background())
 	if err != nil || second.Stored != 1 || second.Pending != 0 {
 		t.Fatalf("draining checkpointed backlog: %+v %v", second, err)
+	}
+}
+
+func TestSweepDropsOversizedRecordInsteadOfRetryingForever(t *testing.T) {
+	target := newFakeStore()
+	source := &fakeSource{
+		ids:      []string{"CVE-2099-99999"},
+		revision: "oversized",
+		records:  map[string][]byte{"CVE-2099-99999": []byte(strings.Repeat("x", cvefeed.MaxRecordBytes+1))},
+	}
+	result, err := newSweeper(source, target).Sweep(context.Background())
+	if err != nil || result.Failed != 0 || result.Pending != 0 {
+		t.Fatalf("oversized record should be skipped and removed from pending queue: %+v %v", result, err)
 	}
 }
 

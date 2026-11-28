@@ -46,3 +46,17 @@ func TestRubyGemsCompare(t *testing.T) {
 		}
 	}
 }
+
+func TestRubyGemsValid(t *testing.T) {
+	cmp := &RubyGems{}
+	for _, valid := range []string{"1.0", "1.0.pre", "1.0.0.rc1", "7.1.3-beta"} {
+		if !cmp.Valid(valid) {
+			t.Errorf("RubyGems.Valid(%q) = false, want true", valid)
+		}
+	}
+	for _, invalid := range []string{"", " ", ">=1.0", "before 1.0", "v1.0", "*"} {
+		if cmp.Valid(invalid) {
+			t.Errorf("RubyGems.Valid(%q) = true, want false", invalid)
+		}
+	}
+}

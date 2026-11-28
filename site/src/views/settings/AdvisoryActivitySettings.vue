@@ -48,7 +48,7 @@
         v-if="health.pending"
         class="px-4 py-2.5 text-xs text-warn"
       >
-        {{ health.pending }} records pending
+        {{ health.pending }} {{ health.pending === 1 ? 'record' : 'records' }} pending
       </div>
       <!-- The initial baseline is distinct from the ongoing incremental feed. -->
       <div
@@ -199,6 +199,18 @@
       <p class="mt-1.5 break-all font-mono text-xs text-red-300/80">
         {{ health?.error || 'Some CVE records failed; see worker logs for record IDs and errors.' }}
       </p>
+      <ul
+        v-if="health?.failures?.length"
+        class="mt-2 space-y-1 border-t border-danger/20 pt-2 font-mono text-[11px] text-red-300/80"
+      >
+        <li
+          v-for="failure in health.failures"
+          :key="failure.cve_id"
+          class="break-all"
+        >
+          <span class="text-red-200">{{ failure.cve_id }}</span>: {{ failure.error }}
+        </li>
+      </ul>
     </div>
 
     <div

@@ -34,17 +34,24 @@ advisories without package coordinates.
 On upgrade, migration `00088` creates the package index and durable feed work
 queue. The background worker backfills package coordinates from the configured
 feed mirror without overwriting existing product records or decision history.
-The provider reports unavailable while the initial index or new-record
-catch-up is incomplete, when feed polling fails, or after four missed polling
-intervals. Unsupported package applicability is an explicit provider failure,
-not a clean result.
+While the one-time initial import is running, `cvelistv5` does not cache clean
+answers or allow scan reuse, while other healthy providers (`osv`, `trivy`) can
+still complete scans. Once ready, `cvelistv5` fails closed when feed polling or
+a record refresh fails, while records are pending or retrying, or after four
+missed polling intervals. Individual upstream CVE entries with unsupported
+conditional applicability (for example `platforms` or `custom` version ordering)
+are skipped rather than failing unrelated packages in the scan batch.
 
 Changed CVEs are durably queued together with the feed cursor. Successful
-records are removed individually; failed records retain their ID and error
-for retry instead of forcing the entire backlog to repeat. Feed activity
-shows pending records and failures. Git operations, record reads, and
-background database transactions have bounded timeouts; ordinary API database
-queries keep their configured limit.
+records are removed individually; transient failures retain their ID and error
+for bounded retry (up to 5 attempts, reset on the next upstream revision) instead
+of forcing the entire backlog to repeat. Oversized records above the 2 MiB size
+cap are skipped until revised upstream. Feed activity shows pending records and
+failures. Git operations, record reads, and background database transactions
+have bounded timeouts; ordinary API database queries keep their configured
+limit. If an upstream mirror is re-created and no longer contains the stored
+`cve_feed_revision` commit, reset `cve_feed_revision` in `instance_settings`
+only after verifying the mirror matches the corpus baseline.
 
 If `advisory_scan.providers` is explicitly configured, add `cvelistv5` to
 that list. After the index and feed catch-up complete, rescan affected

@@ -124,74 +124,71 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 	drain := false
 	ran, err := store.WithLeaderLock(ctx, s.db, store.LockCVEFeedSweep, func(runCtx context.Context) error {
 		// Inside the lock so one replica seeds and the others find it done.
+		// Fail closed on seed/backfill error: falling through into Sweep would
+		// advance cve_feed_revision past an unseeded corpus and mark the index
+		// ready over empty data on the next pass.
 		if seedErr := s.seedCVECorpusIfEmpty(runCtx, sweeper); seedErr != nil {
-			// Not fatal: an unseeded sweep still reports changes correctly, only
-			// the preview is degraded.
-			s.log.Warn().Err(seedErr).Msg("cve corpus seed failed; watch previews stay empty until it succeeds")
+			return seedErr
 		}
 		result, sweepErr := sweeper.Sweep(runCtx)
 		if sweepErr != nil {
 			return sweepErr
 		}
-		// One digest per pass, not one message per record. A well-targeted
-		// subscription still bursts when a vendor publishes a batch, and a
-		// channel that fires per record gets muted — which is indistinguishable
-		// from having no queue at all.
-		if result.Queued > 0 && s.bus != nil {
-			s.bus.Publish(runCtx, events.Event{
-				Type: events.TriageQueued,
-				Payload: map[string]any{
-					"identifiers": result.QueuedIDs,
-					"severity":    "medium",
-				},
-				Timestamp: time.Now().UTC(),
-			})
-		}
-		health := FeedHealth{
-			At: time.Now().UTC().Format(time.RFC3339),
-			// Success clears the failure fields by construction.
-			Revision:        result.Revision,
-			Seen:            result.Seen,
-			Stored:          result.Stored,
-			Queued:          result.Queued,
-			Revised:         result.Revised,
-			Withdrawn:       result.Withdrawn,
-			Failed:          result.Failed,
-			QueuedIDs:       result.QueuedIDs,
-			Pending:         result.Pending,
-			Failures:        result.Failures,
-			IntervalSeconds: int64(s.cfg.CVEFeed.Interval / time.Second),
-		}
-		if result.Failed > 0 {
-			first := result.Failures[0]
-			health.Error = fmt.Sprintf("%d CVE records retained for retry; %s: %s", result.Failed, first.CVEID, first.Error)
-		}
-		drain = result.FreshPending > 0
-		if encoded, marshalErr := json.Marshal(health); marshalErr == nil {
-			if setErr := s.queries.SetInstanceSettingValue(runCtx, feedHealthKey, encoded); setErr != nil {
-				s.log.Warn().Err(setErr).Msg("failed to record feed health")
+		s.publishTriageQueued(runCtx, result.Queued, result.QueuedIDs)
+		s.recordCVEFeedHealth(runCtx, result)
+
+		// Drain any remaining fresh backlog inside the same lock without
+		// repeating git fetch, Review, or live OSV divergence calls per batch.
+		for result.FreshPending > 0 && runCtx.Err() == nil {
+			batch, drainErr := sweeper.DrainPending(runCtx)
+			if drainErr != nil {
+				return drainErr
+			}
+			s.publishTriageQueued(runCtx, batch.Queued, batch.QueuedIDs)
+			result.Stored += batch.Stored
+			result.Matched += batch.Matched
+			result.Queued += batch.Queued
+			result.Revised += batch.Revised
+			result.Withdrawn += batch.Withdrawn
+			result.Applied += batch.Applied
+			result.Failed += batch.Failed
+			result.PackageErrors += batch.PackageErrors
+			result.Pending = batch.Pending
+			result.FreshPending = batch.FreshPending
+			result.QueuedIDs = append(result.QueuedIDs, batch.QueuedIDs...)
+			for _, f := range batch.Failures {
+				if len(result.Failures) < 10 {
+					result.Failures = append(result.Failures, f)
+				}
+			}
+			s.recordCVEFeedHealth(runCtx, result)
+			if batch.Stored == 0 && batch.Failed == 0 {
+				break
 			}
 		}
-		// A decision the world has moved past is worth re-opening in the same
-		// pass that noticed the movement: waiting for a separate schedule means
-		// a stale mapping keeps producing findings in the meantime.
-		if review, reviewErr := cvetriage.Review(runCtx, &cveReviewStore{queries: s.queries}); reviewErr != nil {
-			s.log.Warn().Err(reviewErr).Msg("advisory review pass failed")
-		} else if review.Reopened > 0 || review.Withdrawn > 0 {
-			s.log.Info().Int("reopened", review.Reopened).Int("withdrawn", review.Withdrawn).
-				Msg("advisory review re-opened decisions the record moved past")
-		}
-		// Same pass: a superseded mapping keeps producing findings until
-		// somebody notices, and that is not a mechanism.
-		if divergence, divergenceErr := cvetriage.CheckDivergence(runCtx,
-			&cveDivergenceStore{queries: s.queries}, s.upstreamCoordinates()); divergenceErr != nil {
-			s.log.Warn().Err(divergenceErr).Msg("coordinate divergence check failed")
-		} else if divergence.Superseded > 0 || divergence.Diverged > 0 {
-			s.log.Info().
-				Int("superseded", divergence.Superseded).
-				Int("diverged", divergence.Diverged).
-				Int("failed", divergence.Failed).
-				Msg("upstream coordinates moved against mappings authored here")
+		drain = result.FreshPending > 0
+		if !drain {
+			// A decision the world has moved past is worth re-opening in the same
+			// pass that noticed the movement: waiting for a separate schedule means
+			// a stale mapping keeps producing findings in the meantime.
+			if review, reviewErr := cvetriage.Review(runCtx, &cveReviewStore{queries: s.queries}); reviewErr != nil {
+				s.log.Warn().Err(reviewErr).Msg("advisory review pass failed")
+			} else if review.Reopened > 0 || review.Withdrawn > 0 {
+				s.log.Info().Int("reopened", review.Reopened).Int("withdrawn", review.Withdrawn).
+					Msg("advisory review re-opened decisions the record moved past")
+			}
+			// Same pass: a superseded mapping keeps producing findings until
+			// somebody notices, and that is not a mechanism.
+			if divergence, divergenceErr := cvetriage.CheckDivergence(runCtx,
+				&cveDivergenceStore{queries: s.queries}, s.upstreamCoordinates()); divergenceErr != nil {
+				s.log.Warn().Err(divergenceErr).Msg("coordinate divergence check failed")
+			} else if divergence.Superseded > 0 || divergence.Diverged > 0 {
+				s.log.Info().
+					Int("superseded", divergence.Superseded).
+					Int("diverged", divergence.Diverged).
+					Int("failed", divergence.Failed).
+					Msg("upstream coordinates moved against mappings authored here")
+			}
 		}
 		// Quiet upstream polls and pending retry work are separate signals.
 		s.log.Info().
@@ -218,6 +215,67 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 		s.log.Debug().Msg("another replica is sweeping the cve feed; skipping this tick")
 	}
 	return drain
+}
+
+func (s *Server) publishTriageQueued(ctx context.Context, queued int, queuedIDs []string) {
+	// One digest per pass, not one message per record. A well-targeted
+	// subscription still bursts when a vendor publishes a batch, and a
+	// channel that fires per record gets muted — which is indistinguishable
+	// from having no queue at all.
+	if queued > 0 && s.bus != nil {
+		s.bus.Publish(ctx, events.Event{
+			Type: events.TriageQueued,
+			Payload: map[string]any{
+				"identifiers": queuedIDs,
+				"severity":    "medium",
+			},
+			Timestamp: time.Now().UTC(),
+		})
+	}
+}
+
+func (s *Server) recordCVEFeedHealth(ctx context.Context, result cvetriage.SweepResult) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	var previousFailingSince string
+	if result.Failed > 0 {
+		if raw, err := s.queries.GetInstanceSettingValue(ctx, feedHealthKey); err == nil && len(raw) > 0 {
+			var prior FeedHealth
+			if json.Unmarshal(raw, &prior) == nil {
+				previousFailingSince = prior.FailingSince
+			}
+		}
+	}
+	health := FeedHealth{
+		At:              now,
+		Revision:        result.Revision,
+		Seen:            result.Seen,
+		Stored:          result.Stored,
+		Queued:          result.Queued,
+		Revised:         result.Revised,
+		Withdrawn:       result.Withdrawn,
+		Failed:          result.Failed,
+		QueuedIDs:       result.QueuedIDs,
+		Pending:         result.Pending,
+		Failures:        result.Failures,
+		IntervalSeconds: int64(s.cfg.CVEFeed.Interval / time.Second),
+	}
+	if result.Failed > 0 {
+		if len(result.Failures) > 0 {
+			first := result.Failures[0]
+			health.Error = fmt.Sprintf("%d CVE records retained for retry; %s: %s", result.Failed, first.CVEID, first.Error)
+		} else {
+			health.Error = fmt.Sprintf("%d CVE records retained for retry", result.Failed)
+		}
+		health.FailingSince = previousFailingSince
+		if health.FailingSince == "" {
+			health.FailingSince = now
+		}
+	}
+	if encoded, marshalErr := json.Marshal(health); marshalErr == nil {
+		if setErr := s.queries.SetInstanceSettingValue(ctx, feedHealthKey, encoded); setErr != nil {
+			s.log.Warn().Err(setErr).Msg("failed to record feed health")
+		}
+	}
 }
 
 // seedCVECorpusIfEmpty imports the corpus on the feed's first run.
@@ -466,12 +524,12 @@ func (c *cveSweepStore) FeedSeed(ctx context.Context) (cvetriage.FeedSeed, error
 	return seed, nil
 }
 
-func (c *cveSweepStore) SetFeedRevision(ctx context.Context, revision string) error {
-	encoded, err := json.Marshal(revision)
-	if err != nil {
-		return err
+func (c *cveSweepStore) FeedRevisionAt(ctx context.Context) (time.Time, error) {
+	status, err := c.queries.CVEPackageFeedStatus(ctx)
+	if err != nil || !status.SyncedAt.Valid {
+		return time.Time{}, err
 	}
-	return c.queries.SetInstanceSettingValue(ctx, feedRevisionKey, encoded)
+	return status.SyncedAt.Time, nil
 }
 
 func (c *cveSweepStore) EnqueueFeedChanges(ctx context.Context, ids []string, revision string) error {

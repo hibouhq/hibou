@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -15,6 +16,42 @@ import (
 	"github.com/hibouhq/hibou/internal/cvefeed"
 	"github.com/hibouhq/hibou/internal/cvetriage"
 )
+
+func restoreCVEFeedSingletonState(t *testing.T, srv *Server) {
+	t.Helper()
+	ctx := context.Background()
+	keys := []string{feedRevisionKey, feedHealthKey, cvetriage.FeedSeedSettingKey}
+	priorSettings := make(map[string][]byte, len(keys))
+	hadSetting := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		raw, err := srv.queries.GetInstanceSettingValue(ctx, key)
+		if err == nil && len(raw) > 0 {
+			priorSettings[key] = append([]byte(nil), raw...)
+			hadSetting[key] = true
+		}
+	}
+	var ready bool
+	var updatedAt, removedAt sql.NullTime
+	var syncedAt sql.NullTime
+	var lastError string
+	hasState := srv.db.QueryRowContext(ctx, `SELECT ready, updated_at, removed_at, synced_at, last_error FROM cve_package_feed_state WHERE singleton`).
+		Scan(&ready, &updatedAt, &removedAt, &syncedAt, &lastError) == nil
+
+	t.Cleanup(func() {
+		bg := context.Background()
+		for _, key := range keys {
+			if hadSetting[key] {
+				_ = srv.queries.SetInstanceSettingValue(bg, key, priorSettings[key])
+			} else {
+				_, _ = srv.db.ExecContext(bg, `DELETE FROM instance_settings WHERE key=$1`, key)
+			}
+		}
+		if hasState {
+			_, _ = srv.db.ExecContext(bg, `UPDATE cve_package_feed_state SET ready=$1, updated_at=$2, removed_at=$3, synced_at=$4, last_error=$5 WHERE singleton`,
+				ready, updatedAt, removedAt, syncedAt, lastError)
+		}
+	})
+}
 
 type retryFeedSource struct {
 	ids     []string
@@ -34,6 +71,7 @@ func (f *retryFeedSource) Record(_ context.Context, id string) ([]byte, error) {
 
 func TestCVEFeedRetriesOneFailureWithoutStallingHealthyRecords(t *testing.T) {
 	srv, _, _, _ := newDiscoveryTestServer(t)
+	restoreCVEFeedSingletonState(t, srv)
 	ctx := context.Background()
 	good := "CVE-2099-" + suffixDigits(uuid.NewString()[:8])
 	bad := "CVE-2099-" + suffixDigits(uuid.NewString()[:8])
@@ -43,12 +81,14 @@ func TestCVEFeedRetriesOneFailureWithoutStallingHealthyRecords(t *testing.T) {
 	source := &retryFeedSource{ids: []string{good, bad}, records: map[string][]byte{good: record(good)}}
 	sweeper := &cvetriage.Sweeper{Source: source, Store: &cveSweepStore{queries: srv.queries}, Log: srv.log}
 	t.Cleanup(func() {
-		_ = srv.queries.CompleteCVEFeedRecord(context.Background(), good)
-		_ = srv.queries.CompleteCVEFeedRecord(context.Background(), bad)
+		bg := context.Background()
+		_ = srv.queries.CompleteCVEFeedRecord(bg, good)
+		_ = srv.queries.CompleteCVEFeedRecord(bg, bad)
+		_, _ = srv.db.ExecContext(bg, `DELETE FROM cve_records WHERE cve_id IN ($1, $2)`, good, bad)
 	})
 	srv.runCVEFeedSweep(ctx, sweeper)
 	health := readFeedHealth(t, srv, ctx)
-	if health.Failed != 1 || health.Pending != 1 || health.Stored != 1 || !strings.Contains(health.Error, bad) {
+	if health.Failed != 1 || health.Pending != 1 || health.Stored != 1 || health.FailingSince == "" || !strings.Contains(health.Error, bad) {
 		t.Fatalf("failed record not isolated and visible: %+v", health)
 	}
 	raw, err := srv.queries.GetInstanceSettingValue(ctx, feedRevisionKey)
@@ -66,6 +106,7 @@ func TestCVEFeedRetriesOneFailureWithoutStallingHealthyRecords(t *testing.T) {
 
 func TestCVEPackageIndexBackfillsAnAlreadySeededInstance(t *testing.T) {
 	srv, _, _, _ := newDiscoveryTestServer(t)
+	restoreCVEFeedSingletonState(t, srv)
 	ctx := context.Background()
 	dir := t.TempDir()
 	id := "CVE-2099-" + suffixDigits(uuid.NewString()[:8])

@@ -47,3 +47,17 @@ func TestMavenCompare(t *testing.T) {
 		}
 	}
 }
+
+func TestMavenValid(t *testing.T) {
+	cmp := &Maven{}
+	for _, valid := range []string{"1.0", "1.0.0", "11.0.0-M1", "2.3.4-SNAPSHOT", "1.0_01", "1.0+build1"} {
+		if !cmp.Valid(valid) {
+			t.Errorf("Maven.Valid(%q) = false, want true", valid)
+		}
+	}
+	for _, invalid := range []string{"", " ", ">=1.0.0", "[1.0,2.0)", "before 2.0", "v1.0.0", "*", "1.0 *"} {
+		if cmp.Valid(invalid) {
+			t.Errorf("Maven.Valid(%q) = true, want false", invalid)
+		}
+	}
+}

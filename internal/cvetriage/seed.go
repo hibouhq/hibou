@@ -136,10 +136,14 @@ func streamCorpus(ctx context.Context, body io.Reader, target SeedStore, progres
 		}
 		record, err := cvefeed.Decode(data)
 		if err != nil || record.ID != id {
-			// One malformed record in 380,000 is a data problem to look at, not
-			// a reason to abandon the import.
+			// One malformed or oversized record in 380,000 is a data problem to
+			// look at, not a reason to abandon the import. Oversized records
+			// exceed the size cap permanently until revised upstream, so they
+			// are counted without queueing an infinite retry loop.
 			result.Failed++
-			result.FailedIDs = append(result.FailedIDs, id)
+			if !errors.Is(err, cvefeed.ErrTooLarge) {
+				result.FailedIDs = append(result.FailedIDs, id)
+			}
 			continue
 		}
 		if record.Updated.After(result.Watermark) {

@@ -263,6 +263,11 @@
     color: #d29922;
   }
 
+  .source-cvelistv5 {
+    background: rgb(163 113 247 / 0.14);
+    color: #d2a8ff;
+  }
+
   .source-sbom {
     background: rgb(63 185 80 / 0.12);
     color: #3fb950;

@@ -60,7 +60,19 @@ func (m *Maven) Compare(a, b string) int {
 }
 
 func (m *Maven) Valid(v string) bool {
-	return strings.TrimSpace(v) != ""
+	v = strings.TrimSpace(v)
+	if v == "" || v[0] < '0' || v[0] > '9' {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			c == '.' || c == '-' || c == '_' || c == '+' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func tokenizeMaven(v string) []mavenToken {

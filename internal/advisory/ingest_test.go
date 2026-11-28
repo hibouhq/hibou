@@ -443,6 +443,10 @@ func TestIngesterIngestExistingAdvisoryMergesSeverity(t *testing.T) {
 	if got := store.aliases["CVE-2026-2222"]; got != existingID {
 		t.Fatalf("expected new alias to point to existing advisory, got %s", got)
 	}
+	bare := mergedAdvisoryUpsert(stored, true, "CVE-2026-2222", IngestResult{Title: "CVE-2026-2222"})
+	if bare.Title != "updated" {
+		t.Fatalf("bare canonical ID clobbered existing title: got %q, want %q", bare.Title, "updated")
+	}
 	if got := store.aliases["GHSA-existing"]; got != existingID {
 		t.Fatalf("expected existing GHSA alias to remain attached, got %s", got)
 	}

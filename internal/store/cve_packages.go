@@ -11,16 +11,29 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
+// MaxCVEFeedRecordAttempts caps retries for a persistently unreadable CVE
+// record so one corrupt upstream file cannot loop forever. Any subsequent
+// upstream commit to that CVE resets attempts to 0 via EnqueueCVEFeedRecords.
+const MaxCVEFeedRecordAttempts int32 = 5
+
 func (q *Queries) replaceCVEPackageAdvisories(ctx context.Context, records []cvefeed.Projection) error {
 	ids := make([]string, 0, len(records))
 	type packageKey struct{ cveID, purl string }
 	packages := make(map[packageKey]cvefeed.AffectedPackage)
+	withdrawn := make(map[string]bool)
 	for _, record := range records {
 		ids = append(ids, record.ID)
+		if record.Withdrawn() {
+			withdrawn[record.ID] = true
+			continue
+		}
 		for _, pkg := range record.Packages {
 			key := packageKey{record.ID, pkg.Purl}
 			if prior, exists := packages[key]; exists {
-				prior.Ranges = append(prior.Ranges, pkg.Ranges...)
+				combined := make([]cvefeed.VersionRange, 0, len(prior.Ranges)+len(pkg.Ranges))
+				combined = append(combined, prior.Ranges...)
+				combined = append(combined, pkg.Ranges...)
+				prior.Ranges = combined
 				if pkg.Error != "" {
 					prior.Error = strings.TrimSpace(prior.Error + " " + pkg.Error)
 				}
@@ -30,9 +43,20 @@ func (q *Queries) replaceCVEPackageAdvisories(ctx context.Context, records []cve
 			}
 		}
 	}
-	removed, err := q.db.ClearCVEPackageAdvisories(ctx, ids)
+	priorRows, err := q.db.ClearCVEPackageAdvisories(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("clear CVE package advisories: %w", err)
+	}
+	hadRemoval := false
+	for _, row := range priorRows {
+		if withdrawn[row.CveID] {
+			hadRemoval = true
+			break
+		}
+		if pkg, stillPresent := packages[packageKey{row.CveID, row.Purl}]; !stillPresent || len(pkg.Ranges) == 0 {
+			hadRemoval = true
+			break
+		}
 	}
 	if len(packages) > 0 {
 		params := dbgen.InsertCVEPackageAdvisoriesParams{}
@@ -59,7 +83,16 @@ func (q *Queries) replaceCVEPackageAdvisories(ctx context.Context, records []cve
 			return fmt.Errorf("invalidate CVE package caches: %w", err)
 		}
 	}
-	if removed > 0 || len(packages) > 0 {
+	if len(priorRows) > 0 {
+		if err := q.db.DeleteStaleCVEListAffectedRanges(ctx, ids); err != nil {
+			return fmt.Errorf("delete stale cvelistv5 affected ranges: %w", err)
+		}
+	}
+	if hadRemoval {
+		if err := q.db.TouchCVEPackageRemovals(ctx); err != nil {
+			return fmt.Errorf("mark CVE package index removal: %w", err)
+		}
+	} else if len(priorRows) > 0 || len(packages) > 0 {
 		if err := q.db.TouchCVEPackageIndex(ctx); err != nil {
 			return fmt.Errorf("mark CVE package index changed: %w", err)
 		}
@@ -76,7 +109,7 @@ func (q *Queries) MarkCVEPackageIndexReady(ctx context.Context) error {
 }
 
 func (q *Queries) CVEPackageFeedStatus(ctx context.Context) (dbgen.CVEPackageFeedStatusRow, error) {
-	return q.db.CVEPackageFeedStatus(ctx)
+	return q.db.CVEPackageFeedStatus(ctx, MaxCVEFeedRecordAttempts)
 }
 
 func (q *Queries) RecordCVEPackageFeedFailure(ctx context.Context, message string) error {
@@ -108,6 +141,9 @@ func (q *Queries) SaveCVEFeedRecords(ctx context.Context, records []cvefeed.Proj
 }
 
 func (q *Queries) withCVEFeedTransaction(ctx context.Context, fn func(context.Context, *Queries) error) error {
+	if q.tx != nil {
+		return fn(ctx, q)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	tx, err := q.BeginTx(ctx)
@@ -187,7 +223,10 @@ func (q *Queries) EnqueueCVEFeedChanges(ctx context.Context, ids []string, revis
 }
 
 func (q *Queries) ListPendingCVEFeedRecords(ctx context.Context, limit int32) ([]string, error) {
-	return q.db.ListPendingCVEFeedRecords(ctx, limit)
+	return q.db.ListPendingCVEFeedRecords(ctx, dbgen.ListPendingCVEFeedRecordsParams{
+		MaxAttempts: MaxCVEFeedRecordAttempts,
+		RowLimit:    limit,
+	})
 }
 
 func (q *Queries) CompleteCVEFeedRecord(ctx context.Context, id string) error {
@@ -207,14 +246,14 @@ func (q *Queries) FailCVEFeedRecord(ctx context.Context, id, message string) err
 	if err := queries.db.InvalidateCVEPackageCaches(ctx, []string{id}); err != nil {
 		return err
 	}
-	if err := queries.db.TouchCVEPackageIndex(ctx); err != nil {
+	if err := queries.db.TouchCVEPackageRemovals(ctx); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (q *Queries) PendingCVEFeedRecords(ctx context.Context) (int64, int64, error) {
-	pending, err := q.db.CountPendingCVEFeedRecords(ctx)
+	pending, err := q.db.CountPendingCVEFeedRecords(ctx, MaxCVEFeedRecordAttempts)
 	if err != nil {
 		return 0, 0, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -491,6 +492,48 @@ func TestRunScanPartialProviderFailure(t *testing.T) {
 	}
 	if last := store.scanStatuses[len(store.scanStatuses)-1].Status; last != "failed" {
 		t.Fatalf("expected failed status for incomplete provider coverage, got %q", last)
+	}
+	foundVulnEvent := false
+	for _, evt := range bus.events {
+		if evt.Type == events.VulnerabilitiesFound {
+			foundVulnEvent = true
+		}
+	}
+	if !foundVulnEvent {
+		t.Fatalf("expected VulnerabilitiesFound event for healthy provider findings despite partial failure, got %#v", bus.events)
+	}
+}
+
+func TestRunScanAllowsHealthyProvidersToCompleteWhileMirrorInitializes(t *testing.T) {
+	store := newMockScannerStore()
+	cache := newMockCache()
+	ingester := newMockIngester()
+	bus := &mockBus{}
+	componentID := uuid.New()
+	advisoryID := uuid.New()
+	rangeID := uuid.New()
+	snapshotID := uuid.New()
+
+	store.components = []dbgen.Component{{ID: componentID, Name: "leftpad", Version: "1.2.0", Ecosystem: "npm"}}
+	store.affectedRanges[packageKey("npm", "leftpad")] = []dbgen.AffectedRange{{ID: rangeID, AdvisoryID: advisoryID, Ecosystem: "npm", PackageName: "leftpad", Fixed: "2.0.0"}}
+	store.advisories[advisoryID] = dbgen.Advisory{ID: advisoryID, CanonicalID: "OSV-1", Severity: dbgen.SeverityLevelHigh}
+	cache.results["osv"] = []provider.AdvisoryResult{{ProviderID: "OSV-1"}}
+	cache.errs["cvelistv5"] = fmt.Errorf("%w: initial import running", provider.ErrInitializing)
+	ingester.results["osv"] = map[string]uuid.UUID{"OSV-1": advisoryID}
+
+	service := New(store, cache, ingester, bus, map[string]provider.AdvisoryProvider{
+		"osv":       mockProvider{name: "osv"},
+		"cvelistv5": mockProvider{name: "cvelistv5"},
+	}, zerolog.Nop())
+
+	if _, err := service.RunScan(context.Background(), snapshotID, []string{"osv", "cvelistv5"}, "system"); err != nil {
+		t.Fatalf("initializing mirror blocked healthy providers: %v", err)
+	}
+	if last := store.scanStatuses[len(store.scanStatuses)-1].Status; last != "complete" {
+		t.Fatalf("expected complete status while cvelistv5 initializes alongside healthy osv, got %q", last)
+	}
+	if _, err := service.RunScan(context.Background(), snapshotID, []string{"cvelistv5"}, "system"); err == nil {
+		t.Fatal("sole initializing provider must still fail scan")
 	}
 }
 

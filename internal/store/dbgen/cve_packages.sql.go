@@ -16,7 +16,7 @@ import (
 
 const cVEPackageFeedStatus = `-- name: CVEPackageFeedStatus :one
 SELECT ready, synced_at, last_error,
-       (SELECT count(*)::bigint FROM cve_feed_pending_records WHERE attempts=0) AS pending
+       (SELECT count(*)::bigint FROM cve_feed_pending_records WHERE attempts < $1::integer) AS pending
 FROM cve_package_feed_state WHERE singleton
 `
 
@@ -27,8 +27,8 @@ type CVEPackageFeedStatusRow struct {
 	Pending   int64        `json:"pending"`
 }
 
-func (q *Queries) CVEPackageFeedStatus(ctx context.Context) (CVEPackageFeedStatusRow, error) {
-	row := q.db.QueryRowContext(ctx, cVEPackageFeedStatus)
+func (q *Queries) CVEPackageFeedStatus(ctx context.Context, maxAttempts int32) (CVEPackageFeedStatusRow, error) {
+	row := q.db.QueryRowContext(ctx, cVEPackageFeedStatus, maxAttempts)
 	var i CVEPackageFeedStatusRow
 	err := row.Scan(
 		&i.Ready,
@@ -50,9 +50,9 @@ func (q *Queries) CVEPackageIndexReady(ctx context.Context) (bool, error) {
 	return ready, err
 }
 
-const clearCVEPackageAdvisories = `-- name: ClearCVEPackageAdvisories :one
+const clearCVEPackageAdvisories = `-- name: ClearCVEPackageAdvisories :many
 WITH affected AS MATERIALIZED (
-    SELECT ecosystem, package_name FROM cve_package_advisories
+    SELECT cve_id, purl, ecosystem, package_name FROM cve_package_advisories
     WHERE cve_id=ANY($1::text[])
 ), removed AS (
     DELETE FROM cve_package_advisories
@@ -64,17 +64,41 @@ WITH affected AS MATERIALIZED (
     RETURNING 1
 ), invalidated AS (
     DELETE FROM advisory_cache a USING affected r
-    WHERE a.provider='cvelistv5' AND a.ecosystem=r.ecosystem AND a.package_name=r.package_name
+    WHERE a.provider='cvelistv5' AND a.ecosystem=r.ecosystem
+      AND (a.package_name=r.package_name
+           OR (a.ecosystem='pypi' AND regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')=r.package_name)
+           OR (a.ecosystem='nuget' AND lower(a.package_name)=r.package_name))
     RETURNING 1
 )
-SELECT count(*)::bigint FROM affected
+SELECT cve_id, purl FROM affected
 `
 
-func (q *Queries) ClearCVEPackageAdvisories(ctx context.Context, cveIds []string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, clearCVEPackageAdvisories, pq.Array(cveIds))
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+type ClearCVEPackageAdvisoriesRow struct {
+	CveID string `json:"cve_id"`
+	Purl  string `json:"purl"`
+}
+
+func (q *Queries) ClearCVEPackageAdvisories(ctx context.Context, cveIds []string) ([]ClearCVEPackageAdvisoriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, clearCVEPackageAdvisories, pq.Array(cveIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClearCVEPackageAdvisoriesRow{}
+	for rows.Next() {
+		var i ClearCVEPackageAdvisoriesRow
+		if err := rows.Scan(&i.CveID, &i.Purl); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const countFreshPendingCVEFeedRecords = `-- name: CountFreshPendingCVEFeedRecords :one
@@ -89,11 +113,11 @@ func (q *Queries) CountFreshPendingCVEFeedRecords(ctx context.Context) (int64, e
 }
 
 const countPendingCVEFeedRecords = `-- name: CountPendingCVEFeedRecords :one
-SELECT count(*)::bigint FROM cve_feed_pending_records
+SELECT count(*)::bigint FROM cve_feed_pending_records WHERE attempts < $1::integer
 `
 
-func (q *Queries) CountPendingCVEFeedRecords(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countPendingCVEFeedRecords)
+func (q *Queries) CountPendingCVEFeedRecords(ctx context.Context, maxAttempts int32) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingCVEFeedRecords, maxAttempts)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -108,9 +132,33 @@ func (q *Queries) DeletePendingCVEFeedRecord(ctx context.Context, cveID string) 
 	return err
 }
 
+const deleteStaleCVEListAffectedRanges = `-- name: DeleteStaleCVEListAffectedRanges :exec
+DELETE FROM affected_ranges ar
+USING advisories a
+WHERE ar.advisory_id = a.id
+  AND ar.source = 'cvelistv5'
+  AND a.canonical_id = ANY($1::text[])
+  AND NOT EXISTS (
+      SELECT 1 FROM cve_package_advisories p
+      JOIN cve_records r ON r.cve_id = p.cve_id
+      WHERE p.cve_id = a.canonical_id
+        AND r.state = 'PUBLISHED'
+        AND jsonb_array_length(p.ranges) > 0
+        AND p.ecosystem = ar.ecosystem
+        AND (p.package_name = ar.package_name
+             OR (p.ecosystem = 'pypi' AND p.package_name = regexp_replace(lower(ar.package_name), '[-_.]+', '-', 'g'))
+             OR (p.ecosystem = 'nuget' AND p.package_name = lower(ar.package_name)))
+  )
+`
+
+func (q *Queries) DeleteStaleCVEListAffectedRanges(ctx context.Context, cveIds []string) error {
+	_, err := q.db.ExecContext(ctx, deleteStaleCVEListAffectedRanges, pq.Array(cveIds))
+	return err
+}
+
 const enqueueCVEFeedRecords = `-- name: EnqueueCVEFeedRecords :exec
 INSERT INTO cve_feed_pending_records (cve_id)
-SELECT unnest($1::text[])
+SELECT DISTINCT unnest($1::text[])
 ON CONFLICT (cve_id) DO UPDATE SET attempts=0, last_error='', updated_at=now()
 `
 
@@ -125,7 +173,9 @@ WITH failed AS (
     SET attempts = pending.attempts + 1, last_error = $2, updated_at = now()
     WHERE pending.cve_id = $1 RETURNING pending.cve_id, pending.last_error
 )
-UPDATE cve_package_advisories p SET error='feed record could not be refreshed: ' || f.last_error
+UPDATE cve_package_advisories p
+SET error='feed record could not be refreshed: ' || f.last_error,
+    updated_at=now()
 FROM failed f WHERE p.cve_id=f.cve_id
 `
 
@@ -140,10 +190,17 @@ func (q *Queries) FailPendingCVEFeedRecord(ctx context.Context, arg FailPendingC
 }
 
 const insertCVEPackageAdvisories = `-- name: InsertCVEPackageAdvisories :exec
-INSERT INTO cve_package_advisories (cve_id, purl, ecosystem, package_name, ranges, error)
+INSERT INTO cve_package_advisories (cve_id, purl, ecosystem, package_name, ranges, error, updated_at)
 SELECT unnest($1::text[]), unnest($2::text[]),
        unnest($3::text[]), unnest($4::text[]),
-       unnest($5::text[])::jsonb, unnest($6::text[])
+       unnest($5::text[])::jsonb, unnest($6::text[]),
+       now()
+ON CONFLICT (cve_id, purl) DO UPDATE SET
+    ecosystem = EXCLUDED.ecosystem,
+    package_name = EXCLUDED.package_name,
+    ranges = EXCLUDED.ranges,
+    error = EXCLUDED.error,
+    updated_at = now()
 `
 
 type InsertCVEPackageAdvisoriesParams struct {
@@ -172,7 +229,10 @@ DELETE FROM advisory_cache a
 WHERE a.provider='cvelistv5' AND EXISTS (
     SELECT 1 FROM cve_package_advisories p
     WHERE p.cve_id=ANY($1::text[])
-      AND p.ecosystem=a.ecosystem AND p.package_name=a.package_name
+      AND p.ecosystem=a.ecosystem
+      AND (a.package_name=p.package_name
+           OR (a.ecosystem='pypi' AND regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')=p.package_name)
+           OR (a.ecosystem='nuget' AND lower(a.package_name)=p.package_name))
 )
 `
 
@@ -185,13 +245,17 @@ const listCVEPackageAdvisories = `-- name: ListCVEPackageAdvisories :many
 WITH requested AS (
     SELECT unnest($1::text[]) AS ecosystem,
            unnest($2::text[]) AS package_name
+), matched_cves AS (
+    SELECT DISTINCT p.cve_id
+    FROM requested q
+    JOIN cve_package_advisories p
+      ON p.ecosystem = q.ecosystem AND p.package_name = q.package_name
 )
 SELECT p.purl, p.ecosystem, p.package_name, p.ranges, p.error, r.cve_id, r.state, r.assigner, r.published_at, r.record_updated_at, r.first_seen_at, r.cvss_score, r.cvss_vector, r.severity, r.summary, r.reference_urls, r.cvss_source,
        ARRAY(SELECT 'CWE-' || c.cwe_id::text FROM cve_record_cwes c
              WHERE c.cve_id=r.cve_id ORDER BY c.cwe_id)::text[] AS cwe_ids
-FROM requested q
-JOIN cve_package_advisories p
-  ON p.ecosystem = q.ecosystem AND p.package_name = q.package_name
+FROM matched_cves m
+JOIN cve_package_advisories p ON p.cve_id = m.cve_id
 JOIN cve_records r ON r.cve_id = p.cve_id
 `
 
@@ -292,12 +356,18 @@ func (q *Queries) ListExistingCVERecordIDs(ctx context.Context, cveIds []string)
 
 const listPendingCVEFeedRecords = `-- name: ListPendingCVEFeedRecords :many
 SELECT cve_id FROM cve_feed_pending_records
+WHERE attempts < $1::integer
 ORDER BY attempts, updated_at, cve_id
-LIMIT $1
+LIMIT $2
 `
 
-func (q *Queries) ListPendingCVEFeedRecords(ctx context.Context, limit int32) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listPendingCVEFeedRecords, limit)
+type ListPendingCVEFeedRecordsParams struct {
+	MaxAttempts int32 `json:"max_attempts"`
+	RowLimit    int32 `json:"row_limit"`
+}
+
+func (q *Queries) ListPendingCVEFeedRecords(ctx context.Context, arg ListPendingCVEFeedRecordsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingCVEFeedRecords, arg.MaxAttempts, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +390,7 @@ func (q *Queries) ListPendingCVEFeedRecords(ctx context.Context, limit int32) ([
 }
 
 const markCVEPackageIndexReady = `-- name: MarkCVEPackageIndexReady :exec
-UPDATE cve_package_feed_state SET ready=true, updated_at=now(), synced_at=NULL WHERE singleton
+UPDATE cve_package_feed_state SET ready=true, updated_at=now(), removed_at=now(), synced_at=NULL WHERE singleton
 `
 
 func (q *Queries) MarkCVEPackageIndexReady(ctx context.Context) error {
@@ -352,5 +422,14 @@ UPDATE cve_package_feed_state SET updated_at=now() WHERE singleton
 
 func (q *Queries) TouchCVEPackageIndex(ctx context.Context) error {
 	_, err := q.db.ExecContext(ctx, touchCVEPackageIndex)
+	return err
+}
+
+const touchCVEPackageRemovals = `-- name: TouchCVEPackageRemovals :exec
+UPDATE cve_package_feed_state SET updated_at=now(), removed_at=now() WHERE singleton
+`
+
+func (q *Queries) TouchCVEPackageRemovals(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, touchCVEPackageRemovals)
 	return err
 }

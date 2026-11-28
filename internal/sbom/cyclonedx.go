@@ -250,6 +250,10 @@ func ecosystemFromPURL(purl string) string {
 		return "go"
 	case "nodejs":
 		return "npm"
+	case "gem", "gems":
+		return "rubygems"
+	case "composer":
+		return "packagist"
 	default:
 		return typeName
 	}

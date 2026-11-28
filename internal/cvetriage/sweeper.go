@@ -127,6 +127,12 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 			// left the data current to rather than from now, or the window
 			// between the two is lost.
 			source.SeedCommit = seed.Commit
+		} else if timed, ok := s.Store.(interface {
+			FeedRevisionAt(context.Context) (time.Time, error)
+		}); ok {
+			if revAt, revErr := timed.FeedRevisionAt(ctx); revErr == nil {
+				source.RevisionAt = revAt
+			}
 		}
 	}
 
@@ -140,20 +146,50 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	if err := s.Store.EnqueueFeedChanges(ctx, ids, revision); err != nil {
 		return result, fmt.Errorf("checkpoint feed changes: %w", err)
 	}
+	if err := s.drainBatch(ctx, &result); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+// DrainPending processes the next bounded batch of already-queued feed records
+// without re-fetching from upstream.
+func (s *Sweeper) DrainPending(ctx context.Context) (SweepResult, error) {
+	result := SweepResult{}
+	if revision, err := s.Store.FeedRevision(ctx); err == nil {
+		result.Revision = revision
+	}
+	if err := s.drainBatch(ctx, &result); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func (s *Sweeper) drainBatch(ctx context.Context, result *SweepResult) error {
 	pending, err := s.Store.ListPendingFeedRecords(ctx, feedWorkBatchSize)
 	if err != nil {
-		return result, fmt.Errorf("read pending feed records: %w", err)
+		return fmt.Errorf("read pending feed records: %w", err)
 	}
 	for _, cveID := range pending {
 		if ctx.Err() != nil {
-			return result, ctx.Err()
+			return ctx.Err()
 		}
 		recordCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		err := s.handle(recordCtx, cveID, &result)
+		err := s.handle(recordCtx, cveID, result)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
-				return result, ctx.Err()
+				return ctx.Err()
+			}
+			// Records over MaxRecordBytes cannot succeed until revised upstream;
+			// drop them from the retry queue instead of re-downloading 20+ MB
+			// on every sweep forever. A future upstream edit re-enqueues them.
+			if errors.Is(err, cvefeed.ErrTooLarge) {
+				s.Log.Warn().Err(err).Str("cve_id", cveID).Msg("skipping oversized CVE record until revised upstream")
+				if completeErr := s.Store.CompleteFeedRecord(ctx, cveID); completeErr != nil {
+					return fmt.Errorf("drop oversized feed record: %w", completeErr)
+				}
+				continue
 			}
 			result.Failed++
 			if len(result.Failures) < 10 {
@@ -161,20 +197,20 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 			}
 			s.Log.Warn().Err(err).Str("cve_id", cveID).Msg("retaining failed CVE record for retry")
 			if err := s.Store.FailFeedRecord(ctx, cveID, err.Error()); err != nil {
-				return result, fmt.Errorf("record feed retry failure: %w", err)
+				return fmt.Errorf("record feed retry failure: %w", err)
 			}
 			continue
 		}
 		if err := s.Store.CompleteFeedRecord(ctx, cveID); err != nil {
-			return result, fmt.Errorf("complete feed record: %w", err)
+			return fmt.Errorf("complete feed record: %w", err)
 		}
 	}
 
 	result.Pending, result.FreshPending, err = s.Store.PendingFeedRecords(ctx)
 	if err != nil {
-		return result, fmt.Errorf("count pending feed records: %w", err)
+		return fmt.Errorf("count pending feed records: %w", err)
 	}
-	return result, nil
+	return nil
 }
 
 func (s *Sweeper) handle(ctx context.Context, cveID string, result *SweepResult) error {

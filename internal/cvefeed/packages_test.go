@@ -101,15 +101,18 @@ func TestPackageCoordinatesKeepEntryRangesAndManualProducts(t *testing.T) {
 
 func TestPackageEcosystemAndScopedNameMappings(t *testing.T) {
 	for _, tc := range []struct {
-		purl, ecosystem, name, version string
+		purl, ecosystem, name, version, versionType string
 	}{
-		{"pkg:golang/example.com/team/module@v1.0.0", "go", "example.com/team/module", "1.0.0"},
-		{"pkg:pypi/Django@4.0", "pypi", "django", "4.0"},
-		{"pkg:cargo/widget@1.0.0", "cargo", "widget", "1.0.0"},
+		{"pkg:golang/example.com/team/module@v1.0.0", "go", "example.com/team/module", "1.0.0", "semver"},
+		{"pkg:pypi/Django@4.0", "pypi", "django", "4.0", "python"},
+		{"pkg:pypi/typing_extensions@4.0", "pypi", "typing-extensions", "4.0", "pep440"},
+		{"pkg:cargo/widget@1.0.0", "cargo", "widget", "1.0.0", "semver"},
+		{"pkg:nuget/Newtonsoft.Json@13.0.1", "nuget", "newtonsoft.json", "13.0.1", "nuget"},
+		{"pkg:gem/rails@7.1.0", "rubygems", "rails", "7.1.0", "rubygems"},
 	} {
-		t.Run(tc.ecosystem, func(t *testing.T) {
+		t.Run(tc.ecosystem+"/"+tc.name, func(t *testing.T) {
 			got := decodePackages(t, `{"packageURL":"`+tc.purl+`","versions":[
-				{"version":"`+tc.version+`","status":"affected"}]}`)
+				{"version":"0","lessThan":"`+tc.version+`","versionType":"`+tc.versionType+`","status":"affected"}]}`)
 			if len(got.Packages) != 1 {
 				t.Fatalf("projection = %+v", got)
 			}
@@ -117,10 +120,57 @@ func TestPackageEcosystemAndScopedNameMappings(t *testing.T) {
 			if pkg.Ecosystem != tc.ecosystem || pkg.Name != tc.name || pkg.Error != "" || len(pkg.Ranges) != 1 {
 				t.Errorf("package = %+v", pkg)
 			}
+			if pkg.Ranges[0].Introduced != "" || pkg.Ranges[0].Fixed != tc.version {
+				t.Errorf("lower-unbounded range = %+v, want {, %s}", pkg.Ranges[0], tc.version)
+			}
 			if strings.HasSuffix(pkg.Purl, "@"+tc.version) {
 				t.Errorf("version retained in %q", pkg.Purl)
 			}
 		})
+	}
+}
+
+func TestStandardZeroIntroducedAndUnaffectedWildcardTail(t *testing.T) {
+	got := decodePackages(t, `{"packageURL":"pkg:npm/undici","defaultStatus":"unaffected","versions":[
+		{"version":"0","lessThan":"7.30.2","versionType":"semver","status":"affected"},
+		{"version":"7.30.2","lessThan":"*","versionType":"semver","status":"unaffected"}]}`)
+	if len(got.Packages) != 1 || got.Packages[0].Error != "" {
+		t.Fatalf("projection = %+v", got)
+	}
+	want := []VersionRange{{Introduced: "", Fixed: "7.30.2"}}
+	if !reflect.DeepEqual(got.Packages[0].Ranges, want) {
+		t.Fatalf("ranges = %+v, want %+v", got.Packages[0].Ranges, want)
+	}
+	// Overlapping unaffected tail must still fail closed.
+	overlap := decodePackages(t, `{"packageURL":"pkg:npm/undici","versions":[
+		{"version":"0","lessThan":"7.30.2","versionType":"semver","status":"affected"},
+		{"version":"7.15.0","lessThan":"*","versionType":"semver","status":"unaffected"}]}`)
+	if len(overlap.Packages) != 1 || !strings.Contains(overlap.Packages[0].Error, "exception") {
+		t.Fatalf("overlapping unaffected tail did not fail closed: %+v", overlap)
+	}
+	// Unbounded version "0" without lessThan/lessThanOrEqual must still fail closed.
+	unboundedZero := decodePackages(t, `{"packageURL":"pkg:npm/undici","versions":[
+		{"version":"0","status":"affected"}]}`)
+	if len(unboundedZero.Packages) != 1 || unboundedZero.Packages[0].Error == "" {
+		t.Fatalf("unbounded zero did not fail closed: %+v", unboundedZero)
+	}
+}
+
+func TestMavenInvalidVersionRangeRejectedAndRpmUnsupported(t *testing.T) {
+	maven := decodePackages(t, `{"packageURL":"pkg:maven/org.acme/widget","versions":[
+		{"version":">=1.0.0","lessThan":"2.0.0","versionType":"maven","status":"affected"}]}`)
+	if len(maven.Packages) != 1 || !strings.Contains(maven.Packages[0].Error, "version") {
+		t.Fatalf("invalid maven version was accepted: %+v", maven)
+	}
+	rpm := decodePackages(t, `{"packageURL":"pkg:rpm/redhat/openssl","versions":[
+		{"version":"1.0.0","lessThan":"1.0.1","versionType":"rpm","status":"affected"}]}`)
+	if len(rpm.Packages) != 1 || !strings.Contains(rpm.Packages[0].Error, "ecosystem") {
+		t.Fatalf("rpm should not be accepted as a release-unscoped package: %+v", rpm)
+	}
+	rejected, err := Decode([]byte(`{"cveMetadata":{"cveId":"CVE-2026-2","state":"REJECTED"},
+		"containers":{"cna":{"affected":[{"packageURL":"pkg:npm/undici","versions":[{"version":"1.0.0","status":"affected"}]}]}}}`))
+	if err != nil || len(rejected.Packages) != 0 {
+		t.Fatalf("rejected record should not produce active packages: %+v %v", rejected, err)
 	}
 }
 

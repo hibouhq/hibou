@@ -1406,12 +1406,14 @@ type CvePackageAdvisory struct {
 	PackageName string          `json:"package_name"`
 	Ranges      json.RawMessage `json:"ranges"`
 	Error       string          `json:"error"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
 type CvePackageFeedState struct {
 	Singleton bool         `json:"singleton"`
 	Ready     bool         `json:"ready"`
 	UpdatedAt time.Time    `json:"updated_at"`
+	RemovedAt time.Time    `json:"removed_at"`
 	SyncedAt  sql.NullTime `json:"synced_at"`
 	LastError string       `json:"last_error"`
 }

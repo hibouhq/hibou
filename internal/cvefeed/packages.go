@@ -3,6 +3,7 @@ package cvefeed
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -11,6 +12,23 @@ import (
 	"github.com/hibouhq/hibou/internal/sbom"
 	"github.com/hibouhq/hibou/internal/versioncmp"
 )
+
+var pypiNameSep = regexp.MustCompile(`[-_.]+`)
+
+// CanonicalPackageName normalizes package names for case- or separator-insensitive
+// ecosystems so stored index rows and provider queries agree (PEP 503 for PyPI,
+// lowercase for NuGet). Other ecosystems preserve exact naming.
+func CanonicalPackageName(ecosystem, name string) string {
+	name = strings.TrimSpace(name)
+	switch strings.ToLower(strings.TrimSpace(ecosystem)) {
+	case "pypi":
+		return pypiNameSep.ReplaceAllString(strings.ToLower(name), "-")
+	case "nuget":
+		return strings.ToLower(name)
+	default:
+		return name
+	}
+}
 
 func collectPackages(entries []affected) ([]AffectedPackage, []string) {
 	var packages []AffectedPackage
@@ -44,6 +62,7 @@ func collectPackages(entries []affected) ([]AffectedPackage, []string) {
 			purl.Type = "npm"
 			pkg.Name = sbom.PackageNameFromPURL(purl.String())
 		}
+		pkg.Name = CanonicalPackageName(pkg.Ecosystem, pkg.Name)
 		if purl.Subpath != "" || len(purl.Qualifiers) != 0 {
 			pkg.Error = "unsupported packageURL qualifiers or subpath"
 		} else {
@@ -80,6 +99,9 @@ func packageRanges(entry affected, ecosystem string) ([]VersionRange, error) {
 	default:
 		return nil, fmt.Errorf("unsupported defaultStatus %q", entry.DefaultStatus)
 	}
+	if !supportedPackageEcosystem(ecosystem) {
+		return nil, fmt.Errorf("unsupported package ecosystem %q", ecosystem)
+	}
 	comparator, ok := versioncmp.Get(ecosystem)
 	if !ok {
 		return nil, fmt.Errorf("unsupported package ecosystem %q", ecosystem)
@@ -93,7 +115,7 @@ func packageRanges(entry affected, ecosystem string) ([]VersionRange, error) {
 		if status != "affected" && status != "unaffected" {
 			return nil, fmt.Errorf("versions[%d]: unsupported status %q", i, version.Status)
 		}
-		r, err := packageRange(version, ecosystem, comparator)
+		r, err := packageRange(version, status, ecosystem, comparator)
 		if err != nil {
 			return nil, fmt.Errorf("versions[%d]: %w", i, err)
 		}
@@ -118,7 +140,16 @@ func packageRanges(entry affected, ecosystem string) ([]VersionRange, error) {
 	return affectedRanges, nil
 }
 
-func packageRange(version versionEntry, ecosystem string, comparator versioncmp.Comparator) (VersionRange, error) {
+func supportedPackageEcosystem(ecosystem string) bool {
+	switch ecosystem {
+	case "go", "npm", "pypi", "maven", "cargo", "nuget", "rubygems":
+		return true
+	default:
+		return false
+	}
+}
+
+func packageRange(version versionEntry, status, ecosystem string, comparator versioncmp.Comparator) (VersionRange, error) {
 	r := VersionRange{
 		Introduced:   strings.TrimSpace(version.Version),
 		Fixed:        strings.TrimSpace(version.LessThan),
@@ -131,6 +162,29 @@ func packageRange(version versionEntry, ecosystem string, comparator versioncmp.
 	}
 	if r.Fixed != "" && r.LastAffected != "" {
 		return VersionRange{}, errors.New("conflicting upper bounds")
+	}
+	// Standard CVE 5.x unaffected tail: {"version": "X", "lessThan": "*", "status": "unaffected"}
+	// means every version >= X is unaffected.
+	if status == "unaffected" && (r.Fixed == "*" || r.LastAffected == "*") {
+		if r.Introduced == "" || isWildcardVersion(r.Introduced) || strings.Contains(r.Introduced, "*") || !comparator.Valid(r.Introduced) {
+			return VersionRange{}, fmt.Errorf("unsupported version %q", r.Introduced)
+		}
+		r.Fixed = ""
+		r.LastAffected = ""
+		return r, nil
+	}
+	// Standard CVE 5.x lower-unbounded range: {"version": "0", "lessThan": "X"}
+	// means all versions from the earliest release up to X.
+	if bounded && r.Introduced == "0" {
+		upper := r.LastAffected
+		if r.Fixed != "" {
+			upper = r.Fixed
+		}
+		if isWildcardVersion(upper) || strings.Contains(upper, "*") || !comparator.Valid(upper) {
+			return VersionRange{}, fmt.Errorf("unsupported version %q", upper)
+		}
+		r.Introduced = ""
+		return r, nil
 	}
 	for _, value := range []string{r.Introduced, r.Fixed, r.LastAffected} {
 		if value != "" && (isWildcardVersion(value) || strings.Contains(value, "*") || !comparator.Valid(value)) {
@@ -155,15 +209,17 @@ func packageRange(version versionEntry, ecosystem string, comparator versioncmp.
 }
 
 func compatibleVersionType(versionType, ecosystem string) bool {
-	switch versionType {
-	case "semver":
-		return ecosystem == "npm" || ecosystem == "go" || ecosystem == "cargo"
+	switch ecosystem {
+	case "npm", "go", "cargo":
+		return versionType == "semver"
 	case "maven":
-		return ecosystem == "maven"
-	case "python":
-		return ecosystem == "pypi"
-	case "rpm":
-		return ecosystem == "rpm"
+		return versionType == "maven" || versionType == "semver"
+	case "pypi":
+		return versionType == "python" || versionType == "pep440" || versionType == "pypi" || versionType == "semver"
+	case "nuget":
+		return versionType == "nuget" || versionType == "semver"
+	case "rubygems":
+		return versionType == "rubygems" || versionType == "gem" || versionType == "semver"
 	default:
 		return false
 	}
@@ -171,6 +227,12 @@ func compatibleVersionType(versionType, ecosystem string) bool {
 
 func rangesOverlap(a, b VersionRange, comparator versioncmp.Comparator) bool {
 	endsBefore := func(left, right VersionRange) bool {
+		if right.Introduced == "" {
+			return false
+		}
+		if left.Fixed == "" && left.LastAffected == "" {
+			return false
+		}
 		if left.Fixed != "" {
 			return comparator.Compare(left.Fixed, right.Introduced) <= 0
 		}

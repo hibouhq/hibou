@@ -26,7 +26,19 @@ func (r *RubyGems) Compare(a, b string) int {
 }
 
 func (r *RubyGems) Valid(v string) bool {
-	return strings.TrimSpace(v) != ""
+	v = strings.TrimSpace(v)
+	if v == "" || v[0] < '0' || v[0] > '9' {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			c == '.' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func parseRubyTokens(v string) []rubyToken {

@@ -16,6 +16,11 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
+// refreshFailurePrefix marks an operational refresh error written by
+// FailPendingCVEFeedRecord. Unlike upstream CVE applicability limitations
+// (platforms, custom versionType, etc.), a failed refresh must fail closed.
+const refreshFailurePrefix = "feed record could not be refreshed:"
+
 type queryStore interface {
 	CVEPackageFeedStatus(context.Context) (dbgen.CVEPackageFeedStatusRow, error)
 	ListCVEPackageAdvisories(context.Context, []string, []string) ([]dbgen.ListCVEPackageAdvisoriesRow, error)
@@ -40,7 +45,7 @@ func (p *Provider) Name() string { return "cvelistv5" }
 func (p *Provider) BatchSize() int { return 1000 }
 
 func (p *Provider) SupportedEcosystems() []string {
-	return []string{"go", "npm", "pypi", "maven", "cargo", "nuget", "rubygems", "packagist"}
+	return []string{"go", "npm", "pypi", "maven", "cargo", "nuget", "rubygems"}
 }
 
 func (p *Provider) QueryPackages(ctx context.Context, queries []provider.PackageQuery) ([]provider.AdvisoryResult, error) {
@@ -55,16 +60,27 @@ func (p *Provider) QueryPackages(ctx context.Context, queries []provider.Package
 		supported[ecosystem] = true
 	}
 	seen := make(map[string]bool)
+	requestedNames := make(map[string][]string)
+	seenOriginal := make(map[string]bool)
 	var ecosystems, names []string
 	for _, query := range queries {
 		ecosystem := strings.ToLower(strings.TrimSpace(query.Ecosystem))
-		key := ecosystem + "\x00" + query.Name
-		if !supported[ecosystem] || seen[key] {
+		if !supported[ecosystem] {
+			continue
+		}
+		canonicalName := cvefeed.CanonicalPackageName(ecosystem, query.Name)
+		key := ecosystem + "\x00" + canonicalName
+		origKey := key + "\x00" + query.Name
+		if !seenOriginal[origKey] {
+			seenOriginal[origKey] = true
+			requestedNames[key] = append(requestedNames[key], query.Name)
+		}
+		if seen[key] {
 			continue
 		}
 		seen[key] = true
 		ecosystems = append(ecosystems, ecosystem)
-		names = append(names, query.Name)
+		names = append(names, canonicalName)
 	}
 	if len(names) == 0 {
 		return nil, nil
@@ -73,7 +89,7 @@ func (p *Provider) QueryPackages(ctx context.Context, queries []provider.Package
 	if err != nil {
 		return nil, fmt.Errorf("cvelistv5: query package index: %w", err)
 	}
-	return p.mapRows(rows)
+	return p.mapRows(rows, requestedNames)
 }
 
 func (p *Provider) CheckAvailability(ctx context.Context) error {
@@ -84,11 +100,11 @@ func (p *Provider) CheckAvailability(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("cvelistv5: read package index state: %w", err)
 	}
-	if !state.Ready {
-		return errors.New("cvelistv5: package index has not finished its initial import")
-	}
 	if state.LastError != "" {
 		return fmt.Errorf("cvelistv5: feed synchronization failed: %s", state.LastError)
+	}
+	if !state.Ready {
+		return fmt.Errorf("%w: cvelistv5: package index has not finished its initial import", provider.ErrInitializing)
 	}
 	if !state.SyncedAt.Valid || time.Since(state.SyncedAt.Time) > p.maxAge {
 		return errors.New("cvelistv5: feed synchronization is stale")
@@ -99,7 +115,21 @@ func (p *Provider) CheckAvailability(ctx context.Context) error {
 	return nil
 }
 
-func (p *Provider) mapRows(rows []dbgen.ListCVEPackageAdvisoriesRow) ([]provider.AdvisoryResult, error) {
+type rawReference struct {
+	URL string `json:"url"`
+}
+
+type rawSource struct {
+	CVEID       string         `json:"cve_id"`
+	State       string         `json:"state"`
+	Assigner    string         `json:"assigner,omitempty"`
+	PublishedAt *time.Time     `json:"published_at,omitempty"`
+	UpdatedAt   *time.Time     `json:"updated_at,omitempty"`
+	Summary     string         `json:"summary,omitempty"`
+	References  []rawReference `json:"references,omitempty"`
+}
+
+func (p *Provider) mapRows(rows []dbgen.ListCVEPackageAdvisoriesRow, requestedNames map[string][]string) ([]provider.AdvisoryResult, error) {
 	results := make([]provider.AdvisoryResult, 0, len(rows))
 	byID := make(map[string]int)
 	for _, row := range rows {
@@ -107,7 +137,13 @@ func (p *Provider) mapRows(rows []dbgen.ListCVEPackageAdvisoriesRow) ([]provider
 			return nil, fmt.Errorf("cvelistv5: %s has unsupported state %q", row.CveID, row.State)
 		}
 		if row.Error != "" && row.State != cvefeed.StateRejected {
-			return nil, fmt.Errorf("cvelistv5: %s applicability for %s/%s is unsupported: %s", row.CveID, row.Ecosystem, row.PackageName, row.Error)
+			if strings.HasPrefix(row.Error, refreshFailurePrefix) {
+				return nil, fmt.Errorf("cvelistv5: %s refresh failed for %s/%s: %s", row.CveID, row.Ecosystem, row.PackageName, row.Error)
+			}
+			// Upstream CVE applicability limitations (platforms, custom versionType,
+			// qualifiers, etc.) cannot be evaluated safely; skip rather than failing
+			// the entire package batch and blocking unrelated advisories.
+			continue
 		}
 		var ranges []cvefeed.VersionRange
 		if err := json.Unmarshal(row.Ranges, &ranges); err != nil {
@@ -115,13 +151,16 @@ func (p *Provider) mapRows(rows []dbgen.ListCVEPackageAdvisoriesRow) ([]provider
 		}
 		at, exists := byID[row.CveID]
 		if !exists {
-			raw, err := json.Marshal(row)
+			raw, err := encodeRawSource(row)
 			if err != nil {
 				return nil, fmt.Errorf("cvelistv5: encode %s source: %w", row.CveID, err)
 			}
+			// Ratings are intentionally omitted: advisory.Rerate syncs the
+			// authoritative CVE-feed rating under provider "cve" (ADR-038 §2),
+			// matching cvetriage and avoiding duplicate or drifting ratings.
 			result := provider.AdvisoryResult{
 				ProviderName: p.Name(), ProviderID: row.CveID, Aliases: []string{row.CveID},
-				Title: row.CveID, Description: row.Summary, RawData: raw, CWEIDs: row.CweIds,
+				Title: summarizeTitle(row.Summary), Description: row.Summary, RawData: raw, CWEIDs: row.CweIds,
 			}
 			if row.PublishedAt.Valid {
 				published := row.PublishedAt.Time
@@ -134,32 +173,61 @@ func (p *Provider) mapRows(rows []dbgen.ListCVEPackageAdvisoriesRow) ([]provider
 				}
 				result.WithdrawnAt = &withdrawn
 			}
-			result.Ratings = ratings(row)
 			at = len(results)
 			byID[row.CveID] = at
 			results = append(results, result)
 		}
-		for _, r := range ranges {
-			results[at].AffectedRanges = append(results[at].AffectedRanges, advisory.AffectedRange{
-				Ecosystem: row.Ecosystem, PackageName: row.PackageName,
-				Introduced: r.Introduced, Fixed: r.Fixed, LastAffected: r.LastAffected, Source: p.Name(),
-			})
+		key := row.Ecosystem + "\x00" + row.PackageName
+		targetNames := requestedNames[key]
+		if len(targetNames) == 0 {
+			targetNames = []string{row.PackageName}
+		}
+		for _, pkgName := range targetNames {
+			for _, r := range ranges {
+				results[at].AffectedRanges = append(results[at].AffectedRanges, advisory.AffectedRange{
+					Ecosystem: row.Ecosystem, PackageName: pkgName,
+					Introduced: r.Introduced, Fixed: r.Fixed, LastAffected: r.LastAffected, Source: p.Name(),
+				})
+			}
 		}
 	}
 	return results, nil
 }
 
-func ratings(row dbgen.ListCVEPackageAdvisoriesRow) []advisory.Rating {
-	label := advisory.ParseLabel(row.Severity)
-	rater := row.CvssSource
-	if rater == "" {
-		rater = row.Assigner
+func encodeRawSource(row dbgen.ListCVEPackageAdvisoriesRow) (json.RawMessage, error) {
+	src := rawSource{
+		CVEID:    row.CveID,
+		State:    row.State,
+		Assigner: row.Assigner,
+		Summary:  row.Summary,
 	}
-	if rater == "" {
-		rater = "cvelistv5"
+	if row.PublishedAt.Valid {
+		t := row.PublishedAt.Time.UTC()
+		src.PublishedAt = &t
 	}
-	if rating, ok := advisory.NewRating(rater, row.CvssVector, nil, label); ok {
-		return []advisory.Rating{rating}
+	if row.RecordUpdatedAt.Valid {
+		t := row.RecordUpdatedAt.Time.UTC()
+		src.UpdatedAt = &t
 	}
-	return nil
+	for _, ref := range row.ReferenceUrls {
+		if trimmed := strings.TrimSpace(ref); trimmed != "" {
+			src.References = append(src.References, rawReference{URL: trimmed})
+		}
+	}
+	return json.Marshal(src)
+}
+
+func summarizeTitle(summary string) string {
+	description := strings.TrimSpace(summary)
+	if description == "" {
+		return ""
+	}
+	if line, _, found := strings.Cut(description, "\n"); found {
+		description = strings.TrimSpace(line)
+	}
+	const maxTitle = 160
+	if len(description) > maxTitle {
+		return strings.TrimSpace(description[:maxTitle]) + "…"
+	}
+	return description
 }

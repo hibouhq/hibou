@@ -21,6 +21,10 @@ func FromRaw(provider string, raw json.RawMessage) ([]advisory.Rating, error) {
 		return osv.RatingsFromRaw(raw)
 	case "trivy":
 		return trivy.RatingsFromRaw(raw)
+	case "cvelistv5":
+		// cvelistv5 relies on the shared CVE-feed rating synced under
+		// advisory.CVEProvider ("cve"), so it carries no ratings of its own.
+		return nil, nil
 	case advisory.CVEProvider:
 		var stored map[string]string
 		if err := json.Unmarshal(raw, &stored); err != nil {
