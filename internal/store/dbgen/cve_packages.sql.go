@@ -52,7 +52,9 @@ func (q *Queries) CVEPackageIndexReady(ctx context.Context) (bool, error) {
 
 const clearCVEPackageAdvisories = `-- name: ClearCVEPackageAdvisories :many
 WITH affected AS MATERIALIZED (
-    SELECT cve_id, purl, ecosystem, package_name FROM cve_package_advisories
+    SELECT cve_id, purl, ecosystem, package_name,
+           (jsonb_array_length(ranges) > 0)::boolean AS had_ranges
+    FROM cve_package_advisories
     WHERE cve_id=ANY($1::text[])
 ), removed AS (
     DELETE FROM cve_package_advisories
@@ -62,20 +64,33 @@ WITH affected AS MATERIALIZED (
           WHERE r.cve_id=cve_package_advisories.cve_id AND r.state='REJECTED'
       )
     RETURNING 1
+), touched_rejected AS (
+    UPDATE cve_package_advisories p
+    SET updated_at = now()
+    FROM cve_records r
+    WHERE p.cve_id = ANY($1::text[])
+      AND r.cve_id = p.cve_id
+      AND r.state = 'REJECTED'
+    RETURNING 1
 ), invalidated AS (
     DELETE FROM advisory_cache a USING affected r
     WHERE a.provider='cvelistv5' AND a.ecosystem=r.ecosystem
-      AND (a.package_name=r.package_name
-           OR (a.ecosystem='pypi' AND regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')=r.package_name)
-           OR (a.ecosystem='nuget' AND lower(a.package_name)=r.package_name))
+      AND (CASE
+               WHEN a.ecosystem = 'pypi' THEN regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')
+               WHEN a.ecosystem = 'nuget' THEN lower(a.package_name)
+               ELSE a.package_name
+           END) = r.package_name
     RETURNING 1
 )
-SELECT cve_id, purl FROM affected
+SELECT cve_id, purl, ecosystem, package_name, had_ranges FROM affected
 `
 
 type ClearCVEPackageAdvisoriesRow struct {
-	CveID string `json:"cve_id"`
-	Purl  string `json:"purl"`
+	CveID       string `json:"cve_id"`
+	Purl        string `json:"purl"`
+	Ecosystem   string `json:"ecosystem"`
+	PackageName string `json:"package_name"`
+	HadRanges   bool   `json:"had_ranges"`
 }
 
 func (q *Queries) ClearCVEPackageAdvisories(ctx context.Context, cveIds []string) ([]ClearCVEPackageAdvisoriesRow, error) {
@@ -87,7 +102,13 @@ func (q *Queries) ClearCVEPackageAdvisories(ctx context.Context, cveIds []string
 	items := []ClearCVEPackageAdvisoriesRow{}
 	for rows.Next() {
 		var i ClearCVEPackageAdvisoriesRow
-		if err := rows.Scan(&i.CveID, &i.Purl); err != nil {
+		if err := rows.Scan(
+			&i.CveID,
+			&i.Purl,
+			&i.Ecosystem,
+			&i.PackageName,
+			&i.HadRanges,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -226,14 +247,15 @@ func (q *Queries) InsertCVEPackageAdvisories(ctx context.Context, arg InsertCVEP
 
 const invalidateCVEPackageCaches = `-- name: InvalidateCVEPackageCaches :exec
 DELETE FROM advisory_cache a
-WHERE a.provider='cvelistv5' AND EXISTS (
-    SELECT 1 FROM cve_package_advisories p
-    WHERE p.cve_id=ANY($1::text[])
-      AND p.ecosystem=a.ecosystem
-      AND (a.package_name=p.package_name
-           OR (a.ecosystem='pypi' AND regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')=p.package_name)
-           OR (a.ecosystem='nuget' AND lower(a.package_name)=p.package_name))
-)
+USING cve_package_advisories p
+WHERE a.provider='cvelistv5'
+  AND p.cve_id=ANY($1::text[])
+  AND a.ecosystem=p.ecosystem
+  AND (CASE
+           WHEN a.ecosystem = 'pypi' THEN regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')
+           WHEN a.ecosystem = 'nuget' THEN lower(a.package_name)
+           ELSE a.package_name
+       END) = p.package_name
 `
 
 func (q *Queries) InvalidateCVEPackageCaches(ctx context.Context, cveIds []string) error {
@@ -250,13 +272,16 @@ WITH requested AS (
     FROM requested q
     JOIN cve_package_advisories p
       ON p.ecosystem = q.ecosystem AND p.package_name = q.package_name
+), matched_records AS MATERIALIZED (
+    SELECT r.cve_id, r.state, r.assigner, r.published_at, r.record_updated_at, r.first_seen_at, r.cvss_score, r.cvss_vector, r.severity, r.summary, r.reference_urls, r.cvss_source,
+           ARRAY(SELECT 'CWE-' || c.cwe_id::text FROM cve_record_cwes c
+                 WHERE c.cve_id=r.cve_id ORDER BY c.cwe_id)::text[] AS cwe_ids
+    FROM matched_cves m
+    JOIN cve_records r ON r.cve_id = m.cve_id
 )
-SELECT p.purl, p.ecosystem, p.package_name, p.ranges, p.error, r.cve_id, r.state, r.assigner, r.published_at, r.record_updated_at, r.first_seen_at, r.cvss_score, r.cvss_vector, r.severity, r.summary, r.reference_urls, r.cvss_source,
-       ARRAY(SELECT 'CWE-' || c.cwe_id::text FROM cve_record_cwes c
-             WHERE c.cve_id=r.cve_id ORDER BY c.cwe_id)::text[] AS cwe_ids
-FROM matched_cves m
-JOIN cve_package_advisories p ON p.cve_id = m.cve_id
-JOIN cve_records r ON r.cve_id = p.cve_id
+SELECT p.purl, p.ecosystem, p.package_name, p.ranges, p.error, r.cve_id, r.state, r.assigner, r.published_at, r.record_updated_at, r.first_seen_at, r.cvss_score, r.cvss_vector, r.severity, r.summary, r.reference_urls, r.cvss_source, r.cwe_ids
+FROM matched_records r
+JOIN cve_package_advisories p ON p.cve_id = r.cve_id
 `
 
 type ListCVEPackageAdvisoriesParams struct {

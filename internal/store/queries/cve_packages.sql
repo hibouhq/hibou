@@ -1,6 +1,8 @@
 -- name: ClearCVEPackageAdvisories :many
 WITH affected AS MATERIALIZED (
-    SELECT cve_id, purl, ecosystem, package_name FROM cve_package_advisories
+    SELECT cve_id, purl, ecosystem, package_name,
+           (jsonb_array_length(ranges) > 0)::boolean AS had_ranges
+    FROM cve_package_advisories
     WHERE cve_id=ANY(sqlc.arg(cve_ids)::text[])
 ), removed AS (
     DELETE FROM cve_package_advisories
@@ -10,15 +12,25 @@ WITH affected AS MATERIALIZED (
           WHERE r.cve_id=cve_package_advisories.cve_id AND r.state='REJECTED'
       )
     RETURNING 1
+), touched_rejected AS (
+    UPDATE cve_package_advisories p
+    SET updated_at = now()
+    FROM cve_records r
+    WHERE p.cve_id = ANY(sqlc.arg(cve_ids)::text[])
+      AND r.cve_id = p.cve_id
+      AND r.state = 'REJECTED'
+    RETURNING 1
 ), invalidated AS (
     DELETE FROM advisory_cache a USING affected r
     WHERE a.provider='cvelistv5' AND a.ecosystem=r.ecosystem
-      AND (a.package_name=r.package_name
-           OR (a.ecosystem='pypi' AND regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')=r.package_name)
-           OR (a.ecosystem='nuget' AND lower(a.package_name)=r.package_name))
+      AND (CASE
+               WHEN a.ecosystem = 'pypi' THEN regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')
+               WHEN a.ecosystem = 'nuget' THEN lower(a.package_name)
+               ELSE a.package_name
+           END) = r.package_name
     RETURNING 1
 )
-SELECT cve_id, purl FROM affected;
+SELECT cve_id, purl, ecosystem, package_name, had_ranges FROM affected;
 
 -- name: InsertCVEPackageAdvisories :exec
 INSERT INTO cve_package_advisories (cve_id, purl, ecosystem, package_name, ranges, error, updated_at)
@@ -35,14 +47,15 @@ ON CONFLICT (cve_id, purl) DO UPDATE SET
 
 -- name: InvalidateCVEPackageCaches :exec
 DELETE FROM advisory_cache a
-WHERE a.provider='cvelistv5' AND EXISTS (
-    SELECT 1 FROM cve_package_advisories p
-    WHERE p.cve_id=ANY(sqlc.arg(cve_ids)::text[])
-      AND p.ecosystem=a.ecosystem
-      AND (a.package_name=p.package_name
-           OR (a.ecosystem='pypi' AND regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')=p.package_name)
-           OR (a.ecosystem='nuget' AND lower(a.package_name)=p.package_name))
-);
+USING cve_package_advisories p
+WHERE a.provider='cvelistv5'
+  AND p.cve_id=ANY(sqlc.arg(cve_ids)::text[])
+  AND a.ecosystem=p.ecosystem
+  AND (CASE
+           WHEN a.ecosystem = 'pypi' THEN regexp_replace(lower(a.package_name), '[-_.]+', '-', 'g')
+           WHEN a.ecosystem = 'nuget' THEN lower(a.package_name)
+           ELSE a.package_name
+       END) = p.package_name;
 
 -- name: DeleteStaleCVEListAffectedRanges :exec
 DELETE FROM affected_ranges ar
@@ -97,13 +110,16 @@ WITH requested AS (
     FROM requested q
     JOIN cve_package_advisories p
       ON p.ecosystem = q.ecosystem AND p.package_name = q.package_name
+), matched_records AS MATERIALIZED (
+    SELECT r.*,
+           ARRAY(SELECT 'CWE-' || c.cwe_id::text FROM cve_record_cwes c
+                 WHERE c.cve_id=r.cve_id ORDER BY c.cwe_id)::text[] AS cwe_ids
+    FROM matched_cves m
+    JOIN cve_records r ON r.cve_id = m.cve_id
 )
-SELECT p.purl, p.ecosystem, p.package_name, p.ranges, p.error, r.*,
-       ARRAY(SELECT 'CWE-' || c.cwe_id::text FROM cve_record_cwes c
-             WHERE c.cve_id=r.cve_id ORDER BY c.cwe_id)::text[] AS cwe_ids
-FROM matched_cves m
-JOIN cve_package_advisories p ON p.cve_id = m.cve_id
-JOIN cve_records r ON r.cve_id = p.cve_id;
+SELECT p.purl, p.ecosystem, p.package_name, p.ranges, p.error, r.*
+FROM matched_records r
+JOIN cve_package_advisories p ON p.cve_id = r.cve_id;
 
 -- name: EnqueueCVEFeedRecords :exec
 INSERT INTO cve_feed_pending_records (cve_id)

@@ -47,19 +47,33 @@ func (q *Queries) replaceCVEPackageAdvisories(ctx context.Context, records []cve
 	if err != nil {
 		return fmt.Errorf("clear CVE package advisories: %w", err)
 	}
+	type cacheKey struct{ ecosystem, packageName string }
+	invalidatedCaches := make(map[cacheKey]bool, len(priorRows))
 	hadRemoval := false
 	for _, row := range priorRows {
+		invalidatedCaches[cacheKey{row.Ecosystem, row.PackageName}] = true
 		if withdrawn[row.CveID] {
-			hadRemoval = true
-			break
+			// ClearCVEPackageAdvisories preserves REJECTED rows and bumps their
+			// updated_at so FindReusableScan invalidates only snapshots using
+			// those packages, without bumping global removed_at.
+			continue
 		}
-		if pkg, stillPresent := packages[packageKey{row.CveID, row.Purl}]; !stillPresent || len(pkg.Ranges) == 0 {
+		if _, stillPresent := packages[packageKey{row.CveID, row.Purl}]; !stillPresent && row.HadRanges {
+			// A non-rejected CVE deleted a previously affected package row, so
+			// FindReusableScan can no longer join on it and needs removed_at.
 			hadRemoval = true
-			break
 		}
 	}
 	if len(packages) > 0 {
-		params := dbgen.InsertCVEPackageAdvisoriesParams{}
+		params := dbgen.InsertCVEPackageAdvisoriesParams{
+			CveIds:       make([]string, 0, len(packages)),
+			Purls:        make([]string, 0, len(packages)),
+			Ecosystems:   make([]string, 0, len(packages)),
+			PackageNames: make([]string, 0, len(packages)),
+			Ranges:       make([]string, 0, len(packages)),
+			Errors:       make([]string, 0, len(packages)),
+		}
+		needsCacheInvalidation := false
 		for key, pkg := range packages {
 			ranges := pkg.Ranges
 			if ranges == nil {
@@ -75,12 +89,17 @@ func (q *Queries) replaceCVEPackageAdvisories(ctx context.Context, records []cve
 			params.PackageNames = append(params.PackageNames, pkg.Name)
 			params.Ranges = append(params.Ranges, string(raw))
 			params.Errors = append(params.Errors, pkg.Error)
+			if !invalidatedCaches[cacheKey{pkg.Ecosystem, pkg.Name}] {
+				needsCacheInvalidation = true
+			}
 		}
 		if err := q.db.InsertCVEPackageAdvisories(ctx, params); err != nil {
 			return fmt.Errorf("insert CVE package advisories: %w", err)
 		}
-		if err := q.db.InvalidateCVEPackageCaches(ctx, ids); err != nil {
-			return fmt.Errorf("invalidate CVE package caches: %w", err)
+		if needsCacheInvalidation {
+			if err := q.db.InvalidateCVEPackageCaches(ctx, ids); err != nil {
+				return fmt.Errorf("invalidate CVE package caches: %w", err)
+			}
 		}
 	}
 	if len(priorRows) > 0 {

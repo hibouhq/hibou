@@ -84,40 +84,50 @@ func (q *Queries) CreateScanProvider(ctx context.Context, arg CreateScanProvider
 }
 
 const findReusableScan = `-- name: FindReusableScan :one
-SELECT sc.id AS scan_id, sc.snapshot_id
-FROM snapshots s
-JOIN snapshots prior ON prior.inventory_set_id = s.inventory_set_id AND prior.id <> s.id AND prior.org_id = s.org_id
-JOIN scans sc ON sc.snapshot_id = prior.id AND sc.status = 'complete'
-WHERE s.id = $1
-  AND s.inventory_set_id IS NOT NULL
-  AND sc.providers_requested = $2::text[]
-  AND sc.completed_at > $3::timestamptz
-  AND (NOT ('cvelistv5'=ANY($2::text[]))
-       OR (sc.completed_at > (SELECT removed_at FROM cve_package_feed_state WHERE singleton)
+WITH latest_candidate AS MATERIALIZED (
+    SELECT s.inventory_set_id, sc.id AS scan_id, sc.snapshot_id, sc.completed_at
+    FROM snapshots s
+    JOIN snapshots prior
+      ON prior.inventory_set_id = s.inventory_set_id
+     AND prior.id <> s.id
+     AND prior.org_id = s.org_id
+    JOIN scans sc
+      ON sc.snapshot_id = prior.id
+     AND sc.status = 'complete'
+    WHERE s.id = $2
+      AND s.inventory_set_id IS NOT NULL
+      AND sc.providers_requested = $1::text[]
+      AND sc.completed_at > $3::timestamptz
+    ORDER BY sc.completed_at DESC
+    LIMIT 1
+)
+SELECT c.scan_id, c.snapshot_id
+FROM latest_candidate c
+WHERE c.completed_at > GREATEST(
+        COALESCE((SELECT max(a.updated_at) FROM advisories a), '-infinity'::timestamptz),
+        COALESCE((SELECT max(r.created_at) FROM affected_ranges r), '-infinity'::timestamptz))
+  AND (NOT ('cvelistv5'=ANY($1::text[]))
+       OR c.completed_at > (SELECT updated_at FROM cve_package_feed_state WHERE singleton)
+       OR (c.completed_at > (SELECT removed_at FROM cve_package_feed_state WHERE singleton)
            AND NOT EXISTS (
                SELECT 1
                FROM inventory_set_components isc
-               JOIN components c ON c.id = isc.component_id
+               JOIN components comp ON comp.id = isc.component_id
                JOIN cve_package_advisories p
-                 ON p.ecosystem = c.ecosystem
+                 ON p.ecosystem = comp.ecosystem
                 AND p.package_name = CASE
-                      WHEN c.ecosystem = 'pypi' THEN regexp_replace(lower(c.name), '[-_.]+', '-', 'g')
-                      WHEN c.ecosystem = 'nuget' THEN lower(c.name)
-                      ELSE c.name
+                      WHEN comp.ecosystem = 'pypi' THEN regexp_replace(lower(comp.name), '[-_.]+', '-', 'g')
+                      WHEN comp.ecosystem = 'nuget' THEN lower(comp.name)
+                      ELSE comp.name
                     END
-               WHERE isc.set_id = s.inventory_set_id
-                 AND p.updated_at >= sc.completed_at
+               WHERE isc.set_id = c.inventory_set_id
+                 AND p.updated_at >= c.completed_at
            )))
-  AND sc.completed_at > GREATEST(
-        COALESCE((SELECT max(a.updated_at) FROM advisories a), '-infinity'::timestamptz),
-        COALESCE((SELECT max(r.created_at) FROM affected_ranges r), '-infinity'::timestamptz))
-ORDER BY sc.completed_at DESC
-LIMIT 1
 `
 
 type FindReusableScanParams struct {
-	SnapshotID uuid.UUID `json:"snapshot_id"`
 	Providers  []string  `json:"providers"`
+	SnapshotID uuid.UUID `json:"snapshot_id"`
 	NotBefore  time.Time `json:"not_before"`
 }
 
@@ -131,7 +141,7 @@ type FindReusableScanRow struct {
 // not before @not_before: its matches are the matches this snapshot
 // would get (ADR-045, Database section).
 func (q *Queries) FindReusableScan(ctx context.Context, arg FindReusableScanParams) (FindReusableScanRow, error) {
-	row := q.db.QueryRowContext(ctx, findReusableScan, arg.SnapshotID, pq.Array(arg.Providers), arg.NotBefore)
+	row := q.db.QueryRowContext(ctx, findReusableScan, pq.Array(arg.Providers), arg.SnapshotID, arg.NotBefore)
 	var i FindReusableScanRow
 	err := row.Scan(&i.ScanID, &i.SnapshotID)
 	return i, err

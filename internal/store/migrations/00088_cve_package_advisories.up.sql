@@ -9,7 +9,19 @@ CREATE TABLE cve_package_advisories (
     PRIMARY KEY (cve_id, purl)
 );
 CREATE INDEX cve_package_advisories_package_idx
-    ON cve_package_advisories (ecosystem, package_name, cve_id);
+    ON cve_package_advisories (ecosystem, package_name, cve_id)
+    INCLUDE (updated_at);
+
+CREATE INDEX advisory_cache_cvelistv5_canonical_idx
+    ON advisory_cache (
+        ecosystem,
+        (CASE
+            WHEN ecosystem = 'pypi' THEN regexp_replace(lower(package_name), '[-_.]+', '-', 'g')
+            WHEN ecosystem = 'nuget' THEN lower(package_name)
+            ELSE package_name
+        END)
+    )
+    WHERE provider = 'cvelistv5';
 
 CREATE TABLE cve_package_feed_state (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
