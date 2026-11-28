@@ -38,6 +38,7 @@ func (q *Queries) UpsertPackageSignals(ctx context.Context, signals []depsdev.Si
 		Maliciouses:         make([]bool, 0, len(signals)),
 		VulnerableCriticals: make([]bool, 0, len(signals)),
 		RecommendedVersions: make([]string, 0, len(signals)),
+		SourceRepos:         make([]string, 0, len(signals)),
 		Raws:                make([]string, 0, len(signals)),
 	}
 	for _, s := range signals {
@@ -63,6 +64,7 @@ func (q *Queries) UpsertPackageSignals(ctx context.Context, signals []depsdev.Si
 		params.Maliciouses = append(params.Maliciouses, s.Malicious)
 		params.VulnerableCriticals = append(params.VulnerableCriticals, s.VulnerableCritical)
 		params.RecommendedVersions = append(params.RecommendedVersions, s.RecommendedVersion)
+		params.SourceRepos = append(params.SourceRepos, s.SourceRepo)
 		params.Raws = append(params.Raws, raw)
 	}
 	return q.db.UpsertPackageSignals(ctx, params)
@@ -95,6 +97,23 @@ func (q *Queries) GetPackageSignalsByPurls(ctx context.Context, purls []string) 
 	}
 	for _, row := range rows {
 		out[row.Purl] = row
+	}
+	return out, nil
+}
+
+// ListPackageSourceRepos returns the known source repository of each purl.
+// Purls with no row, or whose row names no repository, are absent.
+func (q *Queries) ListPackageSourceRepos(ctx context.Context, purls []string) (map[string]string, error) {
+	out := make(map[string]string, len(purls))
+	if len(purls) == 0 {
+		return out, nil
+	}
+	rows, err := q.db.ListPackageSourceRepos(ctx, purls)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.Purl] = row.SourceRepo
 	}
 	return out, nil
 }

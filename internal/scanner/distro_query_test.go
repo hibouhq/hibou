@@ -18,7 +18,7 @@ func TestBuildPackageQueriesNormalizesDistro(t *testing.T) {
 		{Purl: "pkg:npm/lodash@4.17.11", Name: "lodash", Version: "4.17.11", Ecosystem: "npm"},
 	}
 	byName := map[string]string{}
-	for _, q := range buildPackageQueries(components) {
+	for _, q := range buildPackageQueries(components, nil) {
 		byName[q.Name] = q.Distro
 	}
 

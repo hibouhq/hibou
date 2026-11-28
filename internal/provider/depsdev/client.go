@@ -201,6 +201,25 @@ type VersionInfo struct {
 		End         string `json:"end"`
 		Description string `json:"description"`
 	} `json:"cooldown,omitempty"`
+	Links           []VersionLink    `json:"links,omitempty"`
+	RelatedProjects []RelatedProject `json:"relatedProjects,omitempty"`
+}
+
+// VersionLink is one link the registry metadata declares ("SOURCE_REPO",
+// "HOMEPAGE", ...).
+type VersionLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+// RelatedProject is a source project deps.dev ties to the version, and how
+// it knows ("SLSA_ATTESTATION" or the package's own "UNVERIFIED_METADATA").
+type RelatedProject struct {
+	ProjectKey struct {
+		ID string `json:"id"`
+	} `json:"projectKey"`
+	RelationProvenance string `json:"relationProvenance"`
+	RelationType       string `json:"relationType"`
 }
 
 type purlBatchRequest struct {

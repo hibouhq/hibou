@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 
 type mockScannerStore struct {
 	components       []dbgen.Component
+	sourceRepos      map[string]string
+	sourceReposErr   error
 	affectedRanges   map[string][]dbgen.AffectedRange
 	scanStatuses     []dbgen.UpdateScanStatusParams
 	providerStatuses map[string]dbgen.UpdateScanProviderParams
@@ -145,6 +148,10 @@ func (m *mockScannerStore) CreateVulnerability(_ context.Context, arg dbgen.Crea
 		vulnerability.AffectedRangeID = &arg.AffectedRangeID.UUID
 	}
 	return vulnerability, nil
+}
+
+func (m *mockScannerStore) ListPackageSourceRepos(_ context.Context, _ []string) (map[string]string, error) {
+	return m.sourceRepos, m.sourceReposErr
 }
 
 func (m *mockScannerStore) FindReusableScan(_ context.Context, _ uuid.UUID, _ []string, _ time.Time) (*store.ReusableScan, error) {
@@ -785,5 +792,70 @@ func TestRunScanReusesMatchesOfSameInventorySet(t *testing.T) {
 	}
 	if mock.reuseLookups != 0 || mock.copyCalls != 0 {
 		t.Errorf("manual rescan looked for reuse: lookups %d copies %d", mock.reuseLookups, mock.copyCalls)
+	}
+}
+
+func TestRunScanPassesSourceReposToProviders(t *testing.T) {
+	store := newMockScannerStore()
+	cache := newMockCache()
+	// Only the 8.x purl has a signals row; the repository still reaches the
+	// package's first query, which is the one the advisory cache keeps.
+	store.components = []dbgen.Component{
+		{ID: uuid.New(), Name: "undici", Version: "7.30.1", Ecosystem: "npm", Purl: "pkg:npm/undici@7.30.1"},
+		{ID: uuid.New(), Name: "undici", Version: "8.12.3", Ecosystem: "npm", Purl: "pkg:npm/undici@8.12.3"},
+		{ID: uuid.New(), Name: "leftpad", Version: "1.0.0", Ecosystem: "npm", Purl: "pkg:npm/leftpad@1.0.0"},
+	}
+	store.sourceRepos = map[string]string{"pkg:npm/undici@8.12.3": "https://github.com/nodejs/undici"}
+
+	service := New(store, cache, newMockIngester(), &mockBus{}, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv"}}, zerolog.Nop())
+	if _, err := service.RunScan(context.Background(), uuid.New(), []string{"osv"}, "user"); err != nil {
+		t.Fatalf("RunScan returned error: %v", err)
+	}
+	got := map[string]string{}
+	for _, q := range cache.queryHistory["osv"] {
+		got[q.Name+"@"+q.Version] = q.SourceRepo
+	}
+	want := map[string]string{
+		"undici@7.30.1": "https://github.com/nodejs/undici",
+		"undici@8.12.3": "https://github.com/nodejs/undici",
+		"leftpad@1.0.0": "",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("source repos by query = %v, want %v", got, want)
+	}
+}
+
+func TestRunScanSourceRepoFailurePreservesFindings(t *testing.T) {
+	store := newMockScannerStore()
+	store.components = []dbgen.Component{{ID: uuid.New(), Name: "undici", Ecosystem: "npm", Purl: "pkg:npm/undici@7.30.1"}}
+	store.sourceReposErr = errors.New("database lookup failed")
+	cache := newMockCache()
+	service := New(store, cache, newMockIngester(), &mockBus{}, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv"}}, zerolog.Nop())
+	_, err := service.RunScan(context.Background(), uuid.New(), []string{"osv"}, "user")
+	if !errors.Is(err, store.sourceReposErr) {
+		t.Fatalf("RunScan error = %v, want source repository failure", err)
+	}
+	if len(cache.queryHistory) != 0 || len(store.markStaleCalls) != 0 {
+		t.Fatal("failed repository lookup must not query or mark existing findings stale")
+	}
+	if status := store.scanStatuses[len(store.scanStatuses)-1].Status; status != "failed" {
+		t.Fatalf("scan status = %s, want failed", status)
+	}
+}
+
+func TestMergeResultRangesUnionsRangesOfTheSameRecord(t *testing.T) {
+	exact := func(name, v string) advisory.AffectedRange {
+		return advisory.AffectedRange{Ecosystem: "npm", PackageName: name, Introduced: v, LastAffected: v}
+	}
+	merged := mergeResultRanges([]provider.AdvisoryResult{
+		{ProviderName: "osv", ProviderID: "CVE-1", AffectedRanges: []advisory.AffectedRange{exact("a", "1.0.0")}},
+		{ProviderName: "osv", ProviderID: "GHSA-2", AffectedRanges: []advisory.AffectedRange{exact("c", "3.0.0")}},
+		{ProviderName: "osv", ProviderID: "CVE-1", AffectedRanges: []advisory.AffectedRange{exact("a", "1.0.0"), exact("b", "2.0.0")}},
+	})
+	if len(merged) != 2 || merged[0].ProviderID != "CVE-1" || merged[1].ProviderID != "GHSA-2" {
+		t.Fatalf("merged = %+v, want CVE-1 then GHSA-2", merged)
+	}
+	if want := []advisory.AffectedRange{exact("a", "1.0.0"), exact("b", "2.0.0")}; !reflect.DeepEqual(merged[0].AffectedRanges, want) {
+		t.Fatalf("CVE-1 ranges = %+v, want %+v", merged[0].AffectedRanges, want)
 	}
 }

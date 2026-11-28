@@ -5,7 +5,8 @@
 INSERT INTO package_signals (
     purl, system, name, version, published_at, cooldown_end,
     deprecated, deprecated_reason, low_usage, alternatives, not_found,
-    malicious, vulnerable_critical, recommended_version, raw, fetched_at
+    malicious, vulnerable_critical, recommended_version, source_repo, raw,
+    fetched_at
 )
 SELECT unnest(sqlc.arg(purls)::text[]),
        unnest(sqlc.arg(systems)::text[]),
@@ -21,6 +22,7 @@ SELECT unnest(sqlc.arg(purls)::text[]),
        unnest(sqlc.arg(maliciouses)::boolean[]),
        unnest(sqlc.arg(vulnerable_criticals)::boolean[]),
        unnest(sqlc.arg(recommended_versions)::text[]),
+       unnest(sqlc.arg(source_repos)::text[]),
        unnest(sqlc.arg(raws)::text[])::jsonb,
        now()
 ON CONFLICT (purl) DO UPDATE SET
@@ -37,11 +39,19 @@ ON CONFLICT (purl) DO UPDATE SET
     malicious = EXCLUDED.malicious,
     vulnerable_critical = EXCLUDED.vulnerable_critical,
     recommended_version = EXCLUDED.recommended_version,
+    source_repo = EXCLUDED.source_repo,
     raw = EXCLUDED.raw,
     fetched_at = now();
 
 -- name: GetPackageSignalsByPurls :many
 SELECT * FROM package_signals WHERE purl = ANY(sqlc.arg(purls)::text[]);
+
+-- name: ListPackageSourceRepos :many
+-- The source repository of each purl that has one. The advisory scan passes
+-- it to the providers so advisories filed against a repository, not a
+-- package, can be matched (OSV git-range records).
+SELECT purl, source_repo FROM package_signals
+WHERE purl = ANY(sqlc.arg(purls)::text[]) AND source_repo <> '';
 
 -- name: ListPackageSignalFreshness :many
 -- purl and fetched_at only: the sync decides which of a candidate set still

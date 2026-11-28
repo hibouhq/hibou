@@ -207,7 +207,17 @@ func (p *Provider) queryBatch(ctx context.Context, queries []provider.PackageQue
 	if err != nil {
 		return nil, err
 	}
-	return collectBatchResults(batchResp, expandedQueries, hydrated)
+	results, err := collectBatchResults(batchResp, expandedQueries, hydrated)
+	if err != nil {
+		return nil, err
+	}
+	// Records filed against the source repository, for vulnerabilities no
+	// package-level record covers yet (see gitranges.go).
+	gitResults, err := p.queryGitRanges(ctx, queries, results)
+	if err != nil {
+		return nil, err
+	}
+	return append(results, gitResults...), nil
 }
 
 func buildOSVBatchRequest(queries []provider.PackageQuery) (queryBatchRequest, []provider.PackageQuery, error) {
@@ -583,7 +593,8 @@ func mapAffectedPackageRanges(pkg affectedPackage) []advisory.AffectedRange {
 		// ECOSYSTEM and SEMVER both carry introduced/fixed version events; GHSA
 		// uses SEMVER for npm/Go/cargo, so accepting only ECOSYSTEM silently
 		// dropped nearly every advisory in those ecosystems. GIT ranges are
-		// commit hashes, not versions, and stay excluded.
+		// commit hashes, not versions, and stay excluded here; records that
+		// carry nothing else are handled by queryGitRanges.
 		if !strings.EqualFold(osvRange.Type, "ECOSYSTEM") && !strings.EqualFold(osvRange.Type, "SEMVER") {
 			continue
 		}

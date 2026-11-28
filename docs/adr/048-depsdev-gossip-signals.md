@@ -214,6 +214,33 @@ changes), `source = 'depsdev'`, `fetched_at`. Components join on purl. No
 per-repository data leaves the join: the same `lodash@4.17.20` row serves
 every repository on the instance.
 
+`source_repo` is stored too: the version's source repository
+(`https://github.com/nodejs/undici`), from the `relatedProjects` and `links`
+of the same `purlbatch` answer, so it costs no extra request. It is not a
+signal and is shown nowhere. The advisory scan hands it to the OSV provider,
+which uses it to find advisories filed against a repository before any
+database has reviewed them into a package range (git-range records, see
+`internal/provider/osv/gitranges.go`). A project tied to the version by a
+build attestation is preferred over what the package metadata declares.
+
+Repository-tag matching is limited to supported language ecosystems and
+explicitly listed affected versions. Bare tags are accepted only when the
+repository name matches the package; package-prefixed tags must match the
+package name or its unqualified name, not another namespace. Reviewed
+package advisories take precedence. Migration `00086` adds the repository
+column and marks existing signals stale so the next sync fills it.
+
+OSV repository queries fail the provider batch on transport errors, rate
+limits, authentication failures, malformed records and alias lookup
+failures, rather than caching an empty answer. Only a `400` rejection of
+the repository query is treated as no repository records, with a debug
+log. Repositories exceeding 20 pages and records exceeding 2,000 affected
+versions per package are skipped whole with warnings. This lane requires
+deps.dev source metadata; it does not resolve commit-hash ranges or infer
+affected packages from ambiguous monorepo tags.
+Failure to load stored source repositories fails the scan without marking
+existing findings stale, rather than silently disabling this matching lane.
+
 Visible wherever a component is: the Dependencies tab (badges and filters
 `signal:cooldown`, `signal:deprecated`, `signal:low-usage`,
 `signal:not-found`, `signal:none`), the component sources view of ADR-045
@@ -565,6 +592,11 @@ gets the same controls:
 - No credentials, no key. The Google API Terms of Service apply; whether an
   org accepts them is the same question as for OSV.dev and is answered with
   the switch.
+- The source repository deps.dev returns is sent back out, to OSV only, as
+  the name of a `GIT` query. It is the public repository URL of a public
+  package, so it discloses nothing the package name did not. A package
+  never sent to deps.dev (private, or deps.dev off) has no repository
+  stored and takes no part in this.
 
 ### 6. Refresh and resilience
 

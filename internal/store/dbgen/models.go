@@ -2114,6 +2114,7 @@ type PackageSignal struct {
 	Raw                json.RawMessage `json:"raw"`
 	Source             string          `json:"source"`
 	FetchedAt          time.Time       `json:"fetched_at"`
+	SourceRepo         string          `json:"source_repo"`
 }
 
 type PrCheck struct {

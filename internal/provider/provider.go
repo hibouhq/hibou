@@ -16,6 +16,11 @@ type PackageQuery struct {
 	// "debian-12"). Empty for language ecosystems. Providers that match distro
 	// advisories need it to stay release-accurate.
 	Distro string
+	// SourceRepo is the package's source repository ("https://github.com/
+	// nodejs/undici"), as deps.dev reports it. Empty when unknown. It lets a
+	// provider find advisories filed against the repository rather than the
+	// package (OSV's git-range records). It is not part of the cache key.
+	SourceRepo string
 }
 
 type AdvisoryResult struct {

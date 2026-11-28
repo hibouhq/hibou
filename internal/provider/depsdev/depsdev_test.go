@@ -357,3 +357,58 @@ func TestWithVersion(t *testing.T) {
 		t.Errorf("build metadata: %q", got)
 	}
 }
+
+func TestNormalizeSourceRepo(t *testing.T) {
+	for raw, want := range map[string]string{
+		"git+https://github.com/nodejs/undici.git":            "https://github.com/nodejs/undici",
+		"github.com/nodejs/undici":                            "https://github.com/nodejs/undici",
+		"git@github.com:NodeJS/Undici.git":                    "https://github.com/nodejs/undici",
+		"git://github.com/douglascrockford/JSON-java.git":     "https://github.com/douglascrockford/json-java",
+		"https://github.com/babel/babel/tree/main/packages/x": "https://github.com/babel/babel",
+		"scm:git:https://github.com/FasterXML/jackson-core":   "https://github.com/fasterxml/jackson-core",
+		"https://gitlab.com/Group/Sub/Project/-/tree/main":    "https://gitlab.com/group/sub/project",
+		"https://git.example.org/Team/Repo.git":               "https://git.example.org/Team/Repo",
+		"ssh://git@bitbucket.org/Owner/Repo.git":              "https://bitbucket.org/owner/repo",
+		"https://github.com/nodejs":                           "",
+		"https://undici.nodejs.org":                           "",
+		"mailto:someone@example.org":                          "",
+		"":                                                    "",
+	} {
+		if got := NormalizeSourceRepo(raw); got != want {
+			t.Errorf("NormalizeSourceRepo(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestVersionInfoSourceRepoPrefersTheAttestedProject(t *testing.T) {
+	var info VersionInfo
+	if err := json.Unmarshal([]byte(`{
+		"links": [{"label": "HOMEPAGE", "url": "https://undici.nodejs.org"}, {"label": "SOURCE_REPO", "url": "git+https://github.com/declared/link.git"}],
+		"relatedProjects": [
+			{"projectKey": {"id": "github.com/nodejs/undici"}, "relationProvenance": "UNVERIFIED_METADATA", "relationType": "ISSUE_TRACKER"},
+			{"projectKey": {"id": "github.com/declared/metadata"}, "relationProvenance": "UNVERIFIED_METADATA", "relationType": "SOURCE_REPO"},
+			{"projectKey": {"id": "github.com/nodejs/undici"}, "relationProvenance": "SLSA_ATTESTATION", "relationType": "SOURCE_REPO"}
+		]}`), &info); err != nil {
+		t.Fatal(err)
+	}
+	if got := info.SourceRepo(); got != "https://github.com/nodejs/undici" {
+		t.Fatalf("SourceRepo() = %q, want the attested project", got)
+	}
+	info.RelatedProjects = info.RelatedProjects[:2]
+	if got := info.SourceRepo(); got != "https://github.com/declared/metadata" {
+		t.Fatalf("SourceRepo() = %q, want the declared project", got)
+	}
+	info.RelatedProjects = nil
+	if got := info.SourceRepo(); got != "https://github.com/declared/link" {
+		t.Fatalf("SourceRepo() = %q, want the SOURCE_REPO link", got)
+	}
+	info.Links = nil
+	if got := info.SourceRepo(); got != "" {
+		t.Fatalf("SourceRepo() = %q, want empty", got)
+	}
+	signals := Normalize("pkg:npm/undici@8.12.3", VersionKey{System: "NPM", Name: "undici", Version: "8.12.3"}, nil,
+		&VersionInfo{Links: []VersionLink{{Label: "SOURCE_REPO", URL: "git+https://github.com/nodejs/undici.git"}}}, time.Now())
+	if signals.SourceRepo != "https://github.com/nodejs/undici" {
+		t.Fatalf("Normalize SourceRepo = %q", signals.SourceRepo)
+	}
+}

@@ -46,6 +46,9 @@ type queryStore interface {
 	ApplyReachabilityFromCodeRefs(ctx context.Context, snapshotID uuid.UUID, refs store.SnapshotCodeRefs) (int64, int64, error)
 	CreateAuditLog(ctx context.Context, arg dbgen.CreateAuditLogParams) (dbgen.AuditLog, error)
 	// Scan reuse (ADR-045, Database section): matching once per inventory set.
+	// Source repositories known from deps.dev, keyed by purl; lets providers
+	// match advisories filed against a repository.
+	ListPackageSourceRepos(ctx context.Context, purls []string) (map[string]string, error)
 	FindReusableScan(ctx context.Context, snapshotID uuid.UUID, providers []string, notBefore time.Time) (*store.ReusableScan, error)
 	CopyMatchedVulnerabilities(ctx context.Context, fromSnapshotID, toSnapshotID uuid.UUID) ([]store.CopiedVulnerability, error)
 	MarkScanReused(ctx context.Context, scanID, fromScanID uuid.UUID) error
@@ -158,7 +161,11 @@ func (s *Service) runScan(ctx context.Context, snapshotID uuid.UUID, providerNam
 		s.log.Warn().Err(err).Str("snapshot_id", snapshotID.String()).Str("reused_scan_id", prior.ScanID.String()).Msg("scan reuse failed; matching afresh")
 	}
 
-	packageQueries := buildPackageQueries(components)
+	sourceRepos, err := s.sourceRepos(ctx, components)
+	if err != nil {
+		return scanRecord.ID, s.failScan(ctx, scanRecord.ID, snapshotID, err)
+	}
+	packageQueries := buildPackageQueries(components, sourceRepos)
 	freshMatchIDsByType := map[string]map[uuid.UUID]struct{}{
 		"dependency": {},
 		"malware":    {},
@@ -237,7 +244,7 @@ func (s *Service) RunRescan(ctx context.Context, queued dbgen.Scan, actor audit.
 	if err != nil {
 		return queued.ID, s.failScan(ctx, queued.ID, queued.SnapshotID, fmt.Errorf("list components for rescan: %w", err))
 	}
-	for _, pkg := range buildPackageQueries(components) {
+	for _, pkg := range buildPackageQueries(components, nil) {
 		if err := s.cache.InvalidateByPackage(ctx, pkg.Ecosystem, pkg.Name); err != nil {
 			return queued.ID, s.failScan(ctx, queued.ID, queued.SnapshotID, fmt.Errorf("invalidate cache for %s/%s: %w", pkg.Ecosystem, pkg.Name, err))
 		}
@@ -351,7 +358,7 @@ func (s *Service) runScanProvider(ctx context.Context, scanID, snapshotID uuid.U
 		return nil, err
 	}
 
-	advisoryMap, err := s.ingester.Ingest(ctx, providerName, toIngestResults(results))
+	advisoryMap, err := s.ingester.Ingest(ctx, providerName, toIngestResults(mergeResultRanges(results)))
 	if err != nil {
 		s.log.Error().Err(err).Str("provider", providerName).Msg("ingest advisories")
 		s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), int32(len(results)), "failed", err.Error()) // #nosec G115 -- provider result counts are bounded by requested packages.
@@ -915,7 +922,84 @@ func (s *Service) publish(ctx context.Context, eventType events.Type, payload an
 	s.bus.Publish(ctx, events.Event{Type: eventType, Payload: payload, Timestamp: time.Now().UTC()})
 }
 
-func buildPackageQueries(components []dbgen.Component) []provider.PackageQuery {
+// sourceRepos loads the source repository of each component's package.
+// Best effort: without it the scan still matches every package-level
+// advisory, so a failure is logged and the scan goes on.
+func (s *Service) sourceRepos(ctx context.Context, components []dbgen.Component) (map[string]string, error) {
+	purls := make([]string, 0, len(components))
+	for _, component := range components {
+		if component.Purl != "" {
+			purls = append(purls, component.Purl)
+		}
+	}
+	if len(purls) == 0 {
+		return nil, nil
+	}
+	byPurl, err := s.queries.ListPackageSourceRepos(ctx, purls)
+	if err != nil {
+		return nil, fmt.Errorf("load package source repositories: %w", err)
+	}
+	// The advisory cache keeps one query per package, whichever version comes
+	// first, so the repository is resolved per package, not per version.
+	byPackage := make(map[string]string, len(byPurl))
+	for _, component := range components {
+		repo := byPurl[component.Purl]
+		if repo == "" {
+			continue
+		}
+		key := packageKey(component.Ecosystem, component.Name)
+		if _, ok := byPackage[key]; !ok {
+			byPackage[key] = repo
+		}
+	}
+	return byPackage, nil
+}
+
+// mergeResultRanges folds results that describe the same provider record
+// into one, with the union of their affected ranges. A record's ranges can
+// differ between a cached answer and a fresh one (a repository-level record
+// lists ranges only for the packages queried with it), and the ingester
+// replaces an advisory's ranges on every record it is given: without the
+// union, the last one in would erase the others.
+func mergeResultRanges(results []provider.AdvisoryResult) []provider.AdvisoryResult {
+	if len(results) < 2 {
+		return results
+	}
+	type rangeKey struct{ ecosystem, name, introduced, fixed, lastAffected, release string }
+	index := make(map[string]int, len(results))
+	seen := make(map[string]map[rangeKey]struct{})
+	merged := make([]provider.AdvisoryResult, 0, len(results))
+	for _, result := range results {
+		if result.ProviderID == "" {
+			merged = append(merged, result)
+			continue
+		}
+		id := result.ProviderName + "\x00" + result.ProviderID
+		at, dup := index[id]
+		if !dup {
+			index[id] = len(merged)
+			keys := make(map[rangeKey]struct{}, len(result.AffectedRanges))
+			for _, r := range result.AffectedRanges {
+				keys[rangeKey{r.Ecosystem, r.PackageName, r.Introduced, r.Fixed, r.LastAffected, r.Release}] = struct{}{}
+			}
+			seen[id] = keys
+			result.AffectedRanges = append([]advisory.AffectedRange(nil), result.AffectedRanges...)
+			merged = append(merged, result)
+			continue
+		}
+		for _, r := range result.AffectedRanges {
+			key := rangeKey{r.Ecosystem, r.PackageName, r.Introduced, r.Fixed, r.LastAffected, r.Release}
+			if _, ok := seen[id][key]; ok {
+				continue
+			}
+			seen[id][key] = struct{}{}
+			merged[at].AffectedRanges = append(merged[at].AffectedRanges, r)
+		}
+	}
+	return merged
+}
+
+func buildPackageQueries(components []dbgen.Component, sourceRepos map[string]string) []provider.PackageQuery {
 	seen := make(map[string]struct{}, len(components))
 	queries := make([]provider.PackageQuery, 0, len(components))
 	for _, component := range components {
@@ -932,10 +1016,11 @@ func buildPackageQueries(components []dbgen.Component) []provider.PackageQuery {
 			distroQualifier = family + "-" + release
 		}
 		queries = append(queries, provider.PackageQuery{
-			Ecosystem: component.Ecosystem,
-			Name:      component.Name,
-			Version:   component.Version,
-			Distro:    distroQualifier,
+			Ecosystem:  component.Ecosystem,
+			Name:       component.Name,
+			Version:    component.Version,
+			Distro:     distroQualifier,
+			SourceRepo: sourceRepos[packageKey(component.Ecosystem, component.Name)],
 		})
 	}
 	return queries

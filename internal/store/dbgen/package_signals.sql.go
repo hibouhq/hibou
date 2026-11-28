@@ -25,7 +25,7 @@ func (q *Queries) CountPackageSignals(ctx context.Context) (int64, error) {
 }
 
 const getPackageSignalsByPurls = `-- name: GetPackageSignalsByPurls :many
-SELECT purl, system, name, version, published_at, cooldown_end, deprecated, deprecated_reason, low_usage, alternatives, not_found, malicious, vulnerable_critical, recommended_version, raw, source, fetched_at FROM package_signals WHERE purl = ANY($1::text[])
+SELECT purl, system, name, version, published_at, cooldown_end, deprecated, deprecated_reason, low_usage, alternatives, not_found, malicious, vulnerable_critical, recommended_version, raw, source, fetched_at, source_repo FROM package_signals WHERE purl = ANY($1::text[])
 `
 
 func (q *Queries) GetPackageSignalsByPurls(ctx context.Context, purls []string) ([]PackageSignal, error) {
@@ -55,6 +55,7 @@ func (q *Queries) GetPackageSignalsByPurls(ctx context.Context, purls []string) 
 			&i.Raw,
 			&i.Source,
 			&i.FetchedAt,
+			&i.SourceRepo,
 		); err != nil {
 			return nil, err
 		}
@@ -138,6 +139,42 @@ func (q *Queries) ListPackageSignalFreshness(ctx context.Context, purls []string
 	return items, nil
 }
 
+const listPackageSourceRepos = `-- name: ListPackageSourceRepos :many
+SELECT purl, source_repo FROM package_signals
+WHERE purl = ANY($1::text[]) AND source_repo <> ''
+`
+
+type ListPackageSourceReposRow struct {
+	Purl       string `json:"purl"`
+	SourceRepo string `json:"source_repo"`
+}
+
+// The source repository of each purl that has one. The advisory scan passes
+// it to the providers so advisories filed against a repository, not a
+// package, can be matched (OSV git-range records).
+func (q *Queries) ListPackageSourceRepos(ctx context.Context, purls []string) ([]ListPackageSourceReposRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPackageSourceRepos, pq.Array(purls))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPackageSourceReposRow{}
+	for rows.Next() {
+		var i ListPackageSourceReposRow
+		if err := rows.Scan(&i.Purl, &i.SourceRepo); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const purgeAllPackageSignals = `-- name: PurgeAllPackageSignals :exec
 DELETE FROM package_signals
 `
@@ -153,7 +190,8 @@ const upsertPackageSignals = `-- name: UpsertPackageSignals :exec
 INSERT INTO package_signals (
     purl, system, name, version, published_at, cooldown_end,
     deprecated, deprecated_reason, low_usage, alternatives, not_found,
-    malicious, vulnerable_critical, recommended_version, raw, fetched_at
+    malicious, vulnerable_critical, recommended_version, source_repo, raw,
+    fetched_at
 )
 SELECT unnest($1::text[]),
        unnest($2::text[]),
@@ -169,7 +207,8 @@ SELECT unnest($1::text[]),
        unnest($12::boolean[]),
        unnest($13::boolean[]),
        unnest($14::text[]),
-       unnest($15::text[])::jsonb,
+       unnest($15::text[]),
+       unnest($16::text[])::jsonb,
        now()
 ON CONFLICT (purl) DO UPDATE SET
     system = EXCLUDED.system,
@@ -185,6 +224,7 @@ ON CONFLICT (purl) DO UPDATE SET
     malicious = EXCLUDED.malicious,
     vulnerable_critical = EXCLUDED.vulnerable_critical,
     recommended_version = EXCLUDED.recommended_version,
+    source_repo = EXCLUDED.source_repo,
     raw = EXCLUDED.raw,
     fetched_at = now()
 `
@@ -204,6 +244,7 @@ type UpsertPackageSignalsParams struct {
 	Maliciouses         []bool   `json:"maliciouses"`
 	VulnerableCriticals []bool   `json:"vulnerable_criticals"`
 	RecommendedVersions []string `json:"recommended_versions"`
+	SourceRepos         []string `json:"source_repos"`
 	Raws                []string `json:"raws"`
 }
 
@@ -226,6 +267,7 @@ func (q *Queries) UpsertPackageSignals(ctx context.Context, arg UpsertPackageSig
 		pq.Array(arg.Maliciouses),
 		pq.Array(arg.VulnerableCriticals),
 		pq.Array(arg.RecommendedVersions),
+		pq.Array(arg.SourceRepos),
 		pq.Array(arg.Raws),
 	)
 	return err

@@ -33,7 +33,10 @@ type Signals struct {
 	Malicious          bool
 	VulnerableCritical bool
 	RecommendedVersion string
-	Raw                json.RawMessage
+	// SourceRepo is the version's source repository, normalized by
+	// NormalizeSourceRepo; empty when deps.dev names none.
+	SourceRepo string
+	Raw        json.RawMessage
 }
 
 // InCooldown reports whether the version is still inside its cooldown at
@@ -55,6 +58,7 @@ func Normalize(purl string, key VersionKey, findings *FindingsResult, info *Vers
 	}
 	if info != nil {
 		out.PublishedAt = parseTime(info.PublishedAt)
+		out.SourceRepo = info.SourceRepo()
 		if info.Cooldown != nil {
 			out.CooldownEnd = parseTime(info.Cooldown.End)
 		}
