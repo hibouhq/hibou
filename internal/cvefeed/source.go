@@ -87,6 +87,8 @@ type runner func(ctx context.Context, dir string, args ...string) ([]byte, error
 
 const defaultRemote = "https://github.com/CVEProject/cvelistV5.git"
 
+const RevisionSettingKey = "cve_feed_revision"
+
 // defaultBranch is the branch the CVE list publishes on, and the only one a
 // mirror needs to carry.
 const defaultBranch = "main"
@@ -100,6 +102,8 @@ func (g *GitSource) remoteURL() string {
 }
 
 func (g *GitSource) exec(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	if g.run != nil {
 		return g.run(ctx, g.Dir, args...)
 	}
@@ -112,6 +116,9 @@ func (g *GitSource) exec(ctx context.Context, args ...string) ([]byte, error) {
 	defer cleanup()
 	out, err := cmd.Output()
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("git %s: %w", args[0], ctx.Err())
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(exitErr.Stderr)))
@@ -164,6 +171,8 @@ func (g *GitSource) Changed(ctx context.Context) ([]string, string, error) {
 		// was seeded at, or the window between the two is lost.
 		if resolved := g.fetchCommit(ctx, g.SeedCommit, g.SeedCommittedAt); resolved != "" {
 			g.Revision = resolved
+		} else {
+			return nil, "", fmt.Errorf("cannot recover CVE seed revision %s", g.SeedCommit)
 		}
 	}
 	if g.Revision == "" || g.Revision == head {
@@ -172,10 +181,13 @@ func (g *GitSource) Changed(ctx context.Context) ([]string, string, error) {
 
 	diff, err := g.exec(ctx, "diff", "--name-only", g.Revision, head)
 	if err != nil {
-		// A shallow history can lose the old revision entirely (the remote
-		// pruned, or the clone was re-made). Re-anchoring beats reporting the
-		// whole corpus as changed.
-		return nil, head, nil
+		if resolved := g.fetchCommit(ctx, g.Revision, g.SeedCommittedAt); resolved == "" {
+			return nil, "", fmt.Errorf("recover CVE feed revision %s: %w", g.Revision, err)
+		}
+		diff, err = g.exec(ctx, "diff", "--name-only", g.Revision, head)
+		if err != nil {
+			return nil, "", fmt.Errorf("diff CVE feed revisions: %w", err)
+		}
 	}
 	return cveIDsFromPaths(string(diff)), head, nil
 }

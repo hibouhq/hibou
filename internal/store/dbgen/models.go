@@ -1392,6 +1392,30 @@ type CveAffectedProduct struct {
 	LastAffected string `json:"last_affected"`
 }
 
+type CveFeedPendingRecord struct {
+	CveID     string    `json:"cve_id"`
+	Attempts  int32     `json:"attempts"`
+	LastError string    `json:"last_error"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type CvePackageAdvisory struct {
+	CveID       string          `json:"cve_id"`
+	Purl        string          `json:"purl"`
+	Ecosystem   string          `json:"ecosystem"`
+	PackageName string          `json:"package_name"`
+	Ranges      json.RawMessage `json:"ranges"`
+	Error       string          `json:"error"`
+}
+
+type CvePackageFeedState struct {
+	Singleton bool         `json:"singleton"`
+	Ready     bool         `json:"ready"`
+	UpdatedAt time.Time    `json:"updated_at"`
+	SyncedAt  sql.NullTime `json:"synced_at"`
+	LastError string       `json:"last_error"`
+}
+
 type CveRecord struct {
 	CveID           string         `json:"cve_id"`
 	State           string         `json:"state"`

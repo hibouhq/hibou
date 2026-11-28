@@ -264,7 +264,8 @@ func (m *mockBus) Publish(_ context.Context, evt events.Event) {
 }
 
 type mockProvider struct {
-	name string
+	name        string
+	sourceRepos bool
 }
 
 func (m mockProvider) Name() string                  { return m.name }
@@ -272,7 +273,8 @@ func (m mockProvider) SupportedEcosystems() []string { return []string{"npm"} }
 func (m mockProvider) QueryPackages(context.Context, []provider.PackageQuery) ([]provider.AdvisoryResult, error) {
 	return nil, nil
 }
-func (m mockProvider) BatchSize() int { return 100 }
+func (m mockProvider) BatchSize() int               { return 100 }
+func (m mockProvider) UsesSourceRepositories() bool { return m.sourceRepos }
 
 func TestRunScanBasicFlow(t *testing.T) {
 	store := newMockScannerStore()
@@ -472,8 +474,8 @@ func TestRunScanPartialProviderFailure(t *testing.T) {
 		"nvd": mockProvider{name: "nvd"},
 	}, zerolog.Nop())
 
-	if _, err := service.RunScan(context.Background(), snapshotID, []string{"osv", "nvd"}, "user"); err != nil {
-		t.Fatalf("RunScan returned error: %v", err)
+	if _, err := service.RunScan(context.Background(), snapshotID, []string{"osv", "nvd"}, "user"); err == nil {
+		t.Fatal("incomplete provider coverage reported a successful scan")
 	}
 	if got := store.providerStatuses["osv"].Status; got != "complete" {
 		t.Fatalf("expected osv to complete, got %q", got)
@@ -481,17 +483,14 @@ func TestRunScanPartialProviderFailure(t *testing.T) {
 	if got := store.providerStatuses["nvd"].Status; got != "failed" {
 		t.Fatalf("expected nvd to fail, got %q", got)
 	}
-	if len(store.markStaleCalls) != 2 {
-		t.Fatalf("expected stale cleanup for both vulnerability types after partial success, got %d calls", len(store.markStaleCalls))
+	if len(store.markStaleCalls) != 0 {
+		t.Fatalf("failed provider's existing findings must not be retired, got %d cleanup calls", len(store.markStaleCalls))
 	}
-	if got := freshCountForType(store.markStaleCalls, "dependency"); got != 1 {
-		t.Fatalf("expected one fresh dependency vulnerability ID after partial success, got %d", got)
+	if len(store.vulnerabilities) != 1 {
+		t.Fatal("successful provider's new findings were not retained")
 	}
-	if got := freshCountForType(store.markStaleCalls, "malware"); got != 0 {
-		t.Fatalf("expected zero fresh malware vulnerability IDs after partial success, got %d", got)
-	}
-	if last := store.scanStatuses[len(store.scanStatuses)-1].Status; last != "complete" {
-		t.Fatalf("expected final scan status complete, got %q", last)
+	if last := store.scanStatuses[len(store.scanStatuses)-1].Status; last != "failed" {
+		t.Fatalf("expected failed status for incomplete provider coverage, got %q", last)
 	}
 }
 
@@ -807,7 +806,7 @@ func TestRunScanPassesSourceReposToProviders(t *testing.T) {
 	}
 	store.sourceRepos = map[string]string{"pkg:npm/undici@8.12.3": "https://github.com/nodejs/undici"}
 
-	service := New(store, cache, newMockIngester(), &mockBus{}, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv"}}, zerolog.Nop())
+	service := New(store, cache, newMockIngester(), &mockBus{}, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv", sourceRepos: true}}, zerolog.Nop())
 	if _, err := service.RunScan(context.Background(), uuid.New(), []string{"osv"}, "user"); err != nil {
 		t.Fatalf("RunScan returned error: %v", err)
 	}
@@ -830,7 +829,7 @@ func TestRunScanSourceRepoFailurePreservesFindings(t *testing.T) {
 	store.components = []dbgen.Component{{ID: uuid.New(), Name: "undici", Ecosystem: "npm", Purl: "pkg:npm/undici@7.30.1"}}
 	store.sourceReposErr = errors.New("database lookup failed")
 	cache := newMockCache()
-	service := New(store, cache, newMockIngester(), &mockBus{}, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv"}}, zerolog.Nop())
+	service := New(store, cache, newMockIngester(), &mockBus{}, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv", sourceRepos: true}}, zerolog.Nop())
 	_, err := service.RunScan(context.Background(), uuid.New(), []string{"osv"}, "user")
 	if !errors.Is(err, store.sourceReposErr) {
 		t.Fatalf("RunScan error = %v, want source repository failure", err)

@@ -60,6 +60,7 @@ type Provider struct {
 	baseURL    string
 	httpClient *http.Client
 	log        zerolog.Logger
+	gitRanges  bool
 }
 
 type queryBatchRequest struct {
@@ -155,6 +156,15 @@ func (p *Provider) Name() string {
 	return "osv"
 }
 
+// WithGitRanges opts into repository-tag inference, independently of deps.dev.
+// Explicit package advisories remain the default.
+func (p *Provider) WithGitRanges(enabled bool) *Provider {
+	p.gitRanges = enabled
+	return p
+}
+
+func (p *Provider) UsesSourceRepositories() bool { return p.gitRanges }
+
 func (p *Provider) SupportedEcosystems() []string {
 	// rpm is deliberately absent: OSV's Red Hat-family data carries stream
 	// qualifiers that cannot be matched to purl distro releases; the Trivy
@@ -210,6 +220,9 @@ func (p *Provider) queryBatch(ctx context.Context, queries []provider.PackageQue
 	results, err := collectBatchResults(batchResp, expandedQueries, hydrated)
 	if err != nil {
 		return nil, err
+	}
+	if !p.gitRanges {
+		return results, nil
 	}
 	// Records filed against the source repository, for vulnerabilities no
 	// package-level record covers yet (see gitranges.go).

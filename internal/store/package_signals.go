@@ -149,11 +149,27 @@ func (q *Queries) PurgeAllPackageSignals(ctx context.Context) error {
 	return q.db.PurgeAllPackageSignals(ctx)
 }
 
-// ListDistinctComponentPurlsBySnapshots is the candidate set for a sync
-// chunk.
+const packageSignalsQueryTimeout = 5 * time.Minute
+
+// ListDistinctComponentPurlsBySnapshots is the candidate set for a background
+// sync chunk. Its timeout is local to the transaction, not the pooled session.
 func (q *Queries) ListDistinctComponentPurlsBySnapshots(ctx context.Context, snapshotIDs []uuid.UUID) ([]string, error) {
 	if len(snapshotIDs) == 0 {
 		return []string{}, nil
 	}
-	return q.db.ListDistinctComponentPurlsBySnapshots(ctx, snapshotIDs)
+	ctx, cancel := context.WithTimeout(ctx, packageSignalsQueryTimeout)
+	defer cancel()
+	tx, err := q.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin package signals candidate query: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, packageSignalsQueryTimeout.Milliseconds())); err != nil {
+		return nil, fmt.Errorf("set package signals candidate timeout: %w", err)
+	}
+	purls, err := q.db.WithTx(tx).ListDistinctComponentPurlsBySnapshots(ctx, snapshotIDs)
+	if err != nil {
+		return nil, fmt.Errorf("list package signals candidate purls: %w", err)
+	}
+	return purls, nil
 }

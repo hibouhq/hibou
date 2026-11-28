@@ -15,10 +15,12 @@ import (
 
 // SeedResult is one import of the published corpus.
 type SeedResult struct {
-	Seen    int
-	Stored  int
-	Skipped int
-	Failed  int
+	Seen          int
+	Stored        int
+	Skipped       int
+	Failed        int
+	FailedIDs     []string
+	PackageErrors int
 	// Commit the snapshot came from, and the feed's resume point.
 	Commit string
 	// CommittedAt is when the snapshotted commit was made upstream — how current
@@ -84,14 +86,15 @@ func streamCorpus(ctx context.Context, body io.Reader, target SeedStore, progres
 
 	archive := tar.NewReader(body)
 	batch := make([]cvefeed.Projection, 0, backfillBatchSize)
-	flush := func() {
+	flush := func() error {
 		if len(batch) == 0 {
-			return
+			return nil
 		}
 		if err := target.SaveCVERecords(ctx, batch); err != nil {
 			// A whole batch failing is worth counting honestly rather than as
 			// one failure: every record in it is unimported.
 			result.Failed += len(batch)
+			return fmt.Errorf("store CVE corpus batch: %w", err)
 		} else {
 			result.Stored += len(batch)
 		}
@@ -99,6 +102,7 @@ func streamCorpus(ctx context.Context, body io.Reader, target SeedStore, progres
 		if progress != nil {
 			progress(result)
 		}
+		return nil
 	}
 
 	for {
@@ -120,29 +124,37 @@ func streamCorpus(ctx context.Context, body io.Reader, target SeedStore, progres
 			continue
 		}
 		result.Seen++
+		id := strings.TrimSuffix(path.Base(header.Name), ".json")
 
 		// Capped: the published corpus contains a 23.4 MB record, and an
 		// unbounded read here would size every buffer to the worst case.
 		data, err := io.ReadAll(io.LimitReader(archive, cvefeed.MaxRecordBytes+1))
 		if err != nil {
 			result.Failed++
+			result.FailedIDs = append(result.FailedIDs, id)
 			continue
 		}
 		record, err := cvefeed.Decode(data)
-		if err != nil {
+		if err != nil || record.ID != id {
 			// One malformed record in 380,000 is a data problem to look at, not
 			// a reason to abandon the import.
 			result.Failed++
+			result.FailedIDs = append(result.FailedIDs, id)
 			continue
 		}
 		if record.Updated.After(result.Watermark) {
 			result.Watermark = record.Updated
 		}
+		result.PackageErrors += len(record.PackageErrors)
 		batch = append(batch, record)
 		if len(batch) >= backfillBatchSize {
-			flush()
+			if err := flush(); err != nil {
+				return result, err
+			}
 		}
 	}
-	flush()
+	if err := flush(); err != nil {
+		return result, err
+	}
 	return result, nil
 }

@@ -138,14 +138,11 @@ func TestGitSourceAgainstLocalRepo(t *testing.T) {
 		t.Error("revision did not advance")
 	}
 
-	// An unknown revision re-anchors rather than reporting everything as new.
+	// A lost revision must not silently advance past updates it cannot compare.
 	source.Revision = strings.Repeat("0", 40)
 	ids, _, err = source.Changed(ctx)
-	if err != nil {
-		t.Fatalf("Changed with a lost revision: %v", err)
-	}
-	if len(ids) != 0 {
-		t.Errorf("lost revision reported %d ids, want re-anchor", len(ids))
+	if err == nil || len(ids) != 0 {
+		t.Fatalf("lost revision: ids=%v err=%v, want explicit recovery failure", ids, err)
 	}
 }
 

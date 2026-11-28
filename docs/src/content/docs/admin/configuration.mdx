@@ -16,8 +16,44 @@ Hibou is configured entirely via environment variables with the `HIBOU_` prefix.
 | `HIBOU_LOG_FORMAT` | `console` | Log format: `console` or `json` |
 | `HIBOU_TRIVY_URL` | `http://localhost:4954` | Trivy server URL |
 | `HIBOU_OSV_URL` | `https://api.osv.dev` | OSV advisory API base URL |
+| `HIBOU_OSV_GIT_RANGES` | `false` | Opt into repository/tag inference; requires deps.dev source metadata |
+| `HIBOU_ADVISORY_SCAN_PROVIDERS` | `osv,trivy,cvelistv5` | Package advisory providers |
+| `HIBOU_CVE_FEED_REMOTE` | Public CVEListV5 repository | HTTPS or `file://` mirror used by the shared CVE feed |
+| `HIBOU_CVE_FEED_INTERVAL` | `15m` | CVE feed polling interval |
 | `HIBOU_CACHE_TTL` | `6h` | Advisory cache TTL (e.g., `6h`, `24h`, `30m`) |
 | `HIBOU_SESSION_SECRET` | `change-me-in-production` | Secret for session cookie encryption |
+
+## CVEListV5 package matching
+
+The `cvelistv5` provider reads the local CVE feed index. It matches explicit
+CNA `packageURL` coordinates and supported affected-version ranges without
+deps.dev, repository-name inference, or a network request for each package.
+Existing product watches and human-authored mappings remain available for
+advisories without package coordinates.
+
+On upgrade, migration `00088` creates the package index and durable feed work
+queue. The background worker backfills package coordinates from the configured
+feed mirror without overwriting existing product records or decision history.
+The provider reports unavailable while the initial index or new-record
+catch-up is incomplete, when feed polling fails, or after four missed polling
+intervals. Unsupported package applicability is an explicit provider failure,
+not a clean result.
+
+Changed CVEs are durably queued together with the feed cursor. Successful
+records are removed individually; failed records retain their ID and error
+for retry instead of forcing the entire backlog to repeat. Feed activity
+shows pending records and failures. Git operations, record reads, and
+background database transactions have bounded timeouts; ordinary API database
+queries keep their configured limit.
+
+If `advisory_scan.providers` is explicitly configured, add `cvelistv5` to
+that list. After the index and feed catch-up complete, rescan affected
+repositories. Feed updates invalidate affected package caches and scan reuse.
+An unavailable provider marks the scan failed and preserves existing findings.
+
+`osv.git_ranges` is a separate optional fallback, disabled by default. A
+repository tag is not proof of the corresponding package artifact; explicit
+CVE package coordinates are preferred.
 
 ## Forge Configuration
 

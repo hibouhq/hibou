@@ -1,0 +1,1 @@
+DROP INDEX inventory_set_components_private_idx;

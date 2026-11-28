@@ -161,9 +161,15 @@ func (s *Service) runScan(ctx context.Context, snapshotID uuid.UUID, providerNam
 		s.log.Warn().Err(err).Str("snapshot_id", snapshotID.String()).Str("reused_scan_id", prior.ScanID.String()).Msg("scan reuse failed; matching afresh")
 	}
 
-	sourceRepos, err := s.sourceRepos(ctx, components)
-	if err != nil {
-		return scanRecord.ID, s.failScan(ctx, scanRecord.ID, snapshotID, err)
+	var sourceRepos map[string]string
+	for _, name := range resolvedProviders {
+		if p, ok := s.providers[name].(interface{ UsesSourceRepositories() bool }); ok && p.UsesSourceRepositories() {
+			sourceRepos, err = s.sourceRepos(ctx, components)
+			if err != nil {
+				return scanRecord.ID, s.failScan(ctx, scanRecord.ID, snapshotID, err)
+			}
+			break
+		}
 	}
 	packageQueries := buildPackageQueries(components, sourceRepos)
 	freshMatchIDsByType := map[string]map[uuid.UUID]struct{}{
@@ -383,6 +389,14 @@ func (s *Service) reusableScan(ctx context.Context, snapshotID uuid.UUID, provid
 	if components == 0 || triggeredByUserID != nil || normalizeTriggeredBy(triggeredBy) != audit.ActorSystem {
 		return nil
 	}
+	for _, name := range providers {
+		if checked, ok := s.providers[name].(provider.AvailabilityChecker); ok {
+			if err := checked.CheckAvailability(ctx); err != nil {
+				s.log.Warn().Err(err).Str("provider", name).Msg("provider unavailable; scan reuse disabled")
+				return nil
+			}
+		}
+	}
 	prior, err := s.queries.FindReusableScan(ctx, snapshotID, providers, time.Now().Add(-scanReuseMaxAge))
 	if err != nil {
 		s.log.Warn().Err(err).Str("snapshot_id", snapshotID.String()).Msg("look up reusable scan")
@@ -438,11 +452,17 @@ func (s *Service) finalizeScan(ctx context.Context, completion scanCompletion) (
 		finalStatus = "failed"
 		eventType = events.ScanFailed
 		errorMessage = "all providers failed"
+	} else if completion.providerFailed > 0 {
+		finalStatus = "failed"
+		eventType = events.ScanFailed
+		errorMessage = fmt.Sprintf("%d of %d providers failed", completion.providerFailed, len(completion.resolvedProviders))
 	}
 
 	if completion.providerSucceeded > 0 {
-		if err := s.markStaleMatchedVulnerabilities(ctx, completion.snapshotID, completion.freshMatchIDsByType); err != nil {
-			return completion.scanID, s.failScan(ctx, completion.scanID, completion.snapshotID, err)
+		if completion.providerFailed == 0 {
+			if err := s.markStaleMatchedVulnerabilities(ctx, completion.snapshotID, completion.freshMatchIDsByType); err != nil {
+				return completion.scanID, s.failScan(ctx, completion.scanID, completion.snapshotID, err)
+			}
 		}
 		// Classify from the stored reference inventory on EVERY pass, not just
 		// when findings were created: a newly PUBLISHED advisory matches
@@ -631,6 +651,13 @@ func (s *Service) matchComponentRanges(ctx context.Context, snapshotID uuid.UUID
 			}
 		}
 		if !s.componentMatchesAffectedRange(component, affectedRange) {
+			continue
+		}
+		record, err := s.loadMatchedAdvisory(ctx, affectedRange.AdvisoryID, state)
+		if err != nil {
+			return err
+		}
+		if record.WithdrawnAt.Valid {
 			continue
 		}
 		vulnerability, vulnType, err := s.createMatchedVulnerability(ctx, snapshotID, providerName, component, affectedRange, state)
@@ -923,8 +950,6 @@ func (s *Service) publish(ctx context.Context, eventType events.Type, payload an
 }
 
 // sourceRepos loads the source repository of each component's package.
-// Best effort: without it the scan still matches every package-level
-// advisory, so a failure is logged and the scan goes on.
 func (s *Service) sourceRepos(ctx context.Context, components []dbgen.Component) (map[string]string, error) {
 	purls := make([]string, 0, len(components))
 	for _, component := range components {

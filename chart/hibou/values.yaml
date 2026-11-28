@@ -97,6 +97,8 @@ hibou:
       ttl: "6h"
     osv:
       url: "https://api.osv.dev"
+      # -- Opt into repository-tag inference when explicit package coordinates are unavailable.
+      gitRanges: false
   # -- Override the base URL. Auto-derived from ingress.hostname when ingress is enabled. Required: the server refuses to start without one (it signs Secure, __Host- cookies and checks request origins against it).
   baseURL: ""
   # -- Extra origins (scheme://host[:port]) the CSRF check accepts besides baseURL, e.g. a second hostname for the same instance.

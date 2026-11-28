@@ -58,6 +58,8 @@ WHERE s.id = sqlc.arg(snapshot_id)
   AND s.inventory_set_id IS NOT NULL
   AND sc.providers_requested = sqlc.arg(providers)::text[]
   AND sc.completed_at > sqlc.arg(not_before)::timestamptz
+  AND (NOT ('cvelistv5'=ANY(sqlc.arg(providers)::text[]))
+       OR sc.completed_at > (SELECT updated_at FROM cve_package_feed_state WHERE singleton))
   AND sc.completed_at > GREATEST(
         COALESCE((SELECT max(a.updated_at) FROM advisories a), '-infinity'::timestamptz),
         COALESCE((SELECT max(r.created_at) FROM affected_ranges r), '-infinity'::timestamptz))

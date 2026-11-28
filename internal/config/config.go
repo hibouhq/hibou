@@ -32,6 +32,7 @@ type Config struct {
 	LogFormat         string
 	TriviURL          string
 	OSVURL            string
+	OSVGitRanges      bool
 	CacheTTL          time.Duration
 	ArtifactBackend   string
 	ArtifactPath      string
@@ -398,6 +399,7 @@ func Load() (Config, error) {
 	v.SetDefault("log.format", "console")
 	v.SetDefault("trivy.url", "http://localhost:4954")
 	v.SetDefault("osv.url", "https://api.osv.dev")
+	v.SetDefault("osv.git_ranges", false)
 	v.SetDefault("cache.ttl", "6h")
 	v.SetDefault("artifact.backend", "filesystem")
 	v.SetDefault("artifact.path", "/data/artifacts")
@@ -422,7 +424,7 @@ func Load() (Config, error) {
 	v.SetDefault("background.retention.enabled", true)
 	v.SetDefault("background.stale_scan.enabled", true)
 	v.SetDefault("background.stale_pending.enabled", true)
-	v.SetDefault("advisory_scan.providers", []string{"osv", "trivy"})
+	v.SetDefault("advisory_scan.providers", []string{"osv", "trivy", "cvelistv5"})
 	v.SetDefault("advisory_scan.interval", "6h")
 	v.SetDefault("advisory_scan.max_concurrency", 2)
 	v.SetDefault("cve_feed.remote", "")
@@ -635,6 +637,7 @@ func Load() (Config, error) {
 		LogFormat:       v.GetString("log.format"),
 		TriviURL:        v.GetString("trivy.url"),
 		OSVURL:          v.GetString("osv.url"),
+		OSVGitRanges:    v.GetBool("osv.git_ranges"),
 		CacheTTL:        cacheTTL,
 		ArtifactBackend: v.GetString("artifact.backend"),
 		ArtifactPath:    v.GetString("artifact.path"),

@@ -16,9 +16,13 @@ import (
 type countingStore struct {
 	n       int
 	records []cvefeed.Projection
+	err     error
 }
 
 func (c *countingStore) SaveCVERecords(_ context.Context, records []cvefeed.Projection) error {
+	if c.err != nil {
+		return c.err
+	}
 	c.n += len(records)
 	c.records = append(c.records, records...)
 	return nil
@@ -130,6 +134,19 @@ func TestSeedSurvivesABadRecord(t *testing.T) {
 	}
 	if result.Seen != 2 || result.Stored != 1 || result.Failed != 1 {
 		t.Fatalf("got %+v, want 2 seen, 1 stored, 1 failed", result)
+	}
+	if len(result.FailedIDs) != 1 || result.FailedIDs[0] != "CVE-2026-59085" {
+		t.Fatalf("failed record was not retained for retry: %v", result.FailedIDs)
+	}
+}
+
+func TestSeedDoesNotReportSuccessAfterBatchStorageFailure(t *testing.T) {
+	snapshot := &tarSnapshot{files: map[string][]byte{
+		"cves/2026/59xxx/CVE-2026-59084.json": realRecord(t),
+	}}
+	result, err := Seed(context.Background(), snapshot, &countingStore{err: errors.New("database unavailable")}, nil)
+	if err == nil || result.Stored != 0 || result.Failed != 1 {
+		t.Fatalf("batch failure reported a successful seed: %+v %v", result, err)
 	}
 }
 

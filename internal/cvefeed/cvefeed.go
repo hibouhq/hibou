@@ -1,12 +1,12 @@
 // Package cvefeed decodes CVE Records (CVE Record Format 5.x) from the CVE
 // Program's own feed into the projection hibou stores.
 //
-// It exists because the advisories that matter most to us carry no package
-// coordinates anywhere upstream: the CNA publishes a product name ("Apache
-// Tomcat") and exact version ranges, and nothing maps that to
-// org.apache.tomcat:tomcat-catalina. That mapping is authored by a person
-// (ADR-028); this package's job is everything around it that is mechanical —
-// version ranges, product keys, severity and state.
+// Product-only records still need a human identity mapping (ADR-028). Explicit
+// CNA package coordinates also feed the cvelistv5 advisory provider. Both paths
+// share decoding, synchronization and storage; neither guesses package identity
+// from a product name. When a CNA explicitly
+// supplies packageURL, it also projects that coordinate without inferring one
+// from product names or reference URLs.
 //
 // Two rules shape the whole package, and both fail closed:
 //
@@ -49,18 +49,21 @@ var errTooLarge = errors.New("cve record exceeds size cap")
 // Projection is the stored form of one CVE record.
 //
 // Description and References are the "prose tier" — populated by Decode and
-// dropped by the caller when only the index tier is kept.
+// dropped by the caller when only the index tier is kept. PackageErrors reports
+// malformed explicit coordinates that could not be indexed.
 type Projection struct {
-	ID          string
-	State       string
-	Assigner    string
-	Published   time.Time
-	Updated     time.Time
-	Severity    Severity
-	CWEs        []string
-	Affected    []AffectedProduct
-	Description string
-	References  []string
+	ID            string
+	State         string
+	Assigner      string
+	Published     time.Time
+	Updated       time.Time
+	Severity      Severity
+	CWEs          []string
+	Affected      []AffectedProduct
+	Packages      []AffectedPackage
+	PackageErrors []string
+	Description   string
+	References    []string
 }
 
 // Withdrawn reports whether upstream has retracted this record.
@@ -78,6 +81,18 @@ type AffectedProduct struct {
 	VendorKey  string
 	ProductKey string
 	Ranges     []VersionRange
+}
+
+// AffectedPackage is an explicit CNA package coordinate and only that entry's
+// affected intervals. Purl is canonical and versionless; Name and Ecosystem
+// use hibou's advisory/comparator naming. Error retains an identifiable package
+// whose applicability cannot be evaluated safely; consumers must fail closed.
+type AffectedPackage struct {
+	Purl      string
+	Ecosystem string
+	Name      string
+	Ranges    []VersionRange
+	Error     string
 }
 
 // VersionRange is an affected interval. Exactly one upper bound is set:
@@ -126,6 +141,7 @@ func Decode(data []byte) (Projection, error) {
 		Description: englishDescription(raw.Containers.CNA.Descriptions),
 		References:  collectReferences(raw),
 	}
+	projection.Packages, projection.PackageErrors = collectPackages(raw.Containers.CNA.Affected)
 	return projection, nil
 }
 

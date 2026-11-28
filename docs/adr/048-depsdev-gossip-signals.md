@@ -217,17 +217,18 @@ every repository on the instance.
 `source_repo` is stored too: the version's source repository
 (`https://github.com/nodejs/undici`), from the `relatedProjects` and `links`
 of the same `purlbatch` answer, so it costs no extra request. It is not a
-signal and is shown nowhere. The advisory scan hands it to the OSV provider,
-which uses it to find advisories filed against a repository before any
-database has reviewed them into a package range (git-range records, see
+signal and is shown nowhere. When `osv.git_ranges` is explicitly enabled,
+the advisory scan hands it to the OSV provider to find repository-only
+advisories without package coordinates (git-range records, see
 `internal/provider/osv/gitranges.go`). A project tied to the version by a
 build attestation is preferred over what the package metadata declares.
 
 Repository-tag matching is limited to supported language ecosystems and
 explicitly listed affected versions. Bare tags are accepted only when the
 repository name matches the package; package-prefixed tags must match the
-package name or its unqualified name, not another namespace. Reviewed
-package advisories take precedence. Migration `00086` adds the repository
+package name or its unqualified name, not another namespace. This is a naming
+heuristic, not a monorepo detector or artifact-provenance verification.
+Package-level advisories take precedence. Migration `00086` adds the repository
 column and marks existing signals stale so the next sync fills it.
 
 OSV repository queries fail the provider batch on transport errors, rate
@@ -240,6 +241,19 @@ deps.dev source metadata; it does not resolve commit-hash ranges or infer
 affected packages from ambiguous monorepo tags.
 Failure to load stored source repositories fails the scan without marking
 existing findings stale, rather than silently disabling this matching lane.
+The fallback is disabled by default and is independent of deps.dev's metadata
+and package signals. The `cvelistv5` provider consumes explicit CNA PURLs and
+supported version ranges independently of deps.dev.
+
+Candidate collection resolves each snapshot chunk to distinct inventory sets
+before reading memberships, so snapshots sharing an inventory do not expand
+the same component list repeatedly. Migration `00087` indexes private
+memberships separately; exclusion remains per inventory set, including when
+the same component is public in another selected set. Each background candidate
+query has a five-minute context and transaction-local statement timeout.
+Ordinary pooled/API queries retain their configured timeout. This bounds slow
+cold reads without disabling the timeout globally; it does not substitute for
+measuring PostgreSQL memory pressure or storage latency.
 
 Visible wherever a component is: the Dependencies tab (badges and filters
 `signal:cooldown`, `signal:deprecated`, `signal:low-usage`,

@@ -66,6 +66,11 @@ func (s *Service) QueryWithCache(ctx context.Context, prov provider.AdvisoryProv
 	}
 
 	providerName := prov.Name()
+	if checked, ok := prov.(provider.AvailabilityChecker); ok {
+		if err := checked.CheckAvailability(ctx); err != nil {
+			return nil, fmt.Errorf("cache: provider %s unavailable: %w", providerName, err)
+		}
+	}
 	uniqueQueries := dedupeQueries(queries)
 	hitResults := make([]provider.AdvisoryResult, 0)
 	missQueries := make([]provider.PackageQuery, 0)

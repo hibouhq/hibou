@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -86,6 +87,24 @@ func (m *mockProvider) QueryPackages(_ context.Context, queries []provider.Packa
 		results = append(results, m.results[cacheKey{Ecosystem: query.Ecosystem, Name: query.Name}]...)
 	}
 	return results, nil
+}
+
+type unavailableProvider struct{ *mockProvider }
+
+func (p unavailableProvider) CheckAvailability(context.Context) error {
+	return errors.New("mirror is stale")
+}
+
+func TestUnavailableMirrorCannotUseCachedCleanResult(t *testing.T) {
+	store := newMockCacheStore()
+	store.entries[cacheKey{Ecosystem: "npm", Name: "undici"}] = dbgen.AdvisoryCache{
+		Provider: "cvelistv5", ResponseData: json.RawMessage(`[]`), ExpiresAt: time.Now().Add(time.Hour),
+	}
+	service := &Service{cache: store, log: zerolog.Nop()}
+	prov := unavailableProvider{&mockProvider{name: "cvelistv5", batchSize: 100}}
+	if _, err := service.QueryWithCache(context.Background(), prov, []provider.PackageQuery{{Ecosystem: "npm", Name: "undici"}}); err == nil {
+		t.Fatal("stale mirror returned a cached clean answer")
+	}
 }
 
 func TestDedupeQueries(t *testing.T) {

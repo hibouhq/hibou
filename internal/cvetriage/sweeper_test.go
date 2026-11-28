@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -53,10 +55,12 @@ type fakeStore struct {
 	seedCommit      string
 	applied         []string
 	appliedPackages []Package
+	pending         map[string]int
+	enqueueErr      error
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{records: map[string]dbgen.CveRecord{}, queued: map[string]int{}}
+	return &fakeStore{records: map[string]dbgen.CveRecord{}, queued: map[string]int{}, pending: map[string]int{}}
 }
 
 func (f *fakeStore) SaveCVERecord(_ context.Context, record cvefeed.Projection) error {
@@ -121,6 +125,53 @@ func (f *fakeStore) FeedSeed(context.Context) (FeedSeed, error) {
 func (f *fakeStore) SetFeedRevision(_ context.Context, revision string) error {
 	f.revision = revision
 	return nil
+}
+
+func (f *fakeStore) EnqueueFeedChanges(_ context.Context, ids []string, revision string) error {
+	if f.enqueueErr != nil {
+		return f.enqueueErr
+	}
+	for _, id := range ids {
+		f.pending[id] = 0
+	}
+	if revision != "" {
+		f.revision = revision
+	}
+	return nil
+}
+
+func (f *fakeStore) ListPendingFeedRecords(_ context.Context, limit int32) ([]string, error) {
+	ids := make([]string, 0, len(f.pending))
+	for id := range f.pending {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if f.pending[ids[i]] != f.pending[ids[j]] {
+			return f.pending[ids[i]] < f.pending[ids[j]]
+		}
+		return ids[i] < ids[j]
+	})
+	return ids[:min(len(ids), int(limit))], nil
+}
+
+func (f *fakeStore) CompleteFeedRecord(_ context.Context, id string) error {
+	delete(f.pending, id)
+	return nil
+}
+
+func (f *fakeStore) FailFeedRecord(_ context.Context, id, _ string) error {
+	f.pending[id]++
+	return nil
+}
+
+func (f *fakeStore) PendingFeedRecords(context.Context) (int64, int64, error) {
+	var fresh int64
+	for _, attempts := range f.pending {
+		if attempts == 0 {
+			fresh++
+		}
+	}
+	return int64(len(f.pending)), fresh, nil
 }
 
 func fixture(t *testing.T, name string) []byte {
@@ -252,9 +303,7 @@ func TestSweepSurvivesOneBadRecord(t *testing.T) {
 	}
 }
 
-// The revision must not advance past work that failed to persist, or the next
-// pass skips those records and the advisory is lost for good.
-func TestSweepHoldsRevisionWhenRecordsFail(t *testing.T) {
+func TestSweepRetriesFailedRecordsWithoutReplayingSuccessfulOnes(t *testing.T) {
 	target := newFakeStore()
 	target.revision = "old"
 	target.saveErr = errors.New("database down")
@@ -271,8 +320,47 @@ func TestSweepHoldsRevisionWhenRecordsFail(t *testing.T) {
 	if result.Failed != 1 {
 		t.Fatalf("result = %+v, want the failure counted", result)
 	}
-	if target.revision != "old" {
-		t.Fatalf("revision advanced to %q past a record that never stored", target.revision)
+	if target.revision != "new" || target.pending["CVE-2026-59084"] != 1 {
+		t.Fatalf("cursor=%q pending=%v, want new cursor with a durable failed record", target.revision, target.pending)
+	}
+	target.saveErr = nil
+	source.ids = nil
+	result, err = newSweeper(source, target).Sweep(context.Background())
+	if err != nil || result.Stored != 1 || result.Pending != 0 {
+		t.Fatalf("retry after no upstream changes: result=%+v err=%v", result, err)
+	}
+}
+
+func TestSweepDoesNotAdvanceWhenQueueCheckpointFails(t *testing.T) {
+	target := newFakeStore()
+	target.revision = "old"
+	target.enqueueErr = errors.New("database unavailable")
+	source := &fakeSource{ids: []string{"CVE-2026-59084"}, revision: "new"}
+	if _, err := newSweeper(source, target).Sweep(context.Background()); err == nil {
+		t.Fatal("failed durable checkpoint reported success")
+	}
+	if target.revision != "old" || len(target.pending) != 0 {
+		t.Fatalf("failed checkpoint changed state: cursor=%q pending=%v", target.revision, target.pending)
+	}
+}
+
+func TestSweepDrainsBoundedBacklogWithoutRepeatingUpstreamChanges(t *testing.T) {
+	target := newFakeStore()
+	source := &fakeSource{revision: "backlog", records: make(map[string][]byte)}
+	for i := 0; i < feedWorkBatchSize+1; i++ {
+		id := fmt.Sprintf("CVE-2099-%d", 10000+i)
+		source.ids = append(source.ids, id)
+		source.records[id] = []byte(`{"cveMetadata":{"cveId":"` + id + `","state":"PUBLISHED"}}`)
+	}
+	sweeper := newSweeper(source, target)
+	first, err := sweeper.Sweep(context.Background())
+	if err != nil || first.Stored != feedWorkBatchSize || first.Pending != 1 || first.FreshPending != 1 {
+		t.Fatalf("first bounded pass: %+v %v", first, err)
+	}
+	source.ids = nil
+	second, err := sweeper.Sweep(context.Background())
+	if err != nil || second.Stored != 1 || second.Pending != 0 {
+		t.Fatalf("draining checkpointed backlog: %+v %v", second, err)
 	}
 }
 

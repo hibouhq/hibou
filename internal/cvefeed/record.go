@@ -33,10 +33,17 @@ type container struct {
 }
 
 type affected struct {
-	Vendor        string         `json:"vendor"`
-	Product       string         `json:"product"`
-	DefaultStatus string         `json:"defaultStatus"`
-	Versions      []versionEntry `json:"versions"`
+	Vendor          string         `json:"vendor"`
+	Product         string         `json:"product"`
+	PackageURL      *string        `json:"packageURL"`
+	DefaultStatus   string         `json:"defaultStatus"`
+	Versions        []versionEntry `json:"versions"`
+	Platforms       []string       `json:"platforms"`
+	Modules         []string       `json:"modules"`
+	ProgramFiles    []string       `json:"programFiles"`
+	ProgramRoutines []struct {
+		Name string `json:"name"`
+	} `json:"programRoutines"`
 }
 
 type versionEntry struct {
@@ -45,6 +52,10 @@ type versionEntry struct {
 	LessThan        string `json:"lessThan"`
 	LessThanOrEqual string `json:"lessThanOrEqual"`
 	VersionType     string `json:"versionType"`
+	Changes         []struct {
+		At     string `json:"at"`
+		Status string `json:"status"`
+	} `json:"changes"`
 }
 
 type description struct {

@@ -46,6 +46,7 @@ import (
 	"github.com/hibouhq/hibou/internal/permissionsync"
 	"github.com/hibouhq/hibou/internal/presence"
 	"github.com/hibouhq/hibou/internal/provider"
+	"github.com/hibouhq/hibou/internal/provider/cvelistv5"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
 	"github.com/hibouhq/hibou/internal/provider/osv"
 	"github.com/hibouhq/hibou/internal/provider/trivy"
@@ -328,7 +329,7 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 		return err
 	}
 	s.scanCatalog = scanCatalog
-	providers := buildAdvisoryProviders(cfg, log)
+	providers := buildAdvisoryProviders(cfg, log, s.queries)
 	advisoryCache := cache.New(s.queries, cache.Config{DefaultTTL: cfg.CacheTTL}, log)
 	advisoryIngester := advisory.NewIngester(s.queries, log)
 	// Triage authors advisory data through the same ingester every provider
@@ -433,14 +434,16 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 	return nil
 }
 
-func buildAdvisoryProviders(cfg config.Config, log zerolog.Logger) map[string]provider.AdvisoryProvider {
+func buildAdvisoryProviders(cfg config.Config, log zerolog.Logger, queries *store.Queries) map[string]provider.AdvisoryProvider {
 	providers := map[string]provider.AdvisoryProvider{}
 	for _, name := range cfg.AdvisoryScan.Providers {
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "osv":
-			providers["osv"] = osv.New(cfg.OSVURL, log)
+			providers["osv"] = osv.New(cfg.OSVURL, log).WithGitRanges(cfg.OSVGitRanges)
 		case "trivy":
 			providers["trivy"] = trivy.New(cfg.TriviURL, log)
+		case "cvelistv5":
+			providers["cvelistv5"] = cvelistv5.New(queries).WithMaxAge(4 * cfg.CVEFeed.Interval)
 		}
 	}
 	return providers
@@ -1094,7 +1097,6 @@ func (s *Server) startBackgroundLoops(runtimeCtx context.Context) {
 			Source: &cvefeed.GitSource{Dir: cveFeedDir(), Remote: s.cfg.CVEFeed.Remote},
 			Store: &cveSweepStore{
 				queries:  s.queries,
-				db:       s.db,
 				ingester: s.advisoryIngester,
 				// Stable so auto-applied advisories are attributable to the
 				// mechanism rather than to an arbitrary person.

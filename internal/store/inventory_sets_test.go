@@ -48,6 +48,80 @@ func inventoryLabels(t *testing.T, raw json.RawMessage) map[string]bool {
 	return out
 }
 
+func TestPackageSignalsCandidatesPreserveInventoryPrivacy(t *testing.T) {
+	_, queries := openInventoryTestDB(t)
+	ctx := context.Background()
+	first := createSnapshotForStatusTest(t, ctx, queries, SnapshotStatusComplete)
+	row, err := queries.db.GetSnapshotByID(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextSnapshot := func() uuid.UUID {
+		t.Helper()
+		snapshot, err := queries.CreateSnapshot(ctx, row.RefID, uniqueStoreTestName(t, "commit"), SnapshotStatusComplete)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot.ID
+	}
+	second, third, unselected, empty := nextSnapshot(), nextSnapshot(), nextSnapshot(), nextSnapshot()
+	suffix := uuid.NewString()
+	component := func(name string) uuid.UUID {
+		t.Helper()
+		c, err := queries.UpsertComponent(ctx, "pkg:npm/"+name+"-"+suffix+"@1.0.0", name+"-"+suffix, "1.0.0", "npm", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	public, private, mixed, falsePrivate := component("public"), component("private"), component("mixed"), component("false-private")
+	document := InventoryDocument{Rows: []InventoryRow{
+		{ComponentID: public, Labels: json.RawMessage(`{"registry:public":true}`)},
+		{ComponentID: private, Labels: json.RawMessage(`{"registry:private":true}`)},
+		{ComponentID: mixed, Labels: json.RawMessage(`{"registry:private":true}`)},
+		{ComponentID: falsePrivate, Labels: json.RawMessage(`{"registry:private":false}`)},
+	}}
+	for _, snapshotID := range []uuid.UUID{first, second} {
+		if _, err := queries.IngestInventorySource(ctx, snapshotID, "sbom:signals.json", nil, nil, document); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for snapshotID, id := range map[uuid.UUID]uuid.UUID{third: mixed, unselected: private} {
+		if _, err := queries.IngestInventorySource(ctx, snapshotID, "sbom:signals.json", nil, nil, InventoryDocument{
+			Rows: []InventoryRow{{ComponentID: id, Labels: json.RawMessage(`{"registry:public":true}`)}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name      string
+		snapshots []uuid.UUID
+		want      []string
+	}{
+		{"shared private inventory", []uuid.UUID{first, second, first, empty, uuid.New()}, []string{"public"}},
+		{"public membership in another selected set", []uuid.UUID{first, second, third}, []string{"mixed", "public"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := queries.ListDistinctComponentPurlsBySnapshots(ctx, test.snapshots)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]bool{}
+			for _, name := range test.want {
+				want["pkg:npm/"+name+"-"+suffix+"@1.0.0"] = true
+			}
+			if len(got) != len(want) {
+				t.Fatalf("candidate purls = %v, want %v", got, want)
+			}
+			for _, purl := range got {
+				if !want[purl] {
+					t.Errorf("unexpected or private candidate %q", purl)
+				}
+			}
+		})
+	}
+}
+
 // Identical content is one set; a second source merges into a new
 // effective set; reuse by digest writes a pointer, not rows; revocation
 // recomputes; purge releases; the collector frees what nothing references.

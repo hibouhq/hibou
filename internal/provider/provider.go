@@ -62,3 +62,9 @@ type AdvisoryProvider interface {
 	QueryPackages(ctx context.Context, queries []PackageQuery) ([]AdvisoryResult, error)
 	BatchSize() int
 }
+
+// AvailabilityChecker prevents cached or reused results from hiding an
+// unavailable local advisory mirror.
+type AvailabilityChecker interface {
+	CheckAvailability(context.Context) error
+}

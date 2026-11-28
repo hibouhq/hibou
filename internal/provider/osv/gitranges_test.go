@@ -21,6 +21,20 @@ import (
 
 const undiciRepo = "https://github.com/nodejs/undici"
 
+func TestGitRangesDisabledByDefault(t *testing.T) {
+	srv := &gitTestServer{t: t, byRepo: map[string][]string{
+		undiciRepo: {gitRecordJSON("CVE-2026-120474", nil, undiciRepo, []string{"v7.30.1"}, "")},
+	}}
+	server := srv.start()
+	defer server.Close()
+	results, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+		{Ecosystem: "npm", Name: "undici", Version: "7.30.1", SourceRepo: undiciRepo},
+	})
+	if err != nil || len(results) != 0 || len(srv.gitQueries) != 0 {
+		t.Fatalf("disabled fallback queried repositories: results=%v queries=%v err=%v", results, srv.gitQueries, err)
+	}
+}
+
 // gitTestServer serves the three OSV endpoints the provider uses. Package
 // queries answer from byPackage, git queries from byRepo (raw records, so
 // the "versions" and "repo" fields survive), and record fetches from byID.
@@ -161,7 +175,7 @@ func TestGitRangesMatchAdvisoryNotYetReviewed(t *testing.T) {
 	server := srv.start()
 	defer server.Close()
 
-	results, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+	results, err := New(server.URL, zerolog.Nop()).WithGitRanges(true).QueryPackages(context.Background(), []provider.PackageQuery{
 		{Ecosystem: "npm", Name: "undici", Version: "7.30.1", SourceRepo: undiciRepo},
 	})
 	if err != nil {
@@ -206,7 +220,7 @@ func TestGitRangesNeedASourceRepoAndASupportedEcosystem(t *testing.T) {
 	server := srv.start()
 	defer server.Close()
 
-	results, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+	results, err := New(server.URL, zerolog.Nop()).WithGitRanges(true).QueryPackages(context.Background(), []provider.PackageQuery{
 		{Ecosystem: "npm", Name: "undici", Version: "1.0.0"},
 		{Ecosystem: "go", Name: "github.com/nodejs/undici", Version: "v1.0.0", SourceRepo: undiciRepo},
 	})
@@ -227,7 +241,7 @@ func TestGitRangesIgnoreBareTagsOfMultiPackageRepositories(t *testing.T) {
 	server := srv.start()
 	defer server.Close()
 
-	results, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+	results, err := New(server.URL, zerolog.Nop()).WithGitRanges(true).QueryPackages(context.Background(), []provider.PackageQuery{
 		{Ecosystem: "npm", Name: "@acme/core", Version: "1.2.3", SourceRepo: repo},
 		{Ecosystem: "npm", Name: "@acme/cli", Version: "9.9.9", SourceRepo: repo},
 	})
@@ -256,7 +270,7 @@ func TestGitQueryFailureFailsTheBatch(t *testing.T) {
 			srv := &gitTestServer{t: t, gitStatus: status}
 			server := srv.start()
 			defer server.Close()
-			_, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+			_, err := New(server.URL, zerolog.Nop()).WithGitRanges(true).QueryPackages(context.Background(), []provider.PackageQuery{
 				{Ecosystem: "npm", Name: "undici", Version: "7.30.1", SourceRepo: undiciRepo},
 			})
 			if err == nil {
@@ -272,7 +286,7 @@ func TestGitQueryMalformedRecordFailsTheBatch(t *testing.T) {
 	}}}
 	server := srv.start()
 	defer server.Close()
-	_, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+	_, err := New(server.URL, zerolog.Nop()).WithGitRanges(true).QueryPackages(context.Background(), []provider.PackageQuery{
 		{Ecosystem: "npm", Name: "undici", SourceRepo: undiciRepo},
 	})
 	if err == nil {
@@ -294,7 +308,7 @@ func TestGitQueryAliasLookupFailureFailsTheBatch(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	_, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+	_, err := New(server.URL, zerolog.Nop()).WithGitRanges(true).QueryPackages(context.Background(), []provider.PackageQuery{
 		{Ecosystem: "npm", Name: "undici", SourceRepo: undiciRepo},
 	})
 	if err == nil {
@@ -356,7 +370,7 @@ func TestGitRangeTagVersionBound(t *testing.T) {
 			}}}
 			server := srv.start()
 			defer server.Close()
-			results, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+			results, err := New(server.URL, zerolog.Nop()).WithGitRanges(true).QueryPackages(context.Background(), []provider.PackageQuery{
 				{Ecosystem: "npm", Name: "undici", SourceRepo: undiciRepo},
 			})
 			if err != nil {
@@ -380,7 +394,7 @@ func TestGitQueryRejectedRepositoryIsNoRecords(t *testing.T) {
 	server := srv.start()
 	defer server.Close()
 
-	results, err := New(server.URL, zerolog.Nop()).QueryPackages(context.Background(), []provider.PackageQuery{
+	results, err := New(server.URL, zerolog.Nop()).WithGitRanges(true).QueryPackages(context.Background(), []provider.PackageQuery{
 		{Ecosystem: "npm", Name: "undici", Version: "7.30.1", SourceRepo: undiciRepo},
 	})
 	if err != nil {

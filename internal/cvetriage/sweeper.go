@@ -14,24 +14,33 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
-// SweepResult is what one pass over the feed did. Every field is reported
-// rather than only the interesting ones: a pass that saw 1,300 records and
-// matched none is healthy, while a pass that saw zero is a broken poller, and
-// those must not look alike.
+// SweepResult reports new changes, pending work and failures separately.
+// A pass without upstream changes can still drain a previously queued backlog.
 type SweepResult struct {
-	Revision  string
-	Seen      int
-	Stored    int
-	Matched   int
-	Queued    int
-	Withdrawn int
-	Revised   int
-	Applied   int
-	Failed    int
+	Revision      string
+	Seen          int
+	Stored        int
+	Matched       int
+	Queued        int
+	Withdrawn     int
+	Revised       int
+	Applied       int
+	Failed        int
+	Pending       int64
+	FreshPending  int64
+	Failures      []FeedFailure
+	PackageErrors int
 	// QueuedIDs are the advisories this pass put in front of a person. Carried
 	// so a notification can name them rather than only counting them.
 	QueuedIDs []string
 }
+
+type FeedFailure struct {
+	CVEID string `json:"cve_id"`
+	Error string `json:"error"`
+}
+
+const feedWorkBatchSize = 1000
 
 // SweepStore is the persistence the sweeper needs.
 type SweepStore interface {
@@ -50,7 +59,11 @@ type SweepStore interface {
 	// ApplyMapping authors advisory data from a stored mapping.
 	ApplyMapping(ctx context.Context, record cvefeed.Projection, packages []Package) error
 	FeedRevision(ctx context.Context) (string, error)
-	SetFeedRevision(ctx context.Context, revision string) error
+	EnqueueFeedChanges(ctx context.Context, ids []string, revision string) error
+	ListPendingFeedRecords(ctx context.Context, limit int32) ([]string, error)
+	CompleteFeedRecord(ctx context.Context, id string) error
+	FailFeedRecord(ctx context.Context, id, message string) error
+	PendingFeedRecords(ctx context.Context) (pending, fresh int64, err error)
 	// FeedSeed is the commit the corpus was seeded from, zero when no seed has
 	// run. Used only to resume a first sweep exactly — see
 	// cvefeed.GitSource.SeedCommit.
@@ -82,9 +95,8 @@ type FeedSeed struct {
 // Sweeper pulls changed records from the feed and turns them into queue items
 // and timeline entries.
 //
-// It does not author anything. Matching a subscription queues a decision for a
-// person; nothing here creates a finding, because the coordinate that would
-// make a finding possible is exactly what no upstream record supplies.
+// Product watches retain their decision workflow. Explicit package coordinates
+// are indexed for the separate advisory provider; the sweeper creates no finding.
 type Sweeper struct {
 	Source cvefeed.Source
 	Store  SweepStore
@@ -93,11 +105,9 @@ type Sweeper struct {
 
 // Sweep runs one pass.
 //
-// The ordering matters on failure: the feed revision is advanced only after
-// every changed record has been handled. A pass that dies halfway re-reads the
-// same records next time — duplicate work, which is harmless because storing a
-// record and queueing an item are both idempotent — rather than skipping them,
-// which would lose an advisory silently.
+// The cursor and changed-record queue are checkpointed atomically. Processing
+// then removes successful records individually, so one bad record or a restart
+// cannot force the entire catch-up backlog to be replayed.
 func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	result := SweepResult{}
 
@@ -107,13 +117,16 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	}
 	if source, ok := s.Source.(*cvefeed.GitSource); ok {
 		source.Revision = previous
+		seed, seedErr := s.Store.FeedSeed(ctx)
+		if seedErr != nil {
+			return result, fmt.Errorf("read feed seed: %w", seedErr)
+		}
+		source.SeedCommittedAt = seed.CommittedAt
 		if previous == "" {
 			// No cursor yet. If an import has run, resume from the release it
 			// left the data current to rather than from now, or the window
 			// between the two is lost.
-			if seed, seedErr := s.Store.FeedSeed(ctx); seedErr == nil {
-				source.SeedCommit, source.SeedCommittedAt = seed.Commit, seed.CommittedAt
-			}
+			source.SeedCommit = seed.Commit
 		}
 	}
 
@@ -124,39 +137,50 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	result.Revision = revision
 	result.Seen = len(ids)
 
-	for _, cveID := range ids {
+	if err := s.Store.EnqueueFeedChanges(ctx, ids, revision); err != nil {
+		return result, fmt.Errorf("checkpoint feed changes: %w", err)
+	}
+	pending, err := s.Store.ListPendingFeedRecords(ctx, feedWorkBatchSize)
+	if err != nil {
+		return result, fmt.Errorf("read pending feed records: %w", err)
+	}
+	for _, cveID := range pending {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		if err := s.handle(ctx, cveID, &result); err != nil {
-			// One malformed record must not stop the pass: the rest of the
-			// batch is unrelated, and a record that fails twice is a data
-			// problem to look at, not a reason to stall ingestion.
+		recordCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		err := s.handle(recordCtx, cveID, &result)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
 			result.Failed++
-			s.Log.Warn().Err(err).Str("cve_id", cveID).Msg("skipping unreadable CVE record")
+			if len(result.Failures) < 10 {
+				result.Failures = append(result.Failures, FeedFailure{CVEID: cveID, Error: err.Error()})
+			}
+			s.Log.Warn().Err(err).Str("cve_id", cveID).Msg("retaining failed CVE record for retry")
+			if err := s.Store.FailFeedRecord(ctx, cveID, err.Error()); err != nil {
+				return result, fmt.Errorf("record feed retry failure: %w", err)
+			}
+			continue
+		}
+		if err := s.Store.CompleteFeedRecord(ctx, cveID); err != nil {
+			return result, fmt.Errorf("complete feed record: %w", err)
 		}
 	}
 
-	// Advance only when every record in the batch landed. A failure here is
-	// usually transient (the database blinked, one record was malformed), and
-	// moving the cursor past it would skip those advisories for good — the
-	// failure mode this whole feature exists to prevent. Re-reading them next
-	// pass is free: storing a record and queueing an item are both idempotent.
-	if result.Failed > 0 {
-		s.Log.Warn().Int("failed", result.Failed).Str("revision", previous).
-			Msg("holding feed revision so failed records are retried")
-		return result, nil
-	}
-	if revision != "" && revision != previous {
-		if err := s.Store.SetFeedRevision(ctx, revision); err != nil {
-			return result, fmt.Errorf("advance feed revision: %w", err)
-		}
+	result.Pending, result.FreshPending, err = s.Store.PendingFeedRecords(ctx)
+	if err != nil {
+		return result, fmt.Errorf("count pending feed records: %w", err)
 	}
 	return result, nil
 }
 
 func (s *Sweeper) handle(ctx context.Context, cveID string, result *SweepResult) error {
-	raw, err := s.Source.Record(ctx, cveID)
+	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	raw, err := s.Source.Record(readCtx, cveID)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -164,6 +188,13 @@ func (s *Sweeper) handle(ctx context.Context, cveID string, result *SweepResult)
 	if err != nil {
 		return err
 	}
+	if record.ID != cveID {
+		return fmt.Errorf("CVE record %s contains different id %s", cveID, record.ID)
+	}
+	for _, problem := range record.PackageErrors {
+		s.Log.Warn().Str("cve_id", record.ID).Str("error", problem).Msg("CVE package coordinate could not be indexed")
+	}
+	result.PackageErrors += len(record.PackageErrors)
 
 	// What did we know before? Absence is not an error — most records are new.
 	previous, previousErr := s.Store.GetCVERecord(ctx, record.ID)

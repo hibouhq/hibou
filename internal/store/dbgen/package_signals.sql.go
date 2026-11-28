@@ -71,17 +71,26 @@ func (q *Queries) GetPackageSignalsByPurls(ctx context.Context, purls []string) 
 }
 
 const listDistinctComponentPurlsBySnapshots = `-- name: ListDistinctComponentPurlsBySnapshots :many
+WITH selected_sets AS MATERIALIZED (
+    SELECT DISTINCT inventory_set_id AS set_id
+    FROM snapshots
+    WHERE id = ANY($1::uuid[]) AND inventory_set_id IS NOT NULL
+)
 SELECT DISTINCT c.purl
-FROM components c
-JOIN snapshot_components sc ON sc.component_id = c.id
-WHERE sc.snapshot_id = ANY($1::uuid[])
-	-- A lockfile that resolved the package from somewhere other than the
-	-- public registry marks it private (ADR-048 §4): its name never leaves.
-	AND NOT (sc.labels ? 'registry:private')
+FROM selected_sets s
+JOIN inventory_set_components isc ON isc.set_id = s.set_id
+JOIN components c ON c.id = isc.component_id
+WHERE NOT EXISTS (
+    SELECT 1 FROM inventory_set_components private
+    WHERE private.set_id = isc.set_id AND private.component_id = isc.component_id
+      AND private.labels ? 'registry:private'
+)
 `
 
 // The candidate set for one sync chunk: every distinct purl in the given
 // snapshots. The caller chunks snapshot ids and filters by system.
+// Keep the main membership read index-only; private memberships have a
+// separate partial index. Privacy is per set, not per component globally.
 func (q *Queries) ListDistinctComponentPurlsBySnapshots(ctx context.Context, snapshotIds []uuid.UUID) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listDistinctComponentPurlsBySnapshots, pq.Array(snapshotIds))
 	if err != nil {

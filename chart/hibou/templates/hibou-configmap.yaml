@@ -36,6 +36,7 @@ data:
   {{- end }}
   HIBOU_TRIVY_URL: {{ include "hibou.trivyURL" . | quote }}
   HIBOU_OSV_URL: {{ .Values.hibou.advisory.osv.url | quote }}
+  HIBOU_OSV_GIT_RANGES: {{ .Values.hibou.advisory.osv.gitRanges | quote }}
   HIBOU_CACHE_TTL: {{ .Values.hibou.advisory.cache.ttl | quote }}
   HIBOU_MAX_UPLOAD_SIZE: {{ .Values.hibou.maxUploadSize | quote }}
   HIBOU_MCP_ENABLED: {{ if hasKey .Values.hibou "mcp" }}{{ .Values.hibou.mcp.enabled | quote }}{{ else }}"false"{{ end }}

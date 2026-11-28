@@ -23,7 +23,7 @@ import (
 
 // feedRevisionKey is where the sweeper's cursor lives. It is a single value in
 // instance_settings rather than a table of its own: there is exactly one feed.
-const feedRevisionKey = "cve_feed_revision"
+const feedRevisionKey = cvefeed.RevisionSettingKey
 
 // autoApplyActorID attributes an auto-applied mapping to the mechanism rather
 // than to a person who was not present for this particular advisory. The
@@ -50,15 +50,18 @@ func cveFeedDir() string {
 
 // FeedHealth is the stored summary of the most recent sweep.
 type FeedHealth struct {
-	At        string   `json:"at"`
-	Revision  string   `json:"revision"`
-	Seen      int      `json:"seen"`
-	Stored    int      `json:"stored"`
-	Queued    int      `json:"queued"`
-	Revised   int      `json:"revised"`
-	Withdrawn int      `json:"withdrawn"`
-	Failed    int      `json:"failed"`
-	QueuedIDs []string `json:"queued_ids"`
+	At              string                  `json:"at"`
+	Revision        string                  `json:"revision"`
+	Seen            int                     `json:"seen"`
+	Stored          int                     `json:"stored"`
+	Queued          int                     `json:"queued"`
+	Revised         int                     `json:"revised"`
+	Withdrawn       int                     `json:"withdrawn"`
+	Failed          int                     `json:"failed"`
+	QueuedIDs       []string                `json:"queued_ids"`
+	Pending         int64                   `json:"pending"`
+	Failures        []cvetriage.FeedFailure `json:"failures,omitempty"`
+	IntervalSeconds int64                   `json:"interval_seconds,omitempty"`
 
 	// Error is the reason the most recent attempt failed, empty when it
 	// succeeded. The success fields above are left in place when it is set, so
@@ -88,26 +91,29 @@ func (s *Server) runCVEFeedLoop(ctx context.Context, sweeper *cvetriage.Sweeper,
 		interval = 15 * time.Minute
 	}
 
-	s.runCVEFeedSweep(ctx, sweeper)
-
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	for {
+		wait := interval
+		if s.runCVEFeedSweep(ctx, sweeper) {
+			wait = time.Second
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			s.runCVEFeedSweep(ctx, sweeper)
+		case <-timer.C:
 		}
 	}
 }
 
-func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper) {
+func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper) bool {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	defer cancel()
 	// In-process guard: a sweep that outruns its own tick would fetch the same
 	// revision twice and race on the cursor.
 	if !cveFeedSweepActive.CompareAndSwap(false, true) {
 		s.log.Warn().Msg("cve feed sweep already running; skipping overlap")
-		return
+		return false
 	}
 	defer cveFeedSweepActive.Store(false)
 
@@ -115,6 +121,7 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 	// quota: every replica shares one git working copy per pod but one cursor
 	// in the database, so concurrent sweeps would advance it past records a
 	// different replica never stored.
+	drain := false
 	ran, err := store.WithLeaderLock(ctx, s.db, store.LockCVEFeedSweep, func(runCtx context.Context) error {
 		// Inside the lock so one replica seeds and the others find it done.
 		if seedErr := s.seedCVECorpusIfEmpty(runCtx, sweeper); seedErr != nil {
@@ -143,15 +150,23 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 		health := FeedHealth{
 			At: time.Now().UTC().Format(time.RFC3339),
 			// Success clears the failure fields by construction.
-			Revision:  result.Revision,
-			Seen:      result.Seen,
-			Stored:    result.Stored,
-			Queued:    result.Queued,
-			Revised:   result.Revised,
-			Withdrawn: result.Withdrawn,
-			Failed:    result.Failed,
-			QueuedIDs: result.QueuedIDs,
+			Revision:        result.Revision,
+			Seen:            result.Seen,
+			Stored:          result.Stored,
+			Queued:          result.Queued,
+			Revised:         result.Revised,
+			Withdrawn:       result.Withdrawn,
+			Failed:          result.Failed,
+			QueuedIDs:       result.QueuedIDs,
+			Pending:         result.Pending,
+			Failures:        result.Failures,
+			IntervalSeconds: int64(s.cfg.CVEFeed.Interval / time.Second),
 		}
+		if result.Failed > 0 {
+			first := result.Failures[0]
+			health.Error = fmt.Sprintf("%d CVE records retained for retry; %s: %s", result.Failed, first.CVEID, first.Error)
+		}
+		drain = result.FreshPending > 0
 		if encoded, marshalErr := json.Marshal(health); marshalErr == nil {
 			if setErr := s.queries.SetInstanceSettingValue(runCtx, feedHealthKey, encoded); setErr != nil {
 				s.log.Warn().Err(setErr).Msg("failed to record feed health")
@@ -178,9 +193,7 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 				Int("failed", divergence.Failed).
 				Msg("upstream coordinates moved against mappings authored here")
 		}
-		// Every number, every pass. A sweep that saw a thousand records and
-		// matched none is healthy; one that saw zero is a broken poller. Logging
-		// only the interesting fields makes those two look identical.
+		// Quiet upstream polls and pending retry work are separate signals.
 		s.log.Info().
 			Str("revision", result.Revision).
 			Int("seen", result.Seen).
@@ -189,17 +202,22 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 			Int("revised", result.Revised).
 			Int("withdrawn", result.Withdrawn).
 			Int("failed", result.Failed).
+			Int("package_errors", result.PackageErrors).
+			Int64("pending", result.Pending).
 			Msg("cve feed sweep complete")
 		return nil
 	})
 	if err != nil {
 		s.log.Error().Err(err).Msg("cve feed sweep failed")
-		s.recordCVEFeedFailure(ctx, err)
-		return
+		healthCtx, healthCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer healthCancel()
+		s.recordCVEFeedFailure(healthCtx, err)
+		return false
 	}
 	if !ran {
 		s.log.Debug().Msg("another replica is sweeping the cve feed; skipping this tick")
 	}
+	return drain
 }
 
 // seedCVECorpusIfEmpty imports the corpus on the feed's first run.
@@ -217,7 +235,7 @@ func (s *Server) seedCVECorpusIfEmpty(ctx context.Context, sweeper *cvetriage.Sw
 		return nil
 	}
 	// Either marker means seeding is settled; re-seeding costs 380,000 records.
-	state := &cveSweepStore{queries: s.queries, db: s.db}
+	state := &cveSweepStore{queries: s.queries}
 	revision, err := state.FeedRevision(ctx)
 	if err != nil {
 		return fmt.Errorf("read feed revision: %w", err)
@@ -226,7 +244,15 @@ func (s *Server) seedCVECorpusIfEmpty(ctx context.Context, sweeper *cvetriage.Sw
 	if err != nil {
 		return fmt.Errorf("read feed seed: %w", err)
 	}
-	if revision != "" || seed.Commit != "" {
+	ready, err := s.queries.CVEPackageIndexReady(ctx)
+	if err != nil {
+		return fmt.Errorf("read CVE package index state: %w", err)
+	}
+	needsPackages := false
+	for _, name := range s.advisoryProviders {
+		needsPackages = needsPackages || name == "cvelistv5"
+	}
+	if (revision != "" || seed.Commit != "") && (!needsPackages || ready) {
 		return nil
 	}
 
@@ -234,7 +260,7 @@ func (s *Server) seedCVECorpusIfEmpty(ctx context.Context, sweeper *cvetriage.Sw
 
 	started := time.Now()
 	result, err := cvetriage.Seed(ctx, source,
-		&cveSeedStore{queries: s.queries, db: s.db},
+		&cveSeedStore{queries: s.queries, packagesOnly: revision != "" || seed.Commit != ""},
 		func(progress cvetriage.SeedResult) {
 			s.log.Debug().Int("stored", progress.Stored).Msg("corpus seed progress")
 		})
@@ -249,8 +275,16 @@ func (s *Server) seedCVECorpusIfEmpty(ctx context.Context, sweeper *cvetriage.Sw
 	if err != nil {
 		return err
 	}
-	if err := s.queries.SetInstanceSettingValue(ctx, cvetriage.FeedSeedSettingKey, encoded); err != nil {
-		return fmt.Errorf("record seed commit: %w", err)
+	if revision == "" && seed.Commit == "" {
+		if err := s.queries.SetInstanceSettingValue(ctx, cvetriage.FeedSeedSettingKey, encoded); err != nil {
+			return fmt.Errorf("record seed commit: %w", err)
+		}
+	}
+	if err := s.queries.EnqueueCVEFeedChanges(ctx, result.FailedIDs, ""); err != nil {
+		return fmt.Errorf("retain failed seed records: %w", err)
+	}
+	if err := s.queries.MarkCVEPackageIndexReady(ctx); err != nil {
+		return fmt.Errorf("mark CVE package index ready: %w", err)
 	}
 	s.log.Info().
 		Str("commit", result.Commit).
@@ -258,6 +292,7 @@ func (s *Server) seedCVECorpusIfEmpty(ctx context.Context, sweeper *cvetriage.Sw
 		Int("seen", result.Seen).
 		Int("stored", result.Stored).
 		Int("failed", result.Failed).
+		Int("package_errors", result.PackageErrors).
 		Dur("took", time.Since(started)).
 		Msg("CVE corpus seeded")
 	return nil
@@ -265,12 +300,15 @@ func (s *Server) seedCVECorpusIfEmpty(ctx context.Context, sweeper *cvetriage.Sw
 
 // cveSeedStore is the seed's write path. It exposes nothing that can queue.
 type cveSeedStore struct {
-	queries *store.Queries
-	db      *sql.DB
+	queries      *store.Queries
+	packagesOnly bool
 }
 
 func (c *cveSeedStore) SaveCVERecords(ctx context.Context, records []cvefeed.Projection) error {
-	return c.queries.SaveCVERecords(ctx, c.db, records)
+	if c.packagesOnly {
+		return c.queries.BackfillCVEPackageIndex(ctx, records)
+	}
+	return c.queries.SaveCVEFeedRecords(ctx, records)
 }
 
 // recordCVEFeedFailure makes a broken sweep visible where a working one is.
@@ -280,6 +318,9 @@ func (c *cveSeedStore) SaveCVERecords(ctx context.Context, records []cvefeed.Pro
 func (s *Server) recordCVEFeedFailure(ctx context.Context, cause error) {
 	if s.queries == nil {
 		return
+	}
+	if err := s.queries.RecordCVEPackageFeedFailure(ctx, cause.Error()); err != nil {
+		s.log.Warn().Err(err).Msg("failed to record CVE package feed failure")
 	}
 	var health FeedHealth
 	if raw, readErr := s.queries.GetInstanceSettingValue(ctx, feedHealthKey); readErr == nil && len(raw) > 0 {
@@ -303,7 +344,6 @@ func (s *Server) recordCVEFeedFailure(ctx context.Context, cause error) {
 // cveSweepStore adapts the store to the sweeper's needs.
 type cveSweepStore struct {
 	queries  *store.Queries
-	db       *sql.DB
 	ingester cvetriage.Ingester
 	// autoApplyActor stands in for the person whose decision is being reused.
 	// A synthetic id keeps Decision.Validate honest without pretending a human
@@ -312,7 +352,7 @@ type cveSweepStore struct {
 }
 
 func (c *cveSweepStore) SaveCVERecord(ctx context.Context, record cvefeed.Projection) error {
-	return c.queries.SaveCVERecord(ctx, c.db, record)
+	return c.queries.SaveCVEFeedRecords(ctx, []cvefeed.Projection{record})
 }
 
 func (c *cveSweepStore) GetCVERecord(ctx context.Context, cveID string) (dbgen.CveRecord, error) {
@@ -432,6 +472,26 @@ func (c *cveSweepStore) SetFeedRevision(ctx context.Context, revision string) er
 		return err
 	}
 	return c.queries.SetInstanceSettingValue(ctx, feedRevisionKey, encoded)
+}
+
+func (c *cveSweepStore) EnqueueFeedChanges(ctx context.Context, ids []string, revision string) error {
+	return c.queries.EnqueueCVEFeedChanges(ctx, ids, revision)
+}
+
+func (c *cveSweepStore) ListPendingFeedRecords(ctx context.Context, limit int32) ([]string, error) {
+	return c.queries.ListPendingCVEFeedRecords(ctx, limit)
+}
+
+func (c *cveSweepStore) CompleteFeedRecord(ctx context.Context, id string) error {
+	return c.queries.CompleteCVEFeedRecord(ctx, id)
+}
+
+func (c *cveSweepStore) FailFeedRecord(ctx context.Context, id, message string) error {
+	return c.queries.FailCVEFeedRecord(ctx, id, message)
+}
+
+func (c *cveSweepStore) PendingFeedRecords(ctx context.Context) (int64, int64, error) {
+	return c.queries.PendingCVEFeedRecords(ctx)
 }
 
 // cveDivergenceStore adapts the store to the divergence pass.

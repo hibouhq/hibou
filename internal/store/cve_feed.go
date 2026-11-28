@@ -279,15 +279,22 @@ func (q *Queries) SaveCVERecords(ctx context.Context, db *sql.DB, records []cvef
 	defer func() { _ = tx.Rollback() }()
 	queries := q.WithTx(tx)
 
-	for _, record := range records {
-		if err := queries.saveCVERecordTx(ctx, record); err != nil {
-			return err
-		}
+	if err := queries.saveCVERecordsTx(ctx, records); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit cve batch: %w", err)
 	}
 	return nil
+}
+
+func (q *Queries) saveCVERecordsTx(ctx context.Context, records []cvefeed.Projection) error {
+	for _, record := range records {
+		if err := q.saveCVERecordTx(ctx, record); err != nil {
+			return err
+		}
+	}
+	return q.replaceCVEPackageAdvisories(ctx, records)
 }
 
 // saveCVERecordTx writes one record inside an existing transaction.
@@ -307,7 +314,7 @@ func (q *Queries) saveCVERecordTx(ctx context.Context, record cvefeed.Projection
 		Severity:        record.Severity.Label,
 		CvssSource:      record.Severity.Source,
 		Summary:         record.Description,
-		ReferenceUrls:   record.References,
+		ReferenceUrls:   nonNil(record.References),
 	}); err != nil {
 		return fmt.Errorf("upsert cve record %s: %w", record.ID, err)
 	}

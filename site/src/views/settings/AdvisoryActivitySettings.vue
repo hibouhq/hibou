@@ -19,12 +19,12 @@
       <div class="flex items-center gap-2 px-4 py-2.5">
         <span
           class="h-1.5 w-1.5 rounded-full"
-          :class="feedFailing ? 'bg-danger' : feedStale ? 'bg-warn' : 'bg-ok'"
+          :class="feedTone === 'failing' ? 'bg-danger' : feedTone !== 'healthy' ? 'bg-warn' : 'bg-ok'"
         />
         <span
           class="text-xs"
-          :class="feedFailing ? 'text-danger' : feedStale ? 'text-warn' : 'text-gray-300'"
-        >{{ feedFailing ? 'Feed failing' : feedStale ? 'Feed may be stalled' : 'Feed healthy' }}</span>
+          :class="feedTone === 'failing' ? 'text-danger' : feedTone !== 'healthy' ? 'text-warn' : 'text-gray-300'"
+        >{{ feedTone === 'failing' ? 'Feed failing' : feedTone === 'stale' ? 'Feed may be stalled' : feedTone === 'catching-up' ? 'Feed catching up' : 'Feed healthy' }}</span>
       </div>
       <div class="px-4 py-2.5 text-xs text-gray-400">
         Last swept <span class="text-gray-200">{{ relative(health.at) }}</span>
@@ -42,22 +42,27 @@
         v-if="health.failed > 0"
         class="px-4 py-2.5 text-xs text-warn"
       >
-        {{ health.failed }} failed — cursor held so they retry
+        {{ health.failed }} failed — retained for retry
       </div>
-      <!-- How old the corpus is, which the sweep time does not say: a feed that
-           swept a minute ago still answers from whatever the seed captured. -->
+      <div
+        v-if="health.pending"
+        class="px-4 py-2.5 text-xs text-warn"
+      >
+        {{ health.pending }} records pending
+      </div>
+      <!-- The initial baseline is distinct from the ongoing incremental feed. -->
       <div
         v-if="corpus"
         class="px-4 py-2.5 text-xs text-gray-400"
       >
-        Corpus from
+        Initial corpus seed
         <span
           class="font-mono text-gray-200"
           :title="corpus.commit"
         >{{ corpus.commit.slice(0, 7) }}</span>
         <span
           v-if="corpus.committed_at"
-          :class="corpusStale ? 'text-warn' : 'text-gray-400'"
+          class="text-gray-400"
         >, {{ relative(corpus.committed_at) }}</span>
       </div>
     </div>
@@ -181,7 +186,7 @@
     <!-- Why it is failing. A status colour tells someone to look; only the
          reason tells them where. -->
     <div
-      v-if="feedFailing"
+      v-if="feedTone === 'failing'"
       class="rounded-md border border-danger/30 bg-danger/10 px-4 py-3"
     >
       <p class="text-sm text-red-200">
@@ -189,10 +194,10 @@
         <template v-if="health?.failing_since">
           since {{ relative(health.failing_since) }}
         </template>.
-        Counts below are from the last pass that worked.
+        Counts describe the most recently recorded pass.
       </p>
       <p class="mt-1.5 break-all font-mono text-xs text-red-300/80">
-        {{ health?.error }}
+        {{ health?.error || 'Some CVE records failed; see worker logs for record IDs and errors.' }}
       </p>
     </div>
 
@@ -281,6 +286,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import { api, type AdvisoryActivityEvent, type CorpusState, type DepsDevHealth, type FeedHealth, type KEVHealth, type KEVSourceHealth } from '@/api/client'
 import { kevSourceLabel, kevSyncTone } from '@/lib/kev'
+import { advisoryFeedTone } from '@/lib/advisoryFeed'
 
 const events = ref<AdvisoryActivityEvent[]>([])
 const health = ref<FeedHealth | null>(null)
@@ -317,25 +323,10 @@ function kevToneLabel(source: KEVSourceHealth): string {
   return tone === 'failing' ? 'Failing' : tone === 'stale' ? 'Stale' : 'Up to date'
 }
 
-/**
- * The corpus is the answer to every watch preview, so its age bounds how much a
- * "no matches" result is worth. A week behind is worth saying out loud.
- */
-const corpusStale = computed(() => {
-  if (!corpus.value?.committed_at) return false
-  return Date.now() - new Date(corpus.value.committed_at).getTime() > 7 * 86_400_000
-})
 const loading = ref(true)
 const error = ref('')
 
-/** Set whenever the most recent sweep failed, whatever the last success said. */
-const feedFailing = computed(() => Boolean(health.value?.error))
-
-/** The feed polls every 15 minutes; an hour of silence means something is wrong. */
-const feedStale = computed(() => {
-  if (!health.value) return false
-  return Date.now() - new Date(health.value.at).getTime() > 3_600_000
-})
+const feedTone = computed(() => health.value ? advisoryFeedTone(health.value) : 'stale')
 
 const KINDS: Record<string, string> = {
   published: 'Published upstream',

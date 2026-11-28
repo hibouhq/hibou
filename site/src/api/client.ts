@@ -2248,6 +2248,9 @@ export interface FeedHealth {
   revised: number
   withdrawn: number
   failed: number
+  pending?: number
+  failures?: Array<{ cve_id: string; error: string }>
+  interval_seconds?: number
   queued_ids: string[] | null
   /** Reason the most recent sweep failed. Absent when it succeeded. */
   error?: string
