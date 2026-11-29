@@ -153,6 +153,7 @@
             :runs="timeline.runs"
             :since="timeline.since"
             :now-ms="nowMs"
+            :selected-run-key="activeRunKey"
             @select="selectRun"
           />
         </div>
@@ -377,6 +378,7 @@
         :now-ms="nowMs"
         :selected-run="selectedRun"
         :status-filter-request="statusFilterRequest"
+        @active-change="activeRunKey = $event"
       />
     </template>
   </div>
@@ -412,11 +414,14 @@ const timeline = ref<InstanceJobsTimeline | null>(null)
 const stats = ref<InstanceJobsStats | null>(null)
 const nowMs = ref(Date.now())
 const selectedRun = ref<{ key: string, seq: number } | undefined>(undefined)
+const activeRunKey = ref<string | undefined>(undefined)
 const statusFilterRequest = ref<{ status: string, seq: number } | undefined>(undefined)
 let selectionSeq = 0
 
 function selectRun(run: InstanceJobRun) {
-  selectedRun.value = { key: `${run.kind}-${run.id}`, seq: ++selectionSeq }
+  const key = `${run.kind}-${run.id}`
+  activeRunKey.value = key
+  selectedRun.value = { key, seq: ++selectionSeq }
 }
 
 function showFailedRuns() {

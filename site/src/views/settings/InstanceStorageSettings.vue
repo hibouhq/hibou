@@ -197,7 +197,7 @@
         <!-- Tables -->
         <section
           v-if="pg && !pg.error && pg.tables.length"
-          class="overflow-hidden rounded-xl border border-surface-border bg-surface-raised/40"
+          class="storage-panel min-w-0 overflow-hidden rounded-xl border border-surface-border bg-surface-raised/40"
         >
           <div class="flex flex-wrap items-center justify-between gap-2 px-4 pt-4">
             <h3 class="flex items-center gap-2 text-sm font-semibold text-white">
@@ -208,26 +208,34 @@
               partitions folded into their parent · row counts are estimates
             </span>
           </div>
-          <div class="mt-3 overflow-x-auto">
-            <table class="w-full text-sm">
+          <div class="mt-3 min-w-0">
+            <table class="storage-table w-full table-fixed text-sm">
+              <colgroup>
+                <col class="w-[28%]">
+                <col class="w-[22%]">
+                <col class="w-[12%]">
+                <col class="w-[13%]">
+                <col class="w-[13%]">
+                <col class="w-[12%]">
+              </colgroup>
               <thead>
                 <tr class="border-b border-surface-border text-left text-[11px] uppercase tracking-wide text-gray-500">
-                  <th class="px-4 py-2 font-medium">
+                  <th class="px-3 py-2 font-medium">
                     Table
                   </th>
-                  <th class="px-4 py-2 font-medium">
+                  <th class="px-3 py-2 font-medium">
                     Share of database
                   </th>
-                  <th class="px-4 py-2 text-right font-medium">
+                  <th class="px-3 py-2 text-right font-medium">
                     Data
                   </th>
-                  <th class="px-4 py-2 text-right font-medium">
+                  <th class="px-3 py-2 text-right font-medium">
                     Indexes
                   </th>
-                  <th class="px-4 py-2 text-right font-medium">
+                  <th class="px-3 py-2 text-right font-medium">
                     Live rows
                   </th>
-                  <th class="px-4 py-2 text-right font-medium">
+                  <th class="px-3 py-2 text-right font-medium">
                     Dead rows
                   </th>
                 </tr>
@@ -236,36 +244,41 @@
                 <tr
                   v-for="table in visibleTables"
                   :key="table.name"
-                  class="text-gray-300"
+                  class="storage-row text-gray-300"
                 >
-                  <td class="px-4 py-2 font-mono text-xs">
+                  <td class="storage-name min-w-0 break-all px-3 py-2 font-mono text-xs">
                     {{ table.name }}
                   </td>
-                  <td class="px-4 py-2">
+                  <td class="storage-share min-w-0 px-3 py-2">
+                    <span class="storage-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Share of database</span>
                     <div class="flex items-center gap-2">
-                      <div class="h-1.5 w-24 overflow-hidden rounded-full bg-surface-border">
+                      <div class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-surface-border">
                         <div
                           class="h-full rounded-full bg-accent"
                           :style="{ width: `${share(table)}%` }"
                         />
                       </div>
-                      <span class="font-mono text-xs text-gray-400">{{ share(table).toFixed(1) }}%</span>
+                      <span class="shrink-0 font-mono text-xs text-gray-400">{{ share(table).toFixed(1) }}%</span>
                     </div>
                   </td>
-                  <td class="px-4 py-2 text-right font-mono text-xs">
+                  <td class="storage-metric min-w-0 break-words px-3 py-2 text-right font-mono text-xs">
+                    <span class="storage-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Data</span>
                     {{ formatBytes(table.table_bytes) }}
                   </td>
-                  <td class="px-4 py-2 text-right font-mono text-xs">
+                  <td class="storage-metric min-w-0 break-words px-3 py-2 text-right font-mono text-xs">
+                    <span class="storage-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Indexes</span>
                     {{ formatBytes(table.index_bytes) }}
                   </td>
-                  <td class="px-4 py-2 text-right font-mono text-xs">
+                  <td class="storage-metric min-w-0 break-words px-3 py-2 text-right font-mono text-xs">
+                    <span class="storage-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Live rows</span>
                     {{ formatCount(table.live_rows) }}
                   </td>
                   <td
-                    class="px-4 py-2 text-right font-mono text-xs"
+                    class="storage-metric min-w-0 break-words px-3 py-2 text-right font-mono text-xs"
                     :class="isBloated(table) ? 'text-warn' : ''"
                     :title="isBloated(table) ? 'Many dead rows: autovacuum may be falling behind' : undefined"
                   >
+                    <span class="storage-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Dead rows</span>
                     {{ formatCount(table.dead_rows) }}
                   </td>
                 </tr>
@@ -282,7 +295,7 @@
         </section>
 
         <!-- Artifacts -->
-        <section class="overflow-hidden rounded-xl border border-surface-border bg-surface-raised/40">
+        <section class="min-w-0 overflow-hidden rounded-xl border border-surface-border bg-surface-raised/40">
           <div class="flex flex-wrap items-center justify-between gap-2 px-4 pt-4">
             <h3 class="flex items-center gap-2 text-sm font-semibold text-white">
               <HardDrive class="h-4 w-4 text-gray-500" />
@@ -292,8 +305,13 @@
               recorded by hibou, per kind
             </span>
           </div>
-          <div class="mt-3 overflow-x-auto">
-            <table class="w-full text-sm">
+          <div class="mt-3 min-w-0">
+            <table class="w-full table-fixed text-sm">
+              <colgroup>
+                <col class="w-[50%]">
+                <col class="w-[25%]">
+                <col class="w-[25%]">
+              </colgroup>
               <thead>
                 <tr class="border-b border-surface-border text-left text-[11px] uppercase tracking-wide text-gray-500">
                   <th class="px-4 py-2 font-medium">
@@ -313,13 +331,13 @@
                   :key="kind.kind"
                   class="text-gray-300"
                 >
-                  <td class="px-4 py-2 text-xs">
+                  <td class="min-w-0 break-words px-4 py-2 text-xs">
                     {{ kind.kind }}
                   </td>
-                  <td class="px-4 py-2 text-right font-mono text-xs">
+                  <td class="min-w-0 break-words px-4 py-2 text-right font-mono text-xs">
                     {{ formatCount(kind.objects) }}
                   </td>
-                  <td class="px-4 py-2 text-right font-mono text-xs">
+                  <td class="min-w-0 break-words px-4 py-2 text-right font-mono text-xs">
                     {{ formatBytes(kind.bytes) }}
                   </td>
                 </tr>
@@ -421,3 +439,50 @@ function share(table: StorageTableUsage) {
   return total > 0 ? Math.min(100, (tableTotal(table) / total) * 100) : 0
 }
 </script>
+
+<style scoped>
+.storage-panel {
+  container-type: inline-size;
+}
+
+.storage-cell-label {
+  display: none;
+}
+
+@container (max-width: 720px) {
+  .storage-table,
+  .storage-table tbody,
+  .storage-table td {
+    display: block;
+  }
+
+  .storage-table colgroup,
+  .storage-table thead {
+    display: none;
+  }
+
+  .storage-table .storage-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem 1rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .storage-row td {
+    padding: 0;
+  }
+
+  .storage-name,
+  .storage-share {
+    grid-column: 1 / -1;
+  }
+
+  .storage-metric {
+    text-align: left;
+  }
+
+  .storage-cell-label {
+    display: block;
+  }
+}
+</style>

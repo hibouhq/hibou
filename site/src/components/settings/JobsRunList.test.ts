@@ -18,9 +18,12 @@ interface TestNode {
   options: { selected: boolean, value: string }[]
   addEventListener: () => void
   removeEventListener: () => void
+  scrollIntoView: (options?: unknown) => void
+  scrollCalls: unknown[]
 }
 
 function node(text = ''): TestNode {
+  const scrollCalls: unknown[] = []
   return {
     text,
     children: [],
@@ -30,6 +33,8 @@ function node(text = ''): TestNode {
     options: [],
     addEventListener: () => {},
     removeEventListener: () => {},
+    scrollIntoView: (options?: unknown) => { scrollCalls.push(options) },
+    scrollCalls,
   }
 }
 
@@ -136,20 +141,21 @@ describe('JobsRunList', () => {
     }
   })
 
-  it('auto-expands a run selected from the timeline', async () => {
-    const run: InstanceJobRun = {
+  it('auto-expands, highlights, and scrolls directly to a run selected from the timeline', async () => {
+    const runs: InstanceJobRun[] = Array.from({ length: 30 }, (_, index) => ({
       kind: 'dep_extraction',
-      id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-      label: 'hibouhq/hibou',
+      id: `aaaaaaaa-bbbb-cccc-dddd-${String(index).padStart(12, '0')}`,
+      label: `org/repo-${index}`,
       detail: 'push · main',
-      status: 'failed',
-      queued_at: '2026-11-29T16:00:00Z',
-      started_at: '2026-11-29T16:00:02Z',
-      finished_at: '2026-11-29T16:05:02Z',
+      status: index === 28 ? 'failed' : 'complete',
+      queued_at: new Date(Date.parse('2026-11-29T17:00:00Z') - index * 60_000).toISOString(),
+      started_at: new Date(Date.parse('2026-11-29T17:00:02Z') - index * 60_000).toISOString(),
+      finished_at: new Date(Date.parse('2026-11-29T17:01:02Z') - index * 60_000).toISOString(),
       worker_id: 'worker-2:99:xyz',
-      attempts: 3,
-      error: 'dependency extraction timed out after 5m0s (dep_inventory.timeout): context deadline exceeded',
-    }
+      attempts: index === 28 ? 3 : 1,
+      error: index === 28 ? 'dependency extraction timed out after 5m0s (dep_inventory.timeout): context deadline exceeded' : undefined,
+    }))
+    const targetRun = runs[28]
 
     const selected = Vue.ref<{ key: string, seq: number } | undefined>(undefined)
     const root = node()
@@ -157,7 +163,7 @@ describe('JobsRunList', () => {
     const Wrapper = Vue.defineComponent({
       setup() {
         return () => Vue.h(CompiledJobsRunList, {
-          runs: [run],
+          runs,
           nowMs: Date.parse('2026-11-29T18:00:00Z'),
           selectedRun: selected.value,
         })
@@ -167,15 +173,37 @@ describe('JobsRunList', () => {
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(root)
     try {
-      expect(text(root)).not.toContain('Failure reason')
-      selected.value = { key: `${run.kind}-${run.id}`, seq: 1 }
+      // Target is beyond the initial 25-row page.
+      expect(text(root)).not.toContain('org/repo-28')
+
+      selected.value = { key: `${targetRun.kind}-${targetRun.id}`, seq: 1 }
       await nextTick()
       await nextTick()
+      await nextTick()
+
+      const selectedRow = find(root, target => target.props['data-selected'] === 'true')
+      expect(selectedRow).toBeDefined()
+      expect(selectedRow!.scrollCalls).toEqual([{ behavior: 'smooth', block: 'center' }])
+      expect(text(selectedRow!)).toContain('org/repo-28')
+      expect(text(selectedRow!)).toContain('Selected')
       expect(text(root)).toContain('Failure reason')
       expect(text(root)).toContain('dep_inventory.timeout')
       expect(text(root)).toContain('worker-2:99:xyz')
     } finally {
       app.unmount()
+    }
+  })
+
+  it('keeps Settings tables free of horizontal scroll containers', () => {
+    for (const rel of [
+      './JobsRunList.vue',
+      '../../views/settings/ForgeDeliverySettings.vue',
+      '../../views/settings/InstanceStorageSettings.vue',
+      '../../views/settings/WatchesSettings.vue',
+    ]) {
+      const source = readFileSync(new URL(rel, import.meta.url), 'utf8')
+      expect(source, `${rel} must not use horizontal scrolling`).not.toContain('overflow-x-auto')
+      expect(source, `${rel} must use table-fixed`).toContain('table-fixed')
     }
   })
 })

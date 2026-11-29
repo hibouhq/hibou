@@ -33,7 +33,7 @@
     <article
       v-for="forge in forges"
       :key="forge.provider"
-      class="overflow-hidden rounded-md border border-surface-border"
+      class="forge-panel min-w-0 overflow-hidden rounded-md border border-surface-border"
     >
       <header class="flex items-center justify-between border-b border-surface-border-subtle bg-surface-raised px-4 py-3">
         <h3 class="font-mono text-sm text-white">
@@ -60,18 +60,24 @@
         </p>
         <div
           v-else
-          class="overflow-x-auto"
+          class="min-w-0"
         >
-          <table class="w-full text-left text-xs">
+          <table class="forge-table w-full table-fixed text-left text-xs">
+            <colgroup>
+              <col class="w-[30%]">
+              <col class="w-[18%]">
+              <col class="w-[18%]">
+              <col class="w-[34%]">
+            </colgroup>
             <thead class="border-y border-surface-border-subtle text-gray-500">
               <tr>
-                <th class="px-4 py-2">
+                <th class="px-3 py-2">
                   Scope / capability
-                </th><th class="px-4 py-2">
+                </th><th class="px-3 py-2">
                   Last success
-                </th><th class="px-4 py-2">
+                </th><th class="px-3 py-2">
                   Next attempt
-                </th><th class="px-4 py-2">
+                </th><th class="px-3 py-2">
                   State
                 </th>
               </tr>
@@ -80,25 +86,29 @@
               <tr
                 v-for="scope in forge.scopes"
                 :key="scope.id"
+                class="forge-row align-top"
               >
-                <td class="px-4 py-3">
+                <td class="forge-scope min-w-0 px-3 py-3">
                   <p class="text-gray-200">
                     {{ scope.kind.replaceAll('_', ' ') }}
                   </p>
-                  <p class="mt-1 font-mono text-[10px] text-gray-500">
+                  <p class="mt-1 break-all font-mono text-[10px] text-gray-500">
                     {{ scope.scope }}
                   </p>
                 </td>
-                <td class="whitespace-nowrap px-4 py-3 text-gray-400">
+                <td class="min-w-0 break-words px-3 py-3 text-gray-400">
+                  <span class="forge-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Last success</span>
                   {{ formatDate(scope.last_success_at) }}
                 </td>
-                <td class="whitespace-nowrap px-4 py-3 text-gray-400">
+                <td class="min-w-0 break-words px-3 py-3 text-gray-400">
+                  <span class="forge-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Next attempt</span>
                   {{ formatDate(scope.next_due_at) }}
                 </td>
-                <td class="max-w-md px-4 py-3">
+                <td class="forge-state min-w-0 px-3 py-3">
+                  <span class="forge-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">State</span>
                   <p
                     v-if="scope.last_error"
-                    class="break-words text-red-300"
+                    class="break-words text-red-300 [overflow-wrap:anywhere]"
                   >
                     {{ scope.last_error }}
                   </p>
@@ -122,7 +132,7 @@
                   </p>
                   <p
                     v-if="scope.note"
-                    class="mt-1 text-amber-300"
+                    class="mt-1 break-words text-amber-300"
                   >
                     {{ scope.note }}
                   </p>
@@ -175,3 +185,46 @@ async function load(): Promise<void> {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.forge-panel {
+  container-type: inline-size;
+}
+
+.forge-cell-label {
+  display: none;
+}
+
+@container (max-width: 720px) {
+  .forge-table,
+  .forge-table tbody,
+  .forge-table td {
+    display: block;
+  }
+
+  .forge-table colgroup,
+  .forge-table thead {
+    display: none;
+  }
+
+  .forge-table .forge-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem 1rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .forge-row td {
+    padding: 0;
+  }
+
+  .forge-scope,
+  .forge-state {
+    grid-column: 1 / -1;
+  }
+
+  .forge-cell-label {
+    display: block;
+  }
+}
+</style>

@@ -68,7 +68,8 @@
             />
             <!-- Full-width hit target so short runs stay hoverable -->
             <div
-              class="absolute inset-y-0 cursor-pointer"
+              class="absolute inset-y-0 cursor-pointer rounded-sm transition"
+              :class="isSelected(bar.run) ? 'z-10 ring-2 ring-white/90 ring-offset-1 ring-offset-surface' : ''"
               :style="{ left: `${bar.startPct}%`, width: `${Math.max(bar.startPct + bar.totalPct > 100 ? 100 - bar.startPct : bar.totalPct, 0.4)}%` }"
               @mouseenter="showTooltip(bar.run, $event)"
               @mouseleave="hideTooltip"
@@ -142,10 +143,9 @@
           {{ tooltip.run.error }}
         </div>
         <div
-          v-if="tooltip.run.error || tooltip.run.providers?.length"
           class="pt-0.5 text-[10px] text-gray-500"
         >
-          Click to inspect details
+          {{ isSelected(tooltip.run) ? 'Selected in Runs below · click to jump' : 'Click to jump to run in table' }}
         </div>
       </div>
     </div>
@@ -165,11 +165,17 @@ const props = defineProps<{
   since: string
   /** Window end (the poll instant), ms epoch. */
   nowMs: number
+  /** Active run key (`${kind}-${id}`) highlighted in sync with the Runs table. */
+  selectedRunKey?: string
 }>()
 
 const emit = defineEmits<{
   select: [run: InstanceJobRun]
 }>()
+
+function isSelected(run: InstanceJobRun): boolean {
+  return props.selectedRunKey === `${run.kind}-${run.id}`
+}
 
 const MAX_LANES_PER_KIND = 8
 

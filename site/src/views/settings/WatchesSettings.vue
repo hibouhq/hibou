@@ -102,9 +102,16 @@
 
     <div
       v-else
-      class="overflow-hidden rounded-md border border-surface-border"
+      class="watches-panel min-w-0 overflow-hidden rounded-md border border-surface-border"
     >
-      <table class="min-w-full divide-y divide-surface-border-subtle text-sm">
+      <table class="watches-table w-full table-fixed divide-y divide-surface-border-subtle text-sm">
+        <colgroup>
+          <col class="w-[24%]">
+          <col class="w-[34%]">
+          <col class="w-[26%]">
+          <col class="w-[10%]">
+          <col class="w-[6%]">
+        </colgroup>
         <thead class="bg-surface-overlay text-left text-xs uppercase tracking-[0.16em] text-gray-500">
           <tr>
             <th class="px-3 py-2 font-medium">
@@ -119,29 +126,31 @@
             <th class="px-3 py-2 text-right font-medium">
               Queue
             </th>
-            <th class="w-10 px-3 py-2" />
+            <th class="px-3 py-2" />
           </tr>
         </thead>
         <tbody class="divide-y divide-surface-border-subtle">
           <tr
             v-for="product in products"
             :key="product.id"
-            class="transition hover:bg-white/5"
+            class="watches-row transition hover:bg-white/5"
             :class="isStale(product) ? 'bg-warn/5' : ''"
           >
-            <td class="px-3 py-2.5">
+            <td class="min-w-0 break-words px-3 py-2.5">
               <span class="font-medium text-gray-200">{{ product.label }}</span>
             </td>
-            <td class="px-3 py-2.5">
+            <td class="watches-keys min-w-0 px-3 py-2.5">
+              <span class="watches-cell-label mb-1 text-[10px] uppercase tracking-wide text-gray-500">Matched on</span>
               <div class="flex flex-wrap gap-1">
                 <code
                   v-for="key in product.product_keys"
                   :key="key"
-                  class="rounded bg-surface-overlay px-1.5 py-0.5 font-mono text-[11px] text-gray-400"
+                  class="max-w-full break-all rounded bg-surface-overlay px-1.5 py-0.5 font-mono text-[11px] text-gray-400"
                 >{{ key }}</code>
               </div>
             </td>
-            <td class="px-3 py-2.5">
+            <td class="min-w-0 break-words px-3 py-2.5">
+              <span class="watches-cell-label mb-1 text-[10px] uppercase tracking-wide text-gray-500">Last matched</span>
               <!-- Silence is ambiguous, so it is never rendered as a blank cell. -->
               <div
                 v-if="product.last_matched_at"
@@ -352,3 +361,45 @@ onMounted(() => {
   void loadCandidates()
 })
 </script>
+
+<style scoped>
+.watches-panel {
+  container-type: inline-size;
+}
+
+.watches-cell-label {
+  display: none;
+}
+
+@container (max-width: 720px) {
+  .watches-table,
+  .watches-table tbody,
+  .watches-table td {
+    display: block;
+  }
+
+  .watches-table colgroup,
+  .watches-table thead {
+    display: none;
+  }
+
+  .watches-table .watches-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem 1rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .watches-row td {
+    padding: 0;
+  }
+
+  .watches-keys {
+    grid-column: 1 / -1;
+  }
+
+  .watches-cell-label {
+    display: block;
+  }
+}
+</style>

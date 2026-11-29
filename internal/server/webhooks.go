@@ -95,25 +95,25 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			api.JSON(w, http.StatusOK, webhookResponse{Received: true})
 			return
 		}
-		// Serialize fetching/applying poll state with webhook application. The
-		// poll fetch happens under the same lock, so it cannot overwrite an
-		// intervening webhook with an older observation.
-		release, err := s.lockForgeDelivery(r.Context(), providerID, false)
-		if err != nil {
-			s.log.Error().Err(err).Str("provider", providerID).Msg("lock forge delivery")
-			api.JSONError(w, http.StatusServiceUnavailable, "forge delivery busy")
-			return
-		}
-		defer release()
-		if s.forgeEventConfig(providerID).PollingEnabled() {
-			if err := s.verifyObservedWebhookIdentity(r.Context(), providerID, event); err != nil {
-				s.log.Warn().Err(err).Str("provider", providerID).Msg("webhook repository identity rejected")
-				api.JSONError(w, http.StatusForbidden, "repository identity does not match enrollment")
-				return
-			}
-		}
 		api.JSONError(w, http.StatusBadRequest, "unsupported webhook event")
 		return
+	}
+	// Serialize fetching/applying poll state with webhook application. The
+	// poll fetch happens under the same lock, so it cannot overwrite an
+	// intervening webhook with an older observation.
+	release, err := s.lockForgeDelivery(r.Context(), providerID, false)
+	if err != nil {
+		s.log.Error().Err(err).Str("provider", providerID).Msg("lock forge delivery")
+		api.JSONError(w, http.StatusServiceUnavailable, "forge delivery busy")
+		return
+	}
+	defer release()
+	if s.forgeEventConfig(providerID).PollingEnabled() {
+		if err := s.verifyObservedWebhookIdentity(r.Context(), providerID, event); err != nil {
+			s.log.Warn().Err(err).Str("provider", providerID).Msg("webhook repository identity rejected")
+			api.JSONError(w, http.StatusForbidden, "repository identity does not match enrollment")
+			return
+		}
 	}
 	if push, ok := event.(forge.PushEvent); ok {
 		// before/after reach git command lines (secret scanning): only object
