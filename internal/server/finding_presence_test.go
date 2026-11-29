@@ -316,3 +316,97 @@ func TestReconcileRetiredProducer(t *testing.T) {
 		t.Fatalf("resolutions = %+v, %v", resolutions, err)
 	}
 }
+
+// A dependency was upgraded and the advisory scan of the new snapshot
+// failed. The findings on the old version are not carried: the inventory no
+// longer holds that component. The finding on a component still present
+// stays open as not re-checked, because only a scan can clear it.
+func TestReconcileResolvesFindingsOfUpgradedComponentWhenScanFailed(t *testing.T) {
+	srv, org, _, _ := newDiscoveryTestServer(t)
+	repo := createUploadTestRepository(t, srv, org)
+	ctx := context.Background()
+	ref, err := srv.queries.CreateRef(ctx, repo.ID, "main", store.RefTypeBranch, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateRef: %v", err)
+	}
+	suffix := uuid.NewString()[:8]
+	component := func(name, version string) uuid.UUID {
+		t.Helper()
+		row, err := srv.queries.UpsertComponent(ctx, "pkg:npm/"+name+"-"+suffix+"@"+version, name+"-"+suffix, version, "npm", nil)
+		if err != nil {
+			t.Fatalf("UpsertComponent(%s@%s): %v", name, version, err)
+		}
+		return row.ID
+	}
+	oldClient, newClient, parser := component("client", "7.30.0"), component("client", "7.30.1"), component("parser", "1.0.0")
+	inventory := func(snapshotID uuid.UUID, ids ...uuid.UUID) {
+		t.Helper()
+		doc := store.InventoryDocument{}
+		for _, id := range ids {
+			doc.Rows = append(doc.Rows, store.InventoryRow{ComponentID: id, Labels: []byte(`{"sbom:test.cdx.json":true}`)})
+		}
+		if _, err := srv.queries.IngestInventorySource(ctx, snapshotID, "sbom:test.cdx.json", nil, nil, doc); err != nil {
+			t.Fatalf("IngestInventorySource: %v", err)
+		}
+	}
+	dependencyFinding := func(snapshotID uuid.UUID, fingerprint string, componentID uuid.UUID) {
+		t.Helper()
+		if _, err := srv.queries.CreateVulnerability(ctx, dbgen.CreateVulnerabilityParams{
+			Type: "dependency", SnapshotID: snapshotID, Title: fingerprint,
+			PrimaryIdentifierKind: "cve", PrimaryIdentifierValue: "CVE-0000-0001",
+			OriginalSeverity: dbgen.SeverityLevelHigh, Severity: dbgen.SeverityLevelHigh,
+			Status: "detected", ScannerName: "osv", Fingerprint: fingerprint,
+			ComponentID: uuid.NullUUID{UUID: componentID, Valid: true},
+		}); err != nil {
+			t.Fatalf("CreateVulnerability(%s): %v", fingerprint, err)
+		}
+	}
+
+	previous, err := srv.queries.CreateSnapshot(ctx, ref.ID, "sha-before-upgrade", store.SnapshotStatusComplete)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+	inventory(previous.ID, oldClient, parser)
+	dependencyFinding(previous.ID, "on-old-client-"+suffix, oldClient)
+	dependencyFinding(previous.ID, "on-parser-"+suffix, parser)
+	recordRun(t, srv, previous.ID, store.ProducerRunInput{Producer: presence.ProducerSBOMMatching, Scope: "full", Outcome: "completed"})
+
+	current, err := srv.queries.CreateSnapshot(ctx, ref.ID, "sha-after-upgrade", store.SnapshotStatusComplete)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+	inventory(current.ID, newClient, parser)
+	recordRun(t, srv, current.ID, store.ProducerRunInput{Producer: presence.ProducerSBOMMatching, Scope: "full", Outcome: "failed"})
+
+	srv.reconcileFindingPresence(ctx, current.ID)
+	rows := presenceByFingerprint(t, srv, current.ID)
+	if row, ok := rows["on-old-client-"+suffix]; ok {
+		t.Fatalf("finding on a component the snapshot no longer holds must not be carried: %+v", row)
+	}
+	parserRow, ok := rows["on-parser-"+suffix]
+	if !ok || parserRow.Presence != store.PresenceNotRechecked || derefString(parserRow.PresenceReason) != presence.ReasonProducerFailed {
+		t.Fatalf("finding on a component still present must stay not re-checked (producer failed): %+v", parserRow)
+	}
+	var reason string
+	if err := srv.db.QueryRowContext(ctx,
+		`SELECT reason FROM finding_resolutions WHERE snapshot_id = $1 AND fingerprint = $2`,
+		current.ID, "on-old-client-"+suffix).Scan(&reason); err != nil || reason != presence.ResolvedFixed {
+		t.Fatalf("resolution of the removed component's finding = %q, %v; want %q", reason, err, presence.ResolvedFixed)
+	}
+	if srv.reconcileFindingPresence(ctx, current.ID) {
+		t.Fatal("second reconcile must be a no-op")
+	}
+
+	// A snapshot still being assembled proves nothing about what is absent:
+	// another upload may add the component. Everything stays carried.
+	assembling, err := srv.queries.CreateSnapshot(ctx, ref.ID, "sha-assembling", store.SnapshotStatusProcessing)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+	inventory(assembling.ID, newClient)
+	recordRun(t, srv, assembling.ID, store.ProducerRunInput{Producer: presence.ProducerSBOMMatching, Scope: "full", Outcome: "failed"})
+	srv.reconcileFindingPresence(ctx, assembling.ID)
+	if _, ok := presenceByFingerprint(t, srv, assembling.ID)["on-parser-"+suffix]; !ok {
+		t.Fatal("while the snapshot is processing, a finding whose component is not uploaded yet must stay carried")
+	}
+}

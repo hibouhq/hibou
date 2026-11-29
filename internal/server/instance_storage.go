@@ -54,12 +54,12 @@ func (s *Server) handleInstanceStorage(w http.ResponseWriter, r *http.Request) {
 	var sets *store.InventorySetStats
 	var findings *store.FindingStats
 	if s.queries != nil {
-		if stats, err := s.queries.InventorySetStats(r.Context()); err == nil {
+		if stats, err := s.queries.InventorySetStatsEstimate(r.Context()); err == nil {
 			sets = &stats
 		} else {
 			s.log.Warn().Err(err).Msg("inventory set statistics")
 		}
-		if stats, err := s.queries.FindingStats(r.Context()); err == nil {
+		if stats, err := s.queries.FindingStatsEstimate(r.Context()); err == nil {
 			findings = &stats
 		} else {
 			s.log.Warn().Err(err).Msg("finding statistics")

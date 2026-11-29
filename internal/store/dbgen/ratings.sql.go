@@ -15,15 +15,6 @@ import (
 	"github.com/lib/pq"
 )
 
-const clearEPSSScores = `-- name: ClearEPSSScores :exec
-DELETE FROM epss_scores
-`
-
-func (q *Queries) ClearEPSSScores(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, clearEPSSScores)
-	return err
-}
-
 const deleteCVEAdvisorySource = `-- name: DeleteCVEAdvisorySource :exec
 DELETE FROM advisory_sources WHERE advisory_id = $1 AND provider = 'cve'
 `
@@ -48,27 +39,6 @@ func (q *Queries) GetEPSSCatalog(ctx context.Context) (EpssCatalog, error) {
 		&i.SyncedAt,
 	)
 	return i, err
-}
-
-const insertEPSSScores = `-- name: InsertEPSSScores :exec
-INSERT INTO epss_scores (cve_id, score, percentile)
-SELECT unnest($1::text[]),
-       unnest($2::numeric[]),
-       unnest($3::numeric[])
-ON CONFLICT (cve_id) DO UPDATE SET score = EXCLUDED.score, percentile = EXCLUDED.percentile
-`
-
-type InsertEPSSScoresParams struct {
-	CveIds      []string `json:"cve_ids"`
-	Scores      []string `json:"scores"`
-	Percentiles []string `json:"percentiles"`
-}
-
-// One batch of the daily load; the sync clears and reloads in one
-// transaction, so readers see yesterday's scores or today's, never a mix.
-func (q *Queries) InsertEPSSScores(ctx context.Context, arg InsertEPSSScoresParams) error {
-	_, err := q.db.ExecContext(ctx, insertEPSSScores, pq.Array(arg.CveIds), pq.Array(arg.Scores), pq.Array(arg.Percentiles))
-	return err
 }
 
 const listAdvisoriesWithStaleCVERating = `-- name: ListAdvisoriesWithStaleCVERating :many
@@ -418,40 +388,48 @@ const setFindingRating = `-- name: SetFindingRating :exec
 WITH rated AS (
     UPDATE findings
        SET severity = CASE WHEN severity_override_by IS NULL THEN $1 ELSE severity END,
-           cvss_version = $3,
-           cvss_vector = $4,
-           rated_by = $5,
+           cvss_version = $4,
+           cvss_vector = $5,
+           rated_by = $6,
            updated_at = NOW()
-     WHERE id = $6
+     WHERE id = $3
+       AND (severity, cvss_version, cvss_vector, rated_by) IS DISTINCT FROM (
+           CASE WHEN severity_override_by IS NULL THEN $1 ELSE severity END,
+           $4,
+           $5,
+           $6
+       )
  RETURNING id
 )
 UPDATE snapshot_findings
    SET severity = $1,
        cvss_score = $2
- WHERE finding_id IN (SELECT id FROM rated)
+ WHERE finding_id = $3
+   AND (severity, cvss_score) IS DISTINCT FROM ($1, $2)
 `
 
 type SetFindingRatingParams struct {
 	Severity    SeverityLevel   `json:"severity"`
 	CvssScore   sql.NullString  `json:"cvss_score"`
+	ID          uuid.UUID       `json:"id"`
 	CvssVersion NullCvssVersion `json:"cvss_version"`
 	CvssVector  string          `json:"cvss_vector"`
 	RatedBy     string          `json:"rated_by"`
-	ID          uuid.UUID       `json:"id"`
 }
 
 // A manual override keeps its severity; the rating and original severity
 // still follow the data, so the override's "was" stays truthful.
 // vulnerabilities is a view (ADR-049): the vector and its source live on the
-// finding, the scanned severity and score on each occurrence.
+// finding, the scanned severity and score on each occurrence. Unchanged rows
+// are skipped so rating reconciles do not bloat findings or snapshot_findings.
 func (q *Queries) SetFindingRating(ctx context.Context, arg SetFindingRatingParams) error {
 	_, err := q.db.ExecContext(ctx, setFindingRating,
 		arg.Severity,
 		arg.CvssScore,
+		arg.ID,
 		arg.CvssVersion,
 		arg.CvssVector,
 		arg.RatedBy,
-		arg.ID,
 	)
 	return err
 }

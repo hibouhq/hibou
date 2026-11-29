@@ -416,6 +416,17 @@ func (q *Queries) InventorySetStats(ctx context.Context) (InventorySetStats, err
 	return InventorySetStats{Sets: row.Sets, ComponentRows: row.ComponentRows, EdgeRows: row.EdgeRows, SnapshotsWithInventory: row.SnapshotsWithInventory}, nil
 }
 
+// InventorySetStatsEstimate is InventorySetStats without counting the
+// component and edge rows: both come from the planner's row estimate. For
+// pages a person opens, where a full count can outlast the statement timeout.
+func (q *Queries) InventorySetStatsEstimate(ctx context.Context) (InventorySetStats, error) {
+	row, err := q.db.InventorySetStatsEstimate(ctx)
+	if err != nil {
+		return InventorySetStats{}, err
+	}
+	return InventorySetStats{Sets: row.Sets, ComponentRows: row.ComponentRows, EdgeRows: row.EdgeRows, SnapshotsWithInventory: row.SnapshotsWithInventory}, nil
+}
+
 // CollectInventorySets deletes up to limit sets nothing references any
 // more, in its own transaction with the guard flag the immutability
 // triggers require. Returns how many sets went.

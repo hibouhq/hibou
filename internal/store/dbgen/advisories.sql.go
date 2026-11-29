@@ -617,18 +617,23 @@ func (q *Queries) ListSourcesByAdvisoryIDs(ctx context.Context, dollar_1 []uuid.
 }
 
 const setAdvisoryRating = `-- name: SetAdvisoryRating :one
-UPDATE advisories
-SET severity = $1,
-    cvss_score = $2,
-    cvss_version = $3,
-    cvss_vector = $4,
-    rated_by = $5,
-    updated_at = CASE
-        WHEN (severity, cvss_score, cvss_version, cvss_vector, rated_by)
-             IS DISTINCT FROM ($1, $2::numeric, $3::cvss_version, $4::text, $5::text)
-        THEN NOW() ELSE updated_at END
-WHERE id = $6
-RETURNING id, canonical_id, title, description, severity, cvss_score, cvss_version, cvss_vector, is_malware, malware_type, published_at, withdrawn_at, created_at, updated_at, rated_by
+WITH upd AS (
+    UPDATE advisories
+    SET severity = $1,
+        cvss_score = $2,
+        cvss_version = $3,
+        cvss_vector = $4,
+        rated_by = $5,
+        updated_at = NOW()
+    WHERE advisories.id = $6
+      AND (advisories.severity, advisories.cvss_score, advisories.cvss_version, advisories.cvss_vector, advisories.rated_by)
+          IS DISTINCT FROM ($1, $2::numeric, $3::cvss_version, $4::text, $5::text)
+    RETURNING id, canonical_id, title, description, severity, cvss_score, cvss_version, cvss_vector, is_malware, malware_type, published_at, withdrawn_at, created_at, updated_at, rated_by
+)
+SELECT id, canonical_id, title, description, severity, cvss_score, cvss_version, cvss_vector, is_malware, malware_type, published_at, withdrawn_at, created_at, updated_at, rated_by FROM advisories WHERE advisories.id = $6 AND NOT EXISTS (SELECT 1 FROM upd)
+UNION ALL
+SELECT id, canonical_id, title, description, severity, cvss_score, cvss_version, cvss_vector, is_malware, malware_type, published_at, withdrawn_at, created_at, updated_at, rated_by FROM upd
+LIMIT 1
 `
 
 type SetAdvisoryRatingParams struct {
@@ -640,6 +645,8 @@ type SetAdvisoryRatingParams struct {
 	AdvisoryID  uuid.UUID       `json:"advisory_id"`
 }
 
+// Skips the UPDATE when the derived rating is unchanged so provider refreshes
+// do not create dead tuples in advisories.
 func (q *Queries) SetAdvisoryRating(ctx context.Context, arg SetAdvisoryRatingParams) (Advisory, error) {
 	row := q.db.QueryRowContext(ctx, setAdvisoryRating,
 		arg.Severity,
@@ -687,17 +694,25 @@ func (q *Queries) UpdateAdvisoryCanonicalID(ctx context.Context, arg UpdateAdvis
 }
 
 const upsertAdvisory = `-- name: UpsertAdvisory :one
-INSERT INTO advisories (canonical_id, title, description, is_malware, malware_type, published_at, withdrawn_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (canonical_id) DO UPDATE SET
-    title = EXCLUDED.title,
-    description = EXCLUDED.description,
-    is_malware = EXCLUDED.is_malware,
-    malware_type = EXCLUDED.malware_type,
-    published_at = EXCLUDED.published_at,
-    withdrawn_at = EXCLUDED.withdrawn_at,
-    updated_at = NOW()
-RETURNING id, canonical_id, title, description, severity, cvss_score, cvss_version, cvss_vector, is_malware, malware_type, published_at, withdrawn_at, created_at, updated_at, rated_by
+WITH ins AS (
+    INSERT INTO advisories (canonical_id, title, description, is_malware, malware_type, published_at, withdrawn_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT (canonical_id) DO UPDATE SET
+        title = EXCLUDED.title,
+        description = EXCLUDED.description,
+        is_malware = EXCLUDED.is_malware,
+        malware_type = EXCLUDED.malware_type,
+        published_at = EXCLUDED.published_at,
+        withdrawn_at = EXCLUDED.withdrawn_at,
+        updated_at = NOW()
+    WHERE (advisories.title, advisories.description, advisories.is_malware, advisories.malware_type, advisories.published_at, advisories.withdrawn_at)
+          IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.description, EXCLUDED.is_malware, EXCLUDED.malware_type, EXCLUDED.published_at, EXCLUDED.withdrawn_at)
+    RETURNING id, canonical_id, title, description, severity, cvss_score, cvss_version, cvss_vector, is_malware, malware_type, published_at, withdrawn_at, created_at, updated_at, rated_by
+)
+SELECT id, canonical_id, title, description, severity, cvss_score, cvss_version, cvss_vector, is_malware, malware_type, published_at, withdrawn_at, created_at, updated_at, rated_by FROM advisories WHERE advisories.canonical_id = $1 AND NOT EXISTS (SELECT 1 FROM ins)
+UNION ALL
+SELECT id, canonical_id, title, description, severity, cvss_score, cvss_version, cvss_vector, is_malware, malware_type, published_at, withdrawn_at, created_at, updated_at, rated_by FROM ins
+LIMIT 1
 `
 
 type UpsertAdvisoryParams struct {
@@ -712,7 +727,8 @@ type UpsertAdvisoryParams struct {
 
 // Severity and CVSS are not written here: they are derived from the
 // advisory's ratings by SetAdvisoryRating once its sources are stored
-// (ADR-038 §2).
+// (ADR-038 §2). Skips the UPDATE when every stored field is unchanged so
+// repeated refreshes do not rewrite rows or bloat the heap.
 func (q *Queries) UpsertAdvisory(ctx context.Context, arg UpsertAdvisoryParams) (Advisory, error) {
 	row := q.db.QueryRowContext(ctx, upsertAdvisory,
 		arg.CanonicalID,

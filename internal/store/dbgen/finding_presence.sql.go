@@ -184,7 +184,8 @@ const listPresenceRowsBySnapshot = `-- name: ListPresenceRowsBySnapshot :many
 SELECT id, type::text AS type, fingerprint, scanner_name, file_path, status::text AS status,
        origin::text AS origin, presence::text AS presence, presence_reason,
        last_seen_snapshot_id, last_seen_commit, consecutive_absences,
-       COALESCE(metadata -> 'trace_files', 'null'::jsonb) AS trace_files
+       COALESCE(metadata -> 'trace_files', 'null'::jsonb) AS trace_files,
+       component_id
 FROM vulnerabilities
 WHERE snapshot_id = $1
 `
@@ -203,6 +204,7 @@ type ListPresenceRowsBySnapshotRow struct {
 	LastSeenCommit      string         `json:"last_seen_commit"`
 	ConsecutiveAbsences int32          `json:"consecutive_absences"`
 	TraceFiles          interface{}    `json:"trace_files"`
+	ComponentID         uuid.NullUUID  `json:"component_id"`
 }
 
 // The columns finding presence reads, nothing else: reconcile runs after
@@ -230,6 +232,7 @@ func (q *Queries) ListPresenceRowsBySnapshot(ctx context.Context, snapshotID uui
 			&i.LastSeenCommit,
 			&i.ConsecutiveAbsences,
 			&i.TraceFiles,
+			&i.ComponentID,
 		); err != nil {
 			return nil, err
 		}
@@ -268,6 +271,36 @@ func (q *Queries) ListProducerPolicies(ctx context.Context, orgID uuid.UUID) ([]
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSnapshotComponentIDs = `-- name: ListSnapshotComponentIDs :many
+SELECT component_id FROM snapshot_components WHERE snapshot_id = $1
+`
+
+// The ids of the components in a snapshot's inventory, for finding presence:
+// a dependency finding on a component that is not among them is gone,
+// whether or not the advisory scan ran.
+func (q *Queries) ListSnapshotComponentIDs(ctx context.Context, snapshotID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.QueryContext(ctx, listSnapshotComponentIDs, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var component_id uuid.UUID
+		if err := rows.Scan(&component_id); err != nil {
+			return nil, err
+		}
+		items = append(items, component_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

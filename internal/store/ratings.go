@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/hibouhq/hibou/internal/epss"
 	"github.com/hibouhq/hibou/internal/store/dbgen"
@@ -74,10 +75,12 @@ type EPSSReplaceResult struct {
 	Rows     int
 }
 
-// ReplaceEPSS swaps the whole EPSS mirror for catalog in one transaction, so
-// readers see yesterday's scores or today's, never a mix. A catalog no newer
-// than the mirror's is skipped: the file republishes the same day under the
-// same URL.
+// ReplaceEPSS syncs the EPSS mirror to catalog in one transaction, so readers
+// see yesterday's scores or today's, never a mix. Scores are staged in a
+// transaction-scoped temp table and applied as a diff (only removed, added, or
+// changed rows are written), avoiding full-table deletes and dead-tuple churn.
+// A catalog no newer than the mirror's is skipped: the file republishes the
+// same day under the same URL.
 func (q *Queries) ReplaceEPSS(ctx context.Context, db *sql.DB, catalog epss.Catalog) (EPSSReplaceResult, error) {
 	if current, err := q.db.GetEPSSCatalog(ctx); err == nil && !catalog.ScoreDate.After(current.ScoreDate) {
 		return EPSSReplaceResult{Rows: int(current.RowCount)}, nil
@@ -91,25 +94,44 @@ func (q *Queries) ReplaceEPSS(ctx context.Context, db *sql.DB, catalog epss.Cata
 	}
 	defer func() { _ = tx.Rollback() }()
 	queries := q.db.WithTx(tx)
-	if err := queries.ClearEPSSScores(ctx); err != nil {
-		return EPSSReplaceResult{}, fmt.Errorf("clear epss: %w", err)
+
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE epss_stage (
+		cve_id text PRIMARY KEY,
+		score numeric(6,5) NOT NULL,
+		percentile numeric(6,5) NOT NULL
+	) ON COMMIT DROP`); err != nil {
+		return EPSSReplaceResult{}, fmt.Errorf("create epss stage: %w", err)
 	}
+
 	const batch = 10_000
 	for start := 0; start < len(catalog.Scores); start += batch {
 		end := min(start+batch, len(catalog.Scores))
-		params := dbgen.InsertEPSSScoresParams{
-			CveIds:      make([]string, 0, end-start),
-			Scores:      make([]string, 0, end-start),
-			Percentiles: make([]string, 0, end-start),
-		}
+		cveIDs := make([]string, 0, end-start)
+		scores := make([]string, 0, end-start)
+		percentiles := make([]string, 0, end-start)
 		for _, score := range catalog.Scores[start:end] {
-			params.CveIds = append(params.CveIds, score.CVEID)
-			params.Scores = append(params.Scores, strconv.FormatFloat(score.Score, 'f', 5, 64))
-			params.Percentiles = append(params.Percentiles, strconv.FormatFloat(score.Percentile, 'f', 5, 64))
+			cveIDs = append(cveIDs, score.CVEID)
+			scores = append(scores, strconv.FormatFloat(score.Score, 'f', 5, 64))
+			percentiles = append(percentiles, strconv.FormatFloat(score.Percentile, 'f', 5, 64))
 		}
-		if err := queries.InsertEPSSScores(ctx, params); err != nil {
-			return EPSSReplaceResult{}, fmt.Errorf("insert epss batch: %w", err)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO epss_stage (cve_id, score, percentile)
+			SELECT unnest($1::text[]), unnest($2::numeric[]), unnest($3::numeric[])
+			ON CONFLICT (cve_id) DO UPDATE SET score = EXCLUDED.score, percentile = EXCLUDED.percentile`,
+			pq.Array(cveIDs), pq.Array(scores), pq.Array(percentiles)); err != nil {
+			return EPSSReplaceResult{}, fmt.Errorf("stage epss batch: %w", err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM epss_scores e
+		WHERE NOT EXISTS (SELECT 1 FROM epss_stage s WHERE s.cve_id = e.cve_id)`); err != nil {
+		return EPSSReplaceResult{}, fmt.Errorf("prune removed epss: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO epss_scores (cve_id, score, percentile)
+		SELECT cve_id, score, percentile FROM epss_stage
+		ON CONFLICT (cve_id) DO UPDATE SET
+			score = EXCLUDED.score,
+			percentile = EXCLUDED.percentile
+		WHERE (epss_scores.score, epss_scores.percentile) IS DISTINCT FROM (EXCLUDED.score, EXCLUDED.percentile)`); err != nil {
+		return EPSSReplaceResult{}, fmt.Errorf("upsert epss scores: %w", err)
 	}
 	if err := queries.SetEPSSCatalog(ctx, dbgen.SetEPSSCatalogParams{
 		ModelVersion: catalog.ModelVersion,

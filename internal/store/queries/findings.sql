@@ -71,36 +71,72 @@ WITH snap AS (
         last_seen_at = now(),
         updated_at = now()
     RETURNING id, file_path, start_line, end_line, location_hash, metadata
+), sf AS (
+    INSERT INTO snapshot_findings (
+        snapshot_id, finding_id, severity, cvss_score, confidence, reachability, scan_status,
+        file_path, start_line, end_line, location_hash, metadata
+    )
+    SELECT sqlc.arg(snapshot_id)::uuid, f.id, sqlc.arg(original_severity)::severity_level, sqlc.narg(cvss_score)::numeric,
+           sqlc.narg(confidence)::text, sqlc.narg(reachability)::reachability, sqlc.arg(status)::vulnerability_status,
+           CASE WHEN sqlc.narg(file_path)::text IS DISTINCT FROM f.file_path THEN sqlc.narg(file_path)::text END,
+           CASE WHEN sqlc.narg(start_line)::integer IS DISTINCT FROM f.start_line THEN sqlc.narg(start_line)::integer END,
+           CASE WHEN sqlc.narg(end_line)::integer IS DISTINCT FROM f.end_line THEN sqlc.narg(end_line)::integer END,
+           CASE WHEN sqlc.narg(location_hash)::text IS DISTINCT FROM f.location_hash THEN sqlc.narg(location_hash)::text END,
+           CASE WHEN sqlc.arg(metadata)::jsonb <> f.metadata THEN sqlc.arg(metadata)::jsonb ELSE '{}'::jsonb END
+    FROM f
+    ON CONFLICT (snapshot_id, finding_id) DO UPDATE SET
+        severity = EXCLUDED.severity,
+        cvss_score = EXCLUDED.cvss_score,
+        confidence = EXCLUDED.confidence,
+        reachability = COALESCE(EXCLUDED.reachability, snapshot_findings.reachability),
+        scan_status = EXCLUDED.scan_status,
+        file_path = EXCLUDED.file_path,
+        start_line = EXCLUDED.start_line,
+        end_line = EXCLUDED.end_line,
+        location_hash = EXCLUDED.location_hash,
+        metadata = EXCLUDED.metadata,
+        resolved_at = NULL,
+        presence = 'reported',
+        presence_reason = NULL,
+        last_seen_snapshot_id = NULL,
+        consecutive_absences = 0
+    WHERE (
+        snapshot_findings.severity,
+        snapshot_findings.cvss_score,
+        snapshot_findings.confidence,
+        snapshot_findings.reachability,
+        snapshot_findings.scan_status,
+        snapshot_findings.file_path,
+        snapshot_findings.start_line,
+        snapshot_findings.end_line,
+        snapshot_findings.location_hash,
+        snapshot_findings.metadata,
+        snapshot_findings.resolved_at,
+        snapshot_findings.presence,
+        snapshot_findings.presence_reason,
+        snapshot_findings.last_seen_snapshot_id,
+        snapshot_findings.consecutive_absences
+    ) IS DISTINCT FROM (
+        EXCLUDED.severity,
+        EXCLUDED.cvss_score,
+        EXCLUDED.confidence,
+        COALESCE(EXCLUDED.reachability, snapshot_findings.reachability),
+        EXCLUDED.scan_status,
+        EXCLUDED.file_path,
+        EXCLUDED.start_line,
+        EXCLUDED.end_line,
+        EXCLUDED.location_hash,
+        EXCLUDED.metadata,
+        NULL::timestamptz,
+        'reported'::finding_presence,
+        NULL::text,
+        NULL::uuid,
+        0
+    )
+    RETURNING finding_id
 )
-INSERT INTO snapshot_findings (
-    snapshot_id, finding_id, severity, cvss_score, confidence, reachability, scan_status,
-    file_path, start_line, end_line, location_hash, metadata
-)
-SELECT sqlc.arg(snapshot_id)::uuid, f.id, sqlc.arg(original_severity)::severity_level, sqlc.narg(cvss_score)::numeric,
-       sqlc.narg(confidence)::text, sqlc.narg(reachability)::reachability, sqlc.arg(status)::vulnerability_status,
-       CASE WHEN sqlc.narg(file_path)::text IS DISTINCT FROM f.file_path THEN sqlc.narg(file_path)::text END,
-       CASE WHEN sqlc.narg(start_line)::integer IS DISTINCT FROM f.start_line THEN sqlc.narg(start_line)::integer END,
-       CASE WHEN sqlc.narg(end_line)::integer IS DISTINCT FROM f.end_line THEN sqlc.narg(end_line)::integer END,
-       CASE WHEN sqlc.narg(location_hash)::text IS DISTINCT FROM f.location_hash THEN sqlc.narg(location_hash)::text END,
-       CASE WHEN sqlc.arg(metadata)::jsonb <> f.metadata THEN sqlc.arg(metadata)::jsonb ELSE '{}'::jsonb END
-FROM f
-ON CONFLICT (snapshot_id, finding_id) DO UPDATE SET
-    severity = EXCLUDED.severity,
-    cvss_score = EXCLUDED.cvss_score,
-    confidence = EXCLUDED.confidence,
-    reachability = COALESCE(EXCLUDED.reachability, snapshot_findings.reachability),
-    scan_status = EXCLUDED.scan_status,
-    file_path = EXCLUDED.file_path,
-    start_line = EXCLUDED.start_line,
-    end_line = EXCLUDED.end_line,
-    location_hash = EXCLUDED.location_hash,
-    metadata = EXCLUDED.metadata,
-    resolved_at = NULL,
-    presence = 'reported',
-    presence_reason = NULL,
-    last_seen_snapshot_id = NULL,
-    consecutive_absences = 0
-RETURNING finding_id;
+SELECT COALESCE((SELECT sf.finding_id FROM sf LIMIT 1), f.id)::uuid AS finding_id
+FROM f;
 
 -- name: GetVulnerabilityBySnapshotAndID :one
 SELECT * FROM vulnerabilities WHERE snapshot_id = $1 AND id = $2;
@@ -166,27 +202,38 @@ WHERE snapshot_id = sqlc.arg(snapshot_id) AND finding_id = ANY(sqlc.arg(ids)::uu
 -- The dependency and malware matches of one snapshot, carried to another
 -- with the same inventory (scan reuse, ADR-045): the pointer rows, not
 -- the findings. Rows the prior scan stopped matching or only carried
--- forward are not matches and stay behind.
-INSERT INTO snapshot_findings (
-    snapshot_id, finding_id, severity, cvss_score, confidence, scan_status,
-    file_path, start_line, end_line, location_hash, metadata
+-- forward are not matches and stay behind. Skips no-op updates when the
+-- destination already holds the row as reported.
+WITH src_rows AS (
+    SELECT src.finding_id, src.severity, src.cvss_score, src.confidence, src.scan_status,
+           src.file_path, src.start_line, src.end_line, src.location_hash, src.metadata,
+           f.type::text AS type, f.primary_identifier_value, f.component_name, f.component_version
+    FROM snapshot_findings src
+    JOIN findings f ON f.id = src.finding_id
+    WHERE src.snapshot_id = sqlc.arg(from_snapshot_id)::uuid
+      AND f.type IN ('dependency', 'malware')
+      AND src.resolved_at IS NULL
+      AND src.scan_status <> 'resolved'
+      AND src.presence = 'reported'
+), written AS (
+    INSERT INTO snapshot_findings (
+        snapshot_id, finding_id, severity, cvss_score, confidence, scan_status,
+        file_path, start_line, end_line, location_hash, metadata
+    )
+    SELECT sqlc.arg(to_snapshot_id)::uuid, finding_id, severity, cvss_score, confidence, scan_status,
+           file_path, start_line, end_line, location_hash, metadata
+    FROM src_rows
+    ON CONFLICT (snapshot_id, finding_id) DO UPDATE SET
+        resolved_at = NULL, presence = 'reported', presence_reason = NULL, last_seen_snapshot_id = NULL, consecutive_absences = 0
+    WHERE snapshot_findings.resolved_at IS NOT NULL
+       OR snapshot_findings.presence <> 'reported'
+       OR snapshot_findings.presence_reason IS NOT NULL
+       OR snapshot_findings.last_seen_snapshot_id IS NOT NULL
+       OR snapshot_findings.consecutive_absences <> 0
+    RETURNING finding_id
 )
-SELECT sqlc.arg(to_snapshot_id)::uuid, src.finding_id, src.severity, src.cvss_score, src.confidence, src.scan_status,
-       src.file_path, src.start_line, src.end_line, src.location_hash, src.metadata
-FROM snapshot_findings src
-JOIN findings f ON f.id = src.finding_id
-WHERE src.snapshot_id = sqlc.arg(from_snapshot_id)::uuid
-  AND f.type IN ('dependency', 'malware')
-  AND src.resolved_at IS NULL
-  AND src.scan_status <> 'resolved'
-  AND src.presence = 'reported'
-ON CONFLICT (snapshot_id, finding_id) DO UPDATE SET
-    resolved_at = NULL, presence = 'reported', presence_reason = NULL, last_seen_snapshot_id = NULL, consecutive_absences = 0
-RETURNING finding_id, severity,
-    (SELECT f.type::text FROM findings f WHERE f.id = snapshot_findings.finding_id) AS type,
-    (SELECT f.primary_identifier_value FROM findings f WHERE f.id = snapshot_findings.finding_id) AS primary_identifier_value,
-    (SELECT f.component_name FROM findings f WHERE f.id = snapshot_findings.finding_id) AS component_name,
-    (SELECT f.component_version FROM findings f WHERE f.id = snapshot_findings.finding_id) AS component_version;
+SELECT finding_id, severity, type, primary_identifier_value, component_name, component_version
+FROM src_rows;
 
 -- name: DeleteVulnerabilitiesBySnapshot :exec
 -- Retention's rollup: the snapshot's rows go, the findings stay for the
@@ -210,3 +257,11 @@ SELECT * FROM findings WHERE id = $1;
 -- name: FindingStats :one
 SELECT (SELECT count(*) FROM findings)::bigint AS findings,
        (SELECT count(*) FROM snapshot_findings)::bigint AS snapshot_rows;
+
+-- name: FindingStatsEstimate :one
+-- For the instance storage page: snapshot_findings is read from the planner's
+-- row estimate, not counted (see InventorySetStatsEstimate).
+SELECT (SELECT count(*) FROM findings)::bigint AS findings,
+       (SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+                    ELSE (SELECT count(*) FROM snapshot_findings) END
+          FROM pg_catalog.pg_class c WHERE c.oid = 'snapshot_findings'::regclass)::bigint AS snapshot_rows;

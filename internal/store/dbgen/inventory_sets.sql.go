@@ -126,6 +126,41 @@ func (q *Queries) InventorySetStats(ctx context.Context) (InventorySetStatsRow, 
 	return i, err
 }
 
+const inventorySetStatsEstimate = `-- name: InventorySetStatsEstimate :one
+SELECT (SELECT count(*) FROM inventory_sets)::bigint AS sets,
+       (SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+                    ELSE (SELECT count(*) FROM inventory_set_components) END
+          FROM pg_catalog.pg_class c WHERE c.oid = 'inventory_set_components'::regclass)::bigint AS component_rows,
+       (SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+                    ELSE (SELECT count(*) FROM inventory_set_edges) END
+          FROM pg_catalog.pg_class c WHERE c.oid = 'inventory_set_edges'::regclass)::bigint AS edge_rows,
+       (SELECT count(*) FROM snapshots WHERE inventory_set_id IS NOT NULL)::bigint AS snapshots_with_inventory
+`
+
+type InventorySetStatsEstimateRow struct {
+	Sets                   int64 `json:"sets"`
+	ComponentRows          int64 `json:"component_rows"`
+	EdgeRows               int64 `json:"edge_rows"`
+	SnapshotsWithInventory int64 `json:"snapshots_with_inventory"`
+}
+
+// The same figures for a page a person opens (instance storage). The two
+// large tables are read from the planner's row estimate instead of being
+// counted: counting reads every page of them, which outlasts the statement
+// timeout once they no longer fit in memory. A table never analyzed has no
+// estimate (reltuples = -1) and is still small enough to count.
+func (q *Queries) InventorySetStatsEstimate(ctx context.Context) (InventorySetStatsEstimateRow, error) {
+	row := q.db.QueryRowContext(ctx, inventorySetStatsEstimate)
+	var i InventorySetStatsEstimateRow
+	err := row.Scan(
+		&i.Sets,
+		&i.ComponentRows,
+		&i.EdgeRows,
+		&i.SnapshotsWithInventory,
+	)
+	return i, err
+}
+
 const listInventorySetComponents = `-- name: ListInventorySetComponents :many
 SELECT component_id, labels FROM inventory_set_components WHERE set_id = $1 ORDER BY component_id
 `

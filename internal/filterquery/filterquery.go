@@ -133,6 +133,36 @@ func Parse(input string) (Node, error) {
 	return parser.parse()
 }
 
+// IsFindingLevelOnly reports whether node's qualifiers depend only on
+// repository-wide finding fields (and acceptance/dispute/advisory/KEV/EPSS/CWE
+// tables) rather than per-snapshot occurrence columns (severity, status, file,
+// cvss, presence). When true, a multi-snapshot query scoped to one repository
+// can evaluate the predicate once per finding before joining snapshot_findings.
+func IsFindingLevelOnly(node Node) bool {
+	if node == nil {
+		return true
+	}
+	switch typed := node.(type) {
+	case QualifierNode:
+		switch typed.Key {
+		case "severity", "status", "file", "cvss", "presence":
+			return false
+		default:
+			return true
+		}
+	case TextNode:
+		return true
+	case AndNode:
+		return IsFindingLevelOnly(typed.Left) && IsFindingLevelOnly(typed.Right)
+	case OrNode:
+		return IsFindingLevelOnly(typed.Left) && IsFindingLevelOnly(typed.Right)
+	case GroupNode:
+		return IsFindingLevelOnly(typed.Child)
+	default:
+		return false
+	}
+}
+
 func ToSQL(node Node, startParam int) (SQLResult, error) {
 	if node == nil {
 		return SQLResult{}, nil
@@ -503,11 +533,17 @@ func carriesAnyCWESQL(alias string) string {
 // on a mirrored exploited catalog. Scoped to advisory-backed finding types;
 // parameterless (closed true/false vocabulary). The alias v matches the
 // dynamic list query this filter is compiled for.
+//
+// Uncorrelated IN (SELECT ...) branches compile to Hashed SubPlans evaluated
+// once per query instead of correlated EXISTS loops per row (same shape as
+// CWESQL). The IS NOT NULL guard keeps three-valued logic strictly boolean so
+// NOT exploitedSQL never turns NULL and drops rows with no advisory_id.
 const exploitedSQL = `(v.type IN ('dependency','container','malware') AND (` +
-	`EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(v.primary_identifier_value))` +
-	` OR EXISTS (SELECT 1 FROM advisories adv LEFT JOIN advisory_aliases al ON al.advisory_id = adv.id` +
-	` JOIN kev_entries k2 ON k2.cve_id IN (upper(adv.canonical_id), upper(al.alias))` +
-	` WHERE adv.id = v.advisory_id)))`
+	`upper(v.primary_identifier_value) IN (SELECT k.cve_id FROM kev_entries k)` +
+	` OR (v.advisory_id IS NOT NULL AND v.advisory_id IN (` +
+	`SELECT a.id FROM advisories a JOIN kev_entries k ON k.cve_id = upper(a.canonical_id)` +
+	` UNION ` +
+	`SELECT al.advisory_id FROM advisory_aliases al JOIN kev_entries k ON k.cve_id = upper(al.alias)))))`
 
 // epssSQL is a finding's EPSS score or percentile: the highest among its
 // identifier and its advisory's aliases (ADR-038 §4).

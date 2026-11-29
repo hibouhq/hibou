@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,11 +77,11 @@ func (s *Server) sweepIncidentRules(ctx context.Context, repoID uuid.UUID) (int,
 		if err != nil {
 			continue
 		}
-		compiled, err := filterquery.ToSQL(node, 2)
+		compiled, err := filterquery.ToSQL(node, 3)
 		if err != nil {
 			continue
 		}
-		rows, _, err := s.queries.ListVulnerabilitiesBySnapshotsDynamicWithFilters(ctx, snapshotIDs, compiled.Where, compiled.Params, "", true, "", incidentSweepRowLimit, 0)
+		rows, err := s.queries.ListRepositoryVulnerabilitiesForSweep(ctx, repo.ID, snapshotIDs, compiled.Where, compiled.Params, filterquery.IsFindingLevelOnly(node), incidentSweepRowLimit)
 		if err != nil {
 			s.log.Warn().Err(err).Str("repo_id", repo.ID.String()).Str("match", rule.Match).Msg("incident rule query failed")
 			continue
@@ -205,19 +206,90 @@ func incidentTitle(kind string, row store.Vulnerability, repo *store.Repository)
 	}
 }
 
-// queueIncidentSweep runs a repository's rules in the background.
+// incidentSweepQueue keeps the background sweeps of one repository from
+// piling up. Every scan that completes asks for a sweep of its repository,
+// and a sweep reads the findings of every ref of that repository; an
+// advisory pass over a repository with hundreds of refs used to start
+// hundreds of them at once, each repeating the same queries.
+//
+// At most one sweep runs per repository in this process. A request that
+// arrives meanwhile is remembered and served by one more sweep afterwards,
+// so the last trigger is always followed by a sweep that started after it.
+// The zero value is ready to use.
+type incidentSweepQueue struct {
+	mu sync.Mutex
+	// A repository is present while its sweep runs; true means another
+	// sweep was asked for since that one started.
+	again map[uuid.UUID]bool
+}
+
+// begin reports whether the caller must run the sweep. False means one is
+// already running and will run once more for this request.
+func (q *incidentSweepQueue) begin(repoID uuid.UUID) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, running := q.again[repoID]; running {
+		q.again[repoID] = true
+		return false
+	}
+	if q.again == nil {
+		q.again = map[uuid.UUID]bool{}
+	}
+	q.again[repoID] = false
+	return true
+}
+
+// finish ends one sweep and reports whether another was asked for while it
+// ran. When it returns false the repository is no longer marked as running.
+func (q *incidentSweepQueue) finish(repoID uuid.UUID) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.again[repoID] {
+		q.again[repoID] = false
+		return true
+	}
+	delete(q.again, repoID)
+	return false
+}
+
+// drop unconditionally clears repoID from the running set (used on shutdown).
+func (q *incidentSweepQueue) drop(repoID uuid.UUID) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.again, repoID)
+}
+
+// queueIncidentSweep runs a repository's rules in the background. Requests
+// for a repository whose sweep is still running are folded into one more
+// sweep (see incidentSweepQueue).
 func (s *Server) queueIncidentSweep(repoID uuid.UUID) {
 	if s.queries == nil || s.db == nil {
 		return
 	}
+	if !s.incidentSweeps.begin(repoID) {
+		return
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(s.backgroundContext(), 2*time.Minute)
-		defer cancel()
-		if _, err := s.sweepIncidentRules(ctx, repoID); err != nil {
-			s.log.Warn().Err(err).Str("repo_id", repoID.String()).Msg("incident sweep failed")
+		for {
+			s.runQueuedIncidentSweep(repoID)
+			if s.backgroundContext().Err() != nil {
+				s.incidentSweeps.drop(repoID)
+				return
+			}
+			if !s.incidentSweeps.finish(repoID) {
+				return
+			}
 		}
-		s.queueIncidentReconcileForRepo(ctx, repoID)
 	}()
+}
+
+func (s *Server) runQueuedIncidentSweep(repoID uuid.UUID) {
+	ctx, cancel := context.WithTimeout(s.backgroundContext(), 2*time.Minute)
+	defer cancel()
+	if _, err := s.sweepIncidentRules(ctx, repoID); err != nil {
+		s.log.Warn().Err(err).Str("repo_id", repoID.String()).Msg("incident sweep failed")
+	}
+	s.queueIncidentReconcileForRepo(ctx, repoID)
 }
 
 func (s *Server) backgroundContext() context.Context {

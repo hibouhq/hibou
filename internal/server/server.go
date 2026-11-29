@@ -74,6 +74,7 @@ type Server struct {
 	log               zerolog.Logger
 	queries           *store.Queries
 	bus               *events.Bus
+	incidentSweeps    incidentSweepQueue
 	objStore          objstore.Store
 	wsHub             *ws.Hub
 	wsFanout          ws.LiveDelivery

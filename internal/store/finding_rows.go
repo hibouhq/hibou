@@ -59,3 +59,14 @@ func (q *Queries) FindingStats(ctx context.Context) (FindingStats, error) {
 	}
 	return FindingStats{Findings: row.Findings, SnapshotRows: row.SnapshotRows}, nil
 }
+
+// FindingStatsEstimate is FindingStats without counting snapshot_findings:
+// the snapshot rows come from the planner's row estimate. For pages a person
+// opens, where a full count can outlast the statement timeout.
+func (q *Queries) FindingStatsEstimate(ctx context.Context) (FindingStats, error) {
+	row, err := q.db.FindingStatsEstimate(ctx)
+	if err != nil {
+		return FindingStats{}, err
+	}
+	return FindingStats{Findings: row.Findings, SnapshotRows: row.SnapshotRows}, nil
+}

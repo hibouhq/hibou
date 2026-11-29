@@ -79,7 +79,40 @@ func (s *Server) loadPresenceInputs(ctx context.Context, queries *store.Queries,
 	if inputs.repo, inputs.opts, err = s.presencePolicies(ctx, queries, snapshot); err != nil {
 		return nil, err
 	}
+	if inputs.opts.Components, err = presenceInventory(ctx, queries, snapshot, inputs.before.Rows); err != nil {
+		return nil, err
+	}
 	return inputs, nil
+}
+
+// presenceInventory returns the snapshot's component ids for the plan's
+// "component left the inventory" rule, or nil when the rule must stay off:
+// no previous finding names a component, the snapshot is still being
+// assembled or failed (an inventory another upload may still extend proves
+// nothing about what is absent), or it has no inventory at all.
+func presenceInventory(ctx context.Context, queries *store.Queries, snapshot *store.Snapshot, previousRows []store.Vulnerability) (map[uuid.UUID]struct{}, error) {
+	switch snapshot.Status {
+	case store.SnapshotStatusPending, store.SnapshotStatusProcessing, store.SnapshotStatusFailed:
+		return nil, nil
+	}
+	needed := false
+	for _, row := range previousRows {
+		if row.ComponentID != nil && row.Status != "resolved" && presence.ProducerOf(row) == presence.ProducerSBOMMatching {
+			needed = true
+			break
+		}
+	}
+	if !needed {
+		return nil, nil
+	}
+	components, err := queries.ListSnapshotComponentIDs(ctx, snapshot.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list snapshot components: %w", err)
+	}
+	if len(components) == 0 {
+		return nil, nil
+	}
+	return components, nil
 }
 
 func (s *Server) reconcileFindingPresenceTx(ctx context.Context, snapshotID uuid.UUID, comparisons map[string]comparisonIndex) (bool, error) {

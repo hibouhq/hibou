@@ -144,6 +144,21 @@ SELECT (SELECT count(*) FROM inventory_sets)::bigint AS sets,
        (SELECT count(*) FROM inventory_set_edges)::bigint AS edge_rows,
        (SELECT count(*) FROM snapshots WHERE inventory_set_id IS NOT NULL)::bigint AS snapshots_with_inventory;
 
+-- name: InventorySetStatsEstimate :one
+-- The same figures for a page a person opens (instance storage). The two
+-- large tables are read from the planner's row estimate instead of being
+-- counted: counting reads every page of them, which outlasts the statement
+-- timeout once they no longer fit in memory. A table never analyzed has no
+-- estimate (reltuples = -1) and is still small enough to count.
+SELECT (SELECT count(*) FROM inventory_sets)::bigint AS sets,
+       (SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+                    ELSE (SELECT count(*) FROM inventory_set_components) END
+          FROM pg_catalog.pg_class c WHERE c.oid = 'inventory_set_components'::regclass)::bigint AS component_rows,
+       (SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+                    ELSE (SELECT count(*) FROM inventory_set_edges) END
+          FROM pg_catalog.pg_class c WHERE c.oid = 'inventory_set_edges'::regclass)::bigint AS edge_rows,
+       (SELECT count(*) FROM snapshots WHERE inventory_set_id IS NOT NULL)::bigint AS snapshots_with_inventory;
+
 -- name: ListInventorySetComponents :many
 SELECT component_id, labels FROM inventory_set_components WHERE set_id = $1 ORDER BY component_id;
 

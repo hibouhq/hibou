@@ -35,31 +35,41 @@ func (q *Queries) CollectOrphanFindings(ctx context.Context, limit int32) (int64
 }
 
 const copyMatchedVulnerabilities = `-- name: CopyMatchedVulnerabilities :many
-INSERT INTO snapshot_findings (
-    snapshot_id, finding_id, severity, cvss_score, confidence, scan_status,
-    file_path, start_line, end_line, location_hash, metadata
+WITH src_rows AS (
+    SELECT src.finding_id, src.severity, src.cvss_score, src.confidence, src.scan_status,
+           src.file_path, src.start_line, src.end_line, src.location_hash, src.metadata,
+           f.type::text AS type, f.primary_identifier_value, f.component_name, f.component_version
+    FROM snapshot_findings src
+    JOIN findings f ON f.id = src.finding_id
+    WHERE src.snapshot_id = $1::uuid
+      AND f.type IN ('dependency', 'malware')
+      AND src.resolved_at IS NULL
+      AND src.scan_status <> 'resolved'
+      AND src.presence = 'reported'
+), written AS (
+    INSERT INTO snapshot_findings (
+        snapshot_id, finding_id, severity, cvss_score, confidence, scan_status,
+        file_path, start_line, end_line, location_hash, metadata
+    )
+    SELECT $2::uuid, finding_id, severity, cvss_score, confidence, scan_status,
+           file_path, start_line, end_line, location_hash, metadata
+    FROM src_rows
+    ON CONFLICT (snapshot_id, finding_id) DO UPDATE SET
+        resolved_at = NULL, presence = 'reported', presence_reason = NULL, last_seen_snapshot_id = NULL, consecutive_absences = 0
+    WHERE snapshot_findings.resolved_at IS NOT NULL
+       OR snapshot_findings.presence <> 'reported'
+       OR snapshot_findings.presence_reason IS NOT NULL
+       OR snapshot_findings.last_seen_snapshot_id IS NOT NULL
+       OR snapshot_findings.consecutive_absences <> 0
+    RETURNING finding_id
 )
-SELECT $1::uuid, src.finding_id, src.severity, src.cvss_score, src.confidence, src.scan_status,
-       src.file_path, src.start_line, src.end_line, src.location_hash, src.metadata
-FROM snapshot_findings src
-JOIN findings f ON f.id = src.finding_id
-WHERE src.snapshot_id = $2::uuid
-  AND f.type IN ('dependency', 'malware')
-  AND src.resolved_at IS NULL
-  AND src.scan_status <> 'resolved'
-  AND src.presence = 'reported'
-ON CONFLICT (snapshot_id, finding_id) DO UPDATE SET
-    resolved_at = NULL, presence = 'reported', presence_reason = NULL, last_seen_snapshot_id = NULL, consecutive_absences = 0
-RETURNING finding_id, severity,
-    (SELECT f.type::text FROM findings f WHERE f.id = snapshot_findings.finding_id) AS type,
-    (SELECT f.primary_identifier_value FROM findings f WHERE f.id = snapshot_findings.finding_id) AS primary_identifier_value,
-    (SELECT f.component_name FROM findings f WHERE f.id = snapshot_findings.finding_id) AS component_name,
-    (SELECT f.component_version FROM findings f WHERE f.id = snapshot_findings.finding_id) AS component_version
+SELECT finding_id, severity, type, primary_identifier_value, component_name, component_version
+FROM src_rows
 `
 
 type CopyMatchedVulnerabilitiesParams struct {
-	ToSnapshotID   uuid.UUID `json:"to_snapshot_id"`
 	FromSnapshotID uuid.UUID `json:"from_snapshot_id"`
+	ToSnapshotID   uuid.UUID `json:"to_snapshot_id"`
 }
 
 type CopyMatchedVulnerabilitiesRow struct {
@@ -74,9 +84,10 @@ type CopyMatchedVulnerabilitiesRow struct {
 // The dependency and malware matches of one snapshot, carried to another
 // with the same inventory (scan reuse, ADR-045): the pointer rows, not
 // the findings. Rows the prior scan stopped matching or only carried
-// forward are not matches and stay behind.
+// forward are not matches and stay behind. Skips no-op updates when the
+// destination already holds the row as reported.
 func (q *Queries) CopyMatchedVulnerabilities(ctx context.Context, arg CopyMatchedVulnerabilitiesParams) ([]CopyMatchedVulnerabilitiesRow, error) {
-	rows, err := q.db.QueryContext(ctx, copyMatchedVulnerabilities, arg.ToSnapshotID, arg.FromSnapshotID)
+	rows, err := q.db.QueryContext(ctx, copyMatchedVulnerabilities, arg.FromSnapshotID, arg.ToSnapshotID)
 	if err != nil {
 		return nil, err
 	}
@@ -126,17 +137,17 @@ WITH snap AS (
         created_by, metadata, rule_ref_id,
         origin, origin_api_key_id, origin_token_name, origin_owner_type, origin_owner_id
     )
-    SELECT snap.org_id, snap.repo_id, $12::vulnerability_type, $13::text,
-        $14::text, $15::text, $16::text, $17::text,
-        $18::severity_level, $19::cvss_version, $20::text, $21::text,
-        $22::text, $23::text, $24::text, $25::text,
-        $7::text, $8::integer, $9::integer, $10::text,
-        $26::uuid, $27::text, $28::text, $29::text, $30::text,
-        $31::uuid, $32::uuid,
-        $33::text, $34::text, $35::boolean, $36::text,
-        $37::text, $38::text, $39::text, $40::text, $41::boolean,
-        $42::uuid, $11::jsonb, $43::uuid,
-        $44::finding_origin, $45::uuid, $46::text, $47::text, $48::uuid
+    SELECT snap.org_id, snap.repo_id, $2::vulnerability_type, $3::text,
+        $4::text, $5::text, $6::text, $7::text,
+        $8::severity_level, $9::cvss_version, $10::text, $11::text,
+        $12::text, $13::text, $14::text, $15::text,
+        $16::text, $17::integer, $18::integer, $19::text,
+        $20::uuid, $21::text, $22::text, $23::text, $24::text,
+        $25::uuid, $26::uuid,
+        $27::text, $28::text, $29::boolean, $30::text,
+        $31::text, $32::text, $33::text, $34::text, $35::boolean,
+        $36::uuid, $37::jsonb, $38::uuid,
+        $39::finding_origin, $40::uuid, $41::text, $42::text, $43::uuid
     FROM snap
     ON CONFLICT (repo_id, type, fingerprint) DO UPDATE SET
         severity = CASE WHEN findings.severity_override_by IS NULL THEN EXCLUDED.severity ELSE findings.severity END,
@@ -163,50 +174,76 @@ WITH snap AS (
         last_seen_at = now(),
         updated_at = now()
     RETURNING id, file_path, start_line, end_line, location_hash, metadata
+), sf AS (
+    INSERT INTO snapshot_findings (
+        snapshot_id, finding_id, severity, cvss_score, confidence, reachability, scan_status,
+        file_path, start_line, end_line, location_hash, metadata
+    )
+    SELECT $1::uuid, f.id, $44::severity_level, $45::numeric,
+           $46::text, $47::reachability, $48::vulnerability_status,
+           CASE WHEN $16::text IS DISTINCT FROM f.file_path THEN $16::text END,
+           CASE WHEN $17::integer IS DISTINCT FROM f.start_line THEN $17::integer END,
+           CASE WHEN $18::integer IS DISTINCT FROM f.end_line THEN $18::integer END,
+           CASE WHEN $19::text IS DISTINCT FROM f.location_hash THEN $19::text END,
+           CASE WHEN $37::jsonb <> f.metadata THEN $37::jsonb ELSE '{}'::jsonb END
+    FROM f
+    ON CONFLICT (snapshot_id, finding_id) DO UPDATE SET
+        severity = EXCLUDED.severity,
+        cvss_score = EXCLUDED.cvss_score,
+        confidence = EXCLUDED.confidence,
+        reachability = COALESCE(EXCLUDED.reachability, snapshot_findings.reachability),
+        scan_status = EXCLUDED.scan_status,
+        file_path = EXCLUDED.file_path,
+        start_line = EXCLUDED.start_line,
+        end_line = EXCLUDED.end_line,
+        location_hash = EXCLUDED.location_hash,
+        metadata = EXCLUDED.metadata,
+        resolved_at = NULL,
+        presence = 'reported',
+        presence_reason = NULL,
+        last_seen_snapshot_id = NULL,
+        consecutive_absences = 0
+    WHERE (
+        snapshot_findings.severity,
+        snapshot_findings.cvss_score,
+        snapshot_findings.confidence,
+        snapshot_findings.reachability,
+        snapshot_findings.scan_status,
+        snapshot_findings.file_path,
+        snapshot_findings.start_line,
+        snapshot_findings.end_line,
+        snapshot_findings.location_hash,
+        snapshot_findings.metadata,
+        snapshot_findings.resolved_at,
+        snapshot_findings.presence,
+        snapshot_findings.presence_reason,
+        snapshot_findings.last_seen_snapshot_id,
+        snapshot_findings.consecutive_absences
+    ) IS DISTINCT FROM (
+        EXCLUDED.severity,
+        EXCLUDED.cvss_score,
+        EXCLUDED.confidence,
+        COALESCE(EXCLUDED.reachability, snapshot_findings.reachability),
+        EXCLUDED.scan_status,
+        EXCLUDED.file_path,
+        EXCLUDED.start_line,
+        EXCLUDED.end_line,
+        EXCLUDED.location_hash,
+        EXCLUDED.metadata,
+        NULL::timestamptz,
+        'reported'::finding_presence,
+        NULL::text,
+        NULL::uuid,
+        0
+    )
+    RETURNING finding_id
 )
-INSERT INTO snapshot_findings (
-    snapshot_id, finding_id, severity, cvss_score, confidence, reachability, scan_status,
-    file_path, start_line, end_line, location_hash, metadata
-)
-SELECT $1::uuid, f.id, $2::severity_level, $3::numeric,
-       $4::text, $5::reachability, $6::vulnerability_status,
-       CASE WHEN $7::text IS DISTINCT FROM f.file_path THEN $7::text END,
-       CASE WHEN $8::integer IS DISTINCT FROM f.start_line THEN $8::integer END,
-       CASE WHEN $9::integer IS DISTINCT FROM f.end_line THEN $9::integer END,
-       CASE WHEN $10::text IS DISTINCT FROM f.location_hash THEN $10::text END,
-       CASE WHEN $11::jsonb <> f.metadata THEN $11::jsonb ELSE '{}'::jsonb END
+SELECT COALESCE((SELECT sf.finding_id FROM sf LIMIT 1), f.id)::uuid AS finding_id
 FROM f
-ON CONFLICT (snapshot_id, finding_id) DO UPDATE SET
-    severity = EXCLUDED.severity,
-    cvss_score = EXCLUDED.cvss_score,
-    confidence = EXCLUDED.confidence,
-    reachability = COALESCE(EXCLUDED.reachability, snapshot_findings.reachability),
-    scan_status = EXCLUDED.scan_status,
-    file_path = EXCLUDED.file_path,
-    start_line = EXCLUDED.start_line,
-    end_line = EXCLUDED.end_line,
-    location_hash = EXCLUDED.location_hash,
-    metadata = EXCLUDED.metadata,
-    resolved_at = NULL,
-    presence = 'reported',
-    presence_reason = NULL,
-    last_seen_snapshot_id = NULL,
-    consecutive_absences = 0
-RETURNING finding_id
 `
 
 type CreateVulnerabilityParams struct {
 	SnapshotID             uuid.UUID        `json:"snapshot_id"`
-	OriginalSeverity       SeverityLevel    `json:"original_severity"`
-	CvssScore              sql.NullString   `json:"cvss_score"`
-	Confidence             sql.NullString   `json:"confidence"`
-	Reachability           NullReachability `json:"reachability"`
-	Status                 string           `json:"status"`
-	FilePath               sql.NullString   `json:"file_path"`
-	StartLine              sql.NullInt32    `json:"start_line"`
-	EndLine                sql.NullInt32    `json:"end_line"`
-	LocationHash           sql.NullString   `json:"location_hash"`
-	Metadata               json.RawMessage  `json:"metadata"`
 	Type                   string           `json:"type"`
 	Fingerprint            string           `json:"fingerprint"`
 	Title                  string           `json:"title"`
@@ -221,6 +258,10 @@ type CreateVulnerabilityParams struct {
 	ScannerVendor          string           `json:"scanner_vendor"`
 	ScannerVersion         string           `json:"scanner_version"`
 	ScannerExternalID      string           `json:"scanner_external_id"`
+	FilePath               sql.NullString   `json:"file_path"`
+	StartLine              sql.NullInt32    `json:"start_line"`
+	EndLine                sql.NullInt32    `json:"end_line"`
+	LocationHash           sql.NullString   `json:"location_hash"`
 	ComponentID            uuid.NullUUID    `json:"component_id"`
 	ComponentName          sql.NullString   `json:"component_name"`
 	ComponentVersion       sql.NullString   `json:"component_version"`
@@ -238,12 +279,18 @@ type CreateVulnerabilityParams struct {
 	AuthorEmail            sql.NullString   `json:"author_email"`
 	Verified               sql.NullBool     `json:"verified"`
 	CreatedBy              uuid.NullUUID    `json:"created_by"`
+	Metadata               json.RawMessage  `json:"metadata"`
 	RuleRefID              uuid.NullUUID    `json:"rule_ref_id"`
 	Origin                 FindingOrigin    `json:"origin"`
 	OriginApiKeyID         uuid.NullUUID    `json:"origin_api_key_id"`
 	OriginTokenName        string           `json:"origin_token_name"`
 	OriginOwnerType        string           `json:"origin_owner_type"`
 	OriginOwnerID          uuid.NullUUID    `json:"origin_owner_id"`
+	OriginalSeverity       SeverityLevel    `json:"original_severity"`
+	CvssScore              sql.NullString   `json:"cvss_score"`
+	Confidence             sql.NullString   `json:"confidence"`
+	Reachability           NullReachability `json:"reachability"`
+	Status                 string           `json:"status"`
 }
 
 // Findings once per repository, presence per snapshot (ADR-049). The
@@ -264,16 +311,6 @@ type CreateVulnerabilityParams struct {
 func (q *Queries) CreateVulnerability(ctx context.Context, arg CreateVulnerabilityParams) (uuid.UUID, error) {
 	row := q.db.QueryRowContext(ctx, createVulnerability,
 		arg.SnapshotID,
-		arg.OriginalSeverity,
-		arg.CvssScore,
-		arg.Confidence,
-		arg.Reachability,
-		arg.Status,
-		arg.FilePath,
-		arg.StartLine,
-		arg.EndLine,
-		arg.LocationHash,
-		arg.Metadata,
 		arg.Type,
 		arg.Fingerprint,
 		arg.Title,
@@ -288,6 +325,10 @@ func (q *Queries) CreateVulnerability(ctx context.Context, arg CreateVulnerabili
 		arg.ScannerVendor,
 		arg.ScannerVersion,
 		arg.ScannerExternalID,
+		arg.FilePath,
+		arg.StartLine,
+		arg.EndLine,
+		arg.LocationHash,
 		arg.ComponentID,
 		arg.ComponentName,
 		arg.ComponentVersion,
@@ -305,12 +346,18 @@ func (q *Queries) CreateVulnerability(ctx context.Context, arg CreateVulnerabili
 		arg.AuthorEmail,
 		arg.Verified,
 		arg.CreatedBy,
+		arg.Metadata,
 		arg.RuleRefID,
 		arg.Origin,
 		arg.OriginApiKeyID,
 		arg.OriginTokenName,
 		arg.OriginOwnerType,
 		arg.OriginOwnerID,
+		arg.OriginalSeverity,
+		arg.CvssScore,
+		arg.Confidence,
+		arg.Reachability,
+		arg.Status,
 	)
 	var finding_id uuid.UUID
 	err := row.Scan(&finding_id)
@@ -341,6 +388,27 @@ type FindingStatsRow struct {
 func (q *Queries) FindingStats(ctx context.Context) (FindingStatsRow, error) {
 	row := q.db.QueryRowContext(ctx, findingStats)
 	var i FindingStatsRow
+	err := row.Scan(&i.Findings, &i.SnapshotRows)
+	return i, err
+}
+
+const findingStatsEstimate = `-- name: FindingStatsEstimate :one
+SELECT (SELECT count(*) FROM findings)::bigint AS findings,
+       (SELECT CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+                    ELSE (SELECT count(*) FROM snapshot_findings) END
+          FROM pg_catalog.pg_class c WHERE c.oid = 'snapshot_findings'::regclass)::bigint AS snapshot_rows
+`
+
+type FindingStatsEstimateRow struct {
+	Findings     int64 `json:"findings"`
+	SnapshotRows int64 `json:"snapshot_rows"`
+}
+
+// For the instance storage page: snapshot_findings is read from the planner's
+// row estimate, not counted (see InventorySetStatsEstimate).
+func (q *Queries) FindingStatsEstimate(ctx context.Context) (FindingStatsEstimateRow, error) {
+	row := q.db.QueryRowContext(ctx, findingStatsEstimate)
+	var i FindingStatsEstimateRow
 	err := row.Scan(&i.Findings, &i.SnapshotRows)
 	return i, err
 }

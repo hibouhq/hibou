@@ -324,8 +324,8 @@ func sbomMatchingRun(snapshotID uuid.UUID, scans []dbgen.Scan) (ProducerRun, boo
 }
 
 // ListPresenceRowsBySnapshot returns the snapshot's findings with only the
-// fields finding presence reads (ADR-034): identity, location, status,
-// provenance, presence, and metadata reduced to trace_files.
+// fields finding presence reads (ADR-034): identity, location, component,
+// status, provenance, presence, and metadata reduced to trace_files.
 func (q *Queries) ListPresenceRowsBySnapshot(ctx context.Context, snapshotID uuid.UUID) ([]Vulnerability, error) {
 	rows, err := q.db.ListPresenceRowsBySnapshot(ctx, snapshotID)
 	if err != nil {
@@ -339,10 +339,25 @@ func (q *Queries) ListPresenceRowsBySnapshot(ctx context.Context, snapshotID uui
 			Origin: row.Origin, Presence: row.Presence, PresenceReason: stringPtrFromNull(row.PresenceReason),
 			LastSeenSnapshotID: uuidPtrFromNull(row.LastSeenSnapshotID), LastSeenCommit: nonEmptyPtr(row.LastSeenCommit),
 			ConsecutiveAbsences: int(row.ConsecutiveAbsences),
+			ComponentID:         uuidPtrFromNull(row.ComponentID),
 		}
 		if raw, ok := row.TraceFiles.([]byte); ok && len(raw) > 0 && string(raw) != "null" {
 			out[i].Metadata = append(append([]byte(`{"trace_files":`), raw...), '}')
 		}
 	}
 	return out, nil
+}
+
+// ListSnapshotComponentIDs returns the ids of the components in a snapshot's
+// inventory as a set. Empty when the snapshot has no inventory.
+func (q *Queries) ListSnapshotComponentIDs(ctx context.Context, snapshotID uuid.UUID) (map[uuid.UUID]struct{}, error) {
+	ids, err := q.db.ListSnapshotComponentIDs(ctx, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[uuid.UUID]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	return set, nil
 }

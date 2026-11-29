@@ -134,6 +134,26 @@ type Options struct {
 	// repository (current fallback) and the ref (an earlier one). They let
 	// Plan recognise a row keyed by location (see locationKeyed).
 	LocationScopes []string
+	// Components are the components of the current snapshot's inventory, by
+	// id. Nil when that inventory is unknown or still being assembled: the
+	// rule that reads it (componentGone) is then off.
+	Components map[uuid.UUID]struct{}
+}
+
+// componentGone reports that a dependency or malware finding names a
+// component the current snapshot's inventory no longer holds. Matching
+// advisories against an inventory cannot report a finding on a component
+// that is not in it, so the finding is gone whatever the advisory scan did:
+// its absence is read from the inventory, not from the scan. Without this,
+// a failed or pending advisory scan carried every finding of an upgraded
+// dependency forward as "not re-checked", on a version the snapshot no
+// longer contains.
+func (o Options) componentGone(producer string, row store.Vulnerability) bool {
+	if producer != ProducerSBOMMatching || o.Components == nil || row.ComponentID == nil {
+		return false
+	}
+	_, present := o.Components[*row.ComponentID]
+	return !present
 }
 
 func (o Options) policy(producer string) Policy {
@@ -204,7 +224,8 @@ func ProducerOf(vuln store.Vulnerability) string {
 
 // Plan decides the fate of every open produced finding of the previous
 // snapshot that the current snapshot does not report (ADR-034 §3):
-//   - not covered by its producer: carried, not re-checked;
+//   - not covered by its producer: carried, not re-checked, unless it is a
+//     dependency finding whose component left the inventory (resolved);
 //   - covered: resolved on evidence (file changed, file removed, producer
 //     changed, N unchanged absences), otherwise carried as unconfirmed.
 func Plan(previous, current Snapshot, opts Options) ([]Carry, []Resolution) {
@@ -321,6 +342,13 @@ func Plan(previous, current Snapshot, opts Options) ([]Carry, []Resolution) {
 		if run == nil {
 			if policy.Kind == PolicyRetired && len(runsByProducer[producer]) == 0 {
 				resolutions = append(resolutions, Resolution{Source: row, Producer: producer, Reason: ResolvedProducerRetired})
+				continue
+			}
+			// Not re-checked by the scan, but the inventory answers: the
+			// component is gone. Recorded as "fixed", the reason a completed
+			// scan gives for the same finding.
+			if opts.componentGone(producer, row) {
+				resolutions = append(resolutions, Resolution{Source: row, Producer: producer, Reason: ResolvedFixed})
 				continue
 			}
 			carry.Presence = store.PresenceNotRechecked

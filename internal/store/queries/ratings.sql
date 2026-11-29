@@ -62,7 +62,8 @@ SELECT id, advisory_id, type, ecosystem, component_purl, severity, original_seve
 -- A manual override keeps its severity; the rating and original severity
 -- still follow the data, so the override's "was" stays truthful.
 -- vulnerabilities is a view (ADR-049): the vector and its source live on the
--- finding, the scanned severity and score on each occurrence.
+-- finding, the scanned severity and score on each occurrence. Unchanged rows
+-- are skipped so rating reconciles do not bloat findings or snapshot_findings.
 WITH rated AS (
     UPDATE findings
        SET severity = CASE WHEN severity_override_by IS NULL THEN sqlc.arg(severity) ELSE severity END,
@@ -71,12 +72,19 @@ WITH rated AS (
            rated_by = sqlc.arg(rated_by),
            updated_at = NOW()
      WHERE id = sqlc.arg(id)
+       AND (severity, cvss_version, cvss_vector, rated_by) IS DISTINCT FROM (
+           CASE WHEN severity_override_by IS NULL THEN sqlc.arg(severity) ELSE severity END,
+           sqlc.narg(cvss_version),
+           sqlc.arg(cvss_vector),
+           sqlc.arg(rated_by)
+       )
  RETURNING id
 )
 UPDATE snapshot_findings
    SET severity = sqlc.arg(severity),
        cvss_score = sqlc.narg(cvss_score)
- WHERE finding_id IN (SELECT id FROM rated);
+ WHERE finding_id = sqlc.arg(id)
+   AND (severity, cvss_score) IS DISTINCT FROM (sqlc.arg(severity), sqlc.narg(cvss_score));
 
 -- name: ListAdvisoriesWithStaleCVERating :many
 -- Advisories whose CVE-feed rating (provider 'cve') differs from what the
@@ -124,18 +132,6 @@ RETURNING id;
 
 -- name: DeleteCVEAdvisorySource :exec
 DELETE FROM advisory_sources WHERE advisory_id = sqlc.arg(advisory_id) AND provider = 'cve';
-
--- name: InsertEPSSScores :exec
--- One batch of the daily load; the sync clears and reloads in one
--- transaction, so readers see yesterday's scores or today's, never a mix.
-INSERT INTO epss_scores (cve_id, score, percentile)
-SELECT unnest(sqlc.arg(cve_ids)::text[]),
-       unnest(sqlc.arg(scores)::numeric[]),
-       unnest(sqlc.arg(percentiles)::numeric[])
-ON CONFLICT (cve_id) DO UPDATE SET score = EXCLUDED.score, percentile = EXCLUDED.percentile;
-
--- name: ClearEPSSScores :exec
-DELETE FROM epss_scores;
 
 -- name: GetEPSSCatalog :one
 SELECT * FROM epss_catalog WHERE id;

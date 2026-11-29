@@ -36,17 +36,17 @@ WHERE v.snapshot_id = $1
        OR fa.reason_kind::text = @acceptance::text)
   AND (@exploited::text = ''
        OR (@exploited::text = 'true' AND v.type::text IN ('dependency','container','malware') AND (
-         EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(v.primary_identifier_value))
-         OR EXISTS (SELECT 1 FROM advisories adv
-                    LEFT JOIN advisory_aliases al ON al.advisory_id = adv.id
-                    JOIN kev_entries k2 ON k2.cve_id IN (upper(adv.canonical_id), upper(al.alias))
-                    WHERE adv.id = v.advisory_id)))
+         upper(v.primary_identifier_value) IN (SELECT k.cve_id FROM kev_entries k)
+         OR (v.advisory_id IS NOT NULL AND v.advisory_id IN (
+           SELECT adv.id FROM advisories adv JOIN kev_entries k2 ON k2.cve_id = upper(adv.canonical_id)
+           UNION
+           SELECT al.advisory_id FROM advisory_aliases al JOIN kev_entries k2 ON k2.cve_id = upper(al.alias)))))
        OR (@exploited::text = 'false' AND NOT (v.type::text IN ('dependency','container','malware') AND (
-         EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(v.primary_identifier_value))
-         OR EXISTS (SELECT 1 FROM advisories adv
-                    LEFT JOIN advisory_aliases al ON al.advisory_id = adv.id
-                    JOIN kev_entries k2 ON k2.cve_id IN (upper(adv.canonical_id), upper(al.alias))
-                    WHERE adv.id = v.advisory_id)))))
+         upper(v.primary_identifier_value) IN (SELECT k.cve_id FROM kev_entries k)
+         OR (v.advisory_id IS NOT NULL AND v.advisory_id IN (
+           SELECT adv.id FROM advisories adv JOIN kev_entries k2 ON k2.cve_id = upper(adv.canonical_id)
+           UNION
+           SELECT al.advisory_id FROM advisory_aliases al JOIN kev_entries k2 ON k2.cve_id = upper(al.alias)))))))
   AND (NOT @risk_only::bool OR (
        v.status != 'resolved'
          AND (v.status != 'suppressed' OR fd.fingerprint IS NOT NULL)
@@ -61,11 +61,11 @@ ORDER BY
     THEN 0 ELSE 1 END ASC,
   CASE WHEN @sort::text IN ('', 'detected_desc', 'severity_desc', 'risk_desc')
        AND v.type::text IN ('dependency', 'container', 'malware') AND (
-         EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(v.primary_identifier_value))
-         OR EXISTS (SELECT 1 FROM advisories adv
-                    LEFT JOIN advisory_aliases al ON al.advisory_id = adv.id
-                    JOIN kev_entries k2 ON k2.cve_id IN (upper(adv.canonical_id), upper(al.alias))
-                    WHERE adv.id = v.advisory_id))
+         upper(v.primary_identifier_value) IN (SELECT k.cve_id FROM kev_entries k)
+         OR (v.advisory_id IS NOT NULL AND v.advisory_id IN (
+           SELECT adv.id FROM advisories adv JOIN kev_entries k2 ON k2.cve_id = upper(adv.canonical_id)
+           UNION
+           SELECT al.advisory_id FROM advisory_aliases al JOIN kev_entries k2 ON k2.cve_id = upper(al.alias))))
     THEN 0 ELSE 1 END ASC,
   -- ADR-038 §5: Risk is KEV (above), then EPSS, then CVSS; unscored last.
   CASE WHEN @sort::text IN ('risk_desc', 'epss_desc') THEN GREATEST((SELECT e.score FROM epss_scores e WHERE e.cve_id = upper(v.primary_identifier_value)), (SELECT max(e.score) FROM advisory_aliases al JOIN epss_scores e ON e.cve_id = upper(al.alias) WHERE al.advisory_id = v.advisory_id)) END DESC NULLS LAST,
@@ -108,17 +108,17 @@ WHERE v.snapshot_id = $1
        OR fa.reason_kind::text = @acceptance::text)
   AND (@exploited::text = ''
        OR (@exploited::text = 'true' AND v.type::text IN ('dependency','container','malware') AND (
-         EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(v.primary_identifier_value))
-         OR EXISTS (SELECT 1 FROM advisories adv
-                    LEFT JOIN advisory_aliases al ON al.advisory_id = adv.id
-                    JOIN kev_entries k2 ON k2.cve_id IN (upper(adv.canonical_id), upper(al.alias))
-                    WHERE adv.id = v.advisory_id)))
+         upper(v.primary_identifier_value) IN (SELECT k.cve_id FROM kev_entries k)
+         OR (v.advisory_id IS NOT NULL AND v.advisory_id IN (
+           SELECT adv.id FROM advisories adv JOIN kev_entries k2 ON k2.cve_id = upper(adv.canonical_id)
+           UNION
+           SELECT al.advisory_id FROM advisory_aliases al JOIN kev_entries k2 ON k2.cve_id = upper(al.alias)))))
        OR (@exploited::text = 'false' AND NOT (v.type::text IN ('dependency','container','malware') AND (
-         EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(v.primary_identifier_value))
-         OR EXISTS (SELECT 1 FROM advisories adv
-                    LEFT JOIN advisory_aliases al ON al.advisory_id = adv.id
-                    JOIN kev_entries k2 ON k2.cve_id IN (upper(adv.canonical_id), upper(al.alias))
-                    WHERE adv.id = v.advisory_id)))))
+         upper(v.primary_identifier_value) IN (SELECT k.cve_id FROM kev_entries k)
+         OR (v.advisory_id IS NOT NULL AND v.advisory_id IN (
+           SELECT adv.id FROM advisories adv JOIN kev_entries k2 ON k2.cve_id = upper(adv.canonical_id)
+           UNION
+           SELECT al.advisory_id FROM advisory_aliases al JOIN kev_entries k2 ON k2.cve_id = upper(al.alias)))))))
   AND (NOT @risk_only::bool OR (
        v.status != 'resolved'
          AND (v.status != 'suppressed' OR fd.fingerprint IS NOT NULL)

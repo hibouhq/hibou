@@ -248,16 +248,19 @@ func (ing *Ingester) replaceAffectedRanges(ctx context.Context, queries Ingester
 
 func (ing *Ingester) finalizeAdvisoryRecord(ctx context.Context, queries IngesterStore, advisoryRecord dbgen.Advisory, canonicalID string, result IngestResult) (dbgen.Advisory, error) {
 	isMalware := advisoryRecord.IsMalware || result.IsMalware
-	if _, err := queries.UpsertAdvisory(ctx, dbgen.UpsertAdvisoryParams{
-		CanonicalID: canonicalID,
-		Title:       advisoryRecord.Title,
-		Description: advisoryRecord.Description,
-		IsMalware:   isMalware,
-		MalwareType: coalesceMalwareType(advisoryRecord.MalwareType, normalizeMalwareType(result.MalwareType)),
-		PublishedAt: advisoryRecord.PublishedAt,
-		WithdrawnAt: advisoryRecord.WithdrawnAt,
-	}); err != nil {
-		return dbgen.Advisory{}, fmt.Errorf("update canonical advisory %s: %w", canonicalID, err)
+	malwareType := coalesceMalwareType(advisoryRecord.MalwareType, normalizeMalwareType(result.MalwareType))
+	if isMalware != advisoryRecord.IsMalware || malwareType != advisoryRecord.MalwareType {
+		if _, err := queries.UpsertAdvisory(ctx, dbgen.UpsertAdvisoryParams{
+			CanonicalID: canonicalID,
+			Title:       advisoryRecord.Title,
+			Description: advisoryRecord.Description,
+			IsMalware:   isMalware,
+			MalwareType: malwareType,
+			PublishedAt: advisoryRecord.PublishedAt,
+			WithdrawnAt: advisoryRecord.WithdrawnAt,
+		}); err != nil {
+			return dbgen.Advisory{}, fmt.Errorf("update canonical advisory %s: %w", canonicalID, err)
+		}
 	}
 	finalRecord, err := Rerate(ctx, queries, advisoryRecord.ID)
 	if err != nil {

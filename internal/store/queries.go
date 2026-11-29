@@ -100,7 +100,15 @@ func (q *Queries) GetComponentsByIDs(ctx context.Context, ids []uuid.UUID) ([]db
 }
 
 func (q *Queries) UpsertAdvisory(ctx context.Context, arg dbgen.UpsertAdvisoryParams) (dbgen.Advisory, error) {
-	return q.db.UpsertAdvisory(ctx, arg)
+	row, err := q.db.UpsertAdvisory(ctx, arg)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Under Read Committed, a concurrent insert with identical fields can
+		// commit between the statement snapshot and ON CONFLICT, leaving both
+		// the guarded DO UPDATE and the snapshot SELECT empty; a fresh lookup
+		// sees the committed row.
+		return q.db.GetAdvisoryByCanonicalID(ctx, arg.CanonicalID)
+	}
+	return row, err
 }
 
 func (q *Queries) UpdateAdvisoryCanonicalID(ctx context.Context, arg dbgen.UpdateAdvisoryCanonicalIDParams) error {

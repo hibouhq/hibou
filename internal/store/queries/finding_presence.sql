@@ -84,6 +84,13 @@ DELETE FROM producer_policies WHERE org_id = $1 AND producer = $2;
 SELECT id, type::text AS type, fingerprint, scanner_name, file_path, status::text AS status,
        origin::text AS origin, presence::text AS presence, presence_reason,
        last_seen_snapshot_id, last_seen_commit, consecutive_absences,
-       COALESCE(metadata -> 'trace_files', 'null'::jsonb) AS trace_files
+       COALESCE(metadata -> 'trace_files', 'null'::jsonb) AS trace_files,
+       component_id
 FROM vulnerabilities
 WHERE snapshot_id = $1;
+
+-- name: ListSnapshotComponentIDs :many
+-- The ids of the components in a snapshot's inventory, for finding presence:
+-- a dependency finding on a component that is not among them is gone,
+-- whether or not the advisory scan ran.
+SELECT component_id FROM snapshot_components WHERE snapshot_id = $1;

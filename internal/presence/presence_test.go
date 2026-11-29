@@ -389,3 +389,61 @@ func TestPlanClosesLocationKeyedRowsOfContentKeyedGroups(t *testing.T) {
 		t.Error("without LocationScopes nothing may be closed as a re-key")
 	}
 }
+
+// A dependency finding whose component left the inventory is resolved even
+// when the advisory scan failed or never ran: the inventory is the evidence.
+// A finding on a component still present stays "not re-checked".
+func TestPlanResolvesFindingsOfComponentsGoneFromInventory(t *testing.T) {
+	upgraded, kept, other := uuid.New(), uuid.New(), uuid.New()
+	dep := func(typ, fingerprint string, component *uuid.UUID) store.Vulnerability {
+		v := row(typ, "osv", fingerprint, "")
+		v.FilePath = nil
+		v.ComponentID = component
+		return v
+	}
+	previous := Snapshot{ID: uuid.New(), CommitSHA: "a1b2c3d", Rows: []store.Vulnerability{
+		dep("dependency", "on-upgraded", &upgraded),
+		dep("malware", "malware-on-upgraded", &upgraded),
+		dep("dependency", "on-kept", &kept),
+		dep("dependency", "no-component", nil),
+		// Same component id, but not the advisory matcher's finding.
+		{Type: "sast", ScannerName: "gosec", Fingerprint: "sast", FilePath: sp("a.go"), Status: "detected", Origin: "scanner", Presence: store.PresenceReported, ComponentID: &upgraded},
+	}}
+	inventory := map[uuid.UUID]struct{}{kept: {}, other: {}}
+
+	for name, runs := range map[string][]store.ProducerRun{
+		"scan failed":  {{Producer: ProducerSBOMMatching, Outcome: store.ProducerOutcomeFailed, Scope: store.ProducerScopeFull}},
+		"scan pending": {{Producer: ProducerSBOMMatching, Outcome: ""}},
+		"scan missing": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			current := Snapshot{ID: uuid.New(), CommitSHA: "e4f5a6b", Runs: runs}
+			carries, resolutions := Plan(previous, current, Options{Components: inventory})
+
+			resolved := resolutionReasons(resolutions)
+			if len(resolved) != 2 || resolved["on-upgraded"] != ResolvedFixed || resolved["malware-on-upgraded"] != ResolvedFixed {
+				t.Errorf("resolutions = %v, want both findings of the removed component as fixed", resolved)
+			}
+			carried := carriedReasons(carries)
+			for _, fingerprint := range []string{"on-kept", "no-component", "sast"} {
+				if _, ok := carried[fingerprint]; !ok {
+					t.Errorf("%s must stay carried, got carries %v", fingerprint, carried)
+				}
+			}
+			if len(carried) != 3 {
+				t.Errorf("carries = %v, want exactly the three findings the inventory says nothing about", carried)
+			}
+			for _, carry := range carries {
+				if carry.Presence != store.PresenceNotRechecked {
+					t.Errorf("%s carried as %s, want not re-checked", carry.Source.Fingerprint, carry.Presence)
+				}
+			}
+		})
+	}
+
+	// Inventory unknown: nothing is inferred, everything stays carried.
+	carries, resolutions := Plan(previous, Snapshot{ID: uuid.New(), CommitSHA: "e4f5a6b"}, Options{})
+	if len(resolutions) != 0 || len(carries) != 5 {
+		t.Errorf("without an inventory: %d resolutions, %d carries; want 0 and 5", len(resolutions), len(carries))
+	}
+}

@@ -548,3 +548,43 @@ func TestFixAndVerifiedQualifiers(t *testing.T) {
 		}
 	}
 }
+
+func TestIsFindingLevelOnly(t *testing.T) {
+	findingOnly := []string{
+		"",
+		"exploited:true",
+		"exploited:false",
+		"type:secret verified:true",
+		"type:malware",
+		"epss:>=0.5 OR exploited:true",
+		"cwe:79 fix:available acceptance:open",
+		"(type:dependency AND scanner:osv) OR log4j",
+	}
+	for _, q := range findingOnly {
+		node, err := Parse(q)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", q, err)
+		}
+		if !IsFindingLevelOnly(node) {
+			t.Errorf("IsFindingLevelOnly(%q) = false, want true", q)
+		}
+	}
+	snapshotDependent := []string{
+		"severity:critical",
+		"status:detected",
+		"file:auth/",
+		"cvss:>=7",
+		"presence:not-rechecked",
+		"exploited:true severity:critical",
+		"(type:malware OR file:main.go)",
+	}
+	for _, q := range snapshotDependent {
+		node, err := Parse(q)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", q, err)
+		}
+		if IsFindingLevelOnly(node) {
+			t.Errorf("IsFindingLevelOnly(%q) = true, want false", q)
+		}
+	}
+}

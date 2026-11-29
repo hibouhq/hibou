@@ -425,18 +425,7 @@ func (q *Queries) ListVulnerabilitiesBySnapshots(ctx context.Context, snapshotID
 
 	switch normalizeExploitedFilter(opts.Exploited) {
 	case "true":
-		// Same membership the gate blocks on (union across catalogs); scoped to
-		// the finding types an advisory can stand behind. kev_entries carries
-		// an index on cve_id, and advisory ids arrive from the row.
-		conds = append(conds, `v.type IN ('dependency','container','malware') AND (
-			EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(v.primary_identifier_value))
-			OR EXISTS (
-				SELECT 1 FROM advisories a
-				LEFT JOIN advisory_aliases al ON al.advisory_id = a.id
-				JOIN kev_entries k2 ON k2.cve_id IN (upper(a.canonical_id), upper(al.alias))
-				WHERE a.id = v.advisory_id
-			)
-		)`)
+		conds = append(conds, exploitedVulnerabilityPredicate("v"))
 	case "false":
 		conds = append(conds, "NOT ("+exploitedVulnerabilityPredicate("v")+")")
 	}
@@ -482,6 +471,86 @@ func (q *Queries) ListVulnerabilitiesBySnapshots(ctx context.Context, snapshotID
 	}
 
 	return vulnerabilities, int(total), nil
+}
+
+// ListRepositoryVulnerabilitiesForSweep evaluates a validated incident-rule
+// predicate over a single repository's snapshots without a COUNT(*) pass.
+// The predicate's first placeholder must be $3 ($1 is repoID, $2 is
+// snapshotIDs). When findingLevelOnly is true, finding-level conditions are
+// evaluated once per repository finding in a materialized CTE before joining
+// snapshot_findings via (finding_id, snapshot_id), cutting work from O(rows
+// across all refs) to O(distinct findings in the repository).
+func (q *Queries) ListRepositoryVulnerabilitiesForSweep(ctx context.Context, repoID uuid.UUID, snapshotIDs []uuid.UUID, where string, params []interface{}, findingLevelOnly bool, limit int) ([]Vulnerability, error) {
+	if len(snapshotIDs) == 0 || limit <= 0 {
+		return []Vulnerability{}, nil
+	}
+
+	baseArgs := make([]interface{}, 0, len(params)+2)
+	baseArgs = append(baseArgs, repoID, pq.Array(snapshotIDs))
+	baseArgs = append(baseArgs, params...)
+	sortParam := len(baseArgs) + 1
+	limitParam := sortParam + 1
+
+	var listSQL string
+	if findingLevelOnly {
+		findingWhere := "v.repo_id = $1 AND " + riskOnlyVulnerabilityPredicate("v")
+		if strings.TrimSpace(where) != "" {
+			findingWhere += " AND (" + where + ")"
+		}
+		// #nosec G201 -- predicate originates in filterquery; all values are positional parameters.
+		listSQL = fmt.Sprintf(`WITH matched_findings AS MATERIALIZED (
+SELECT v.id AS finding_id
+FROM findings v
+%s
+WHERE %s
+)
+SELECT %s, %s
+FROM matched_findings mf
+JOIN vulnerabilities v ON v.id = mf.finding_id
+%s
+WHERE v.snapshot_id = ANY($2)
+  AND %s
+%s
+LIMIT $%d`,
+			acceptanceJoinClause, findingWhere,
+			dynamicVulnerabilitySelectColumns(), acceptanceProjectionColumns,
+			acceptanceJoinClause, riskOnlyVulnerabilityPredicate("v"),
+			vulnerabilityOrderByClause(sortParam), limitParam)
+	} else {
+		fullWhere := "v.repo_id = $1 AND v.snapshot_id = ANY($2) AND " + riskOnlyVulnerabilityPredicate("v")
+		if strings.TrimSpace(where) != "" {
+			fullWhere += " AND (" + where + ")"
+		}
+		// #nosec G201 -- predicate originates in filterquery; all values are positional parameters.
+		listSQL = fmt.Sprintf(`SELECT %s, %s FROM vulnerabilities v
+%s
+WHERE %s
+%s
+LIMIT $%d`,
+			dynamicVulnerabilitySelectColumns(), acceptanceProjectionColumns,
+			acceptanceJoinClause, fullWhere,
+			vulnerabilityOrderByClause(sortParam), limitParam)
+	}
+
+	listArgs := append(append([]interface{}{}, baseArgs...), "", limit)
+	rows, err := q.sqlDB.QueryContext(ctx, listSQL, listArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	vulnerabilities := []Vulnerability{}
+	for rows.Next() {
+		vulnerability, scanErr := scanVulnerabilityWithAcceptance(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		vulnerabilities = append(vulnerabilities, *vulnerability)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return vulnerabilities, nil
 }
 
 // ListVulnerabilitiesBySnapshotsDynamicWithFilters applies a validated dynamic
@@ -621,14 +690,13 @@ func riskOnlyVulnerabilityPredicate(alias string) string {
 
 func exploitedVulnerabilityPredicate(alias string) string {
 	return fmt.Sprintf(`%s.type IN ('dependency','container','malware') AND (
-		EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(%s.primary_identifier_value))
-		OR EXISTS (
-			SELECT 1 FROM advisories a
-			LEFT JOIN advisory_aliases al ON al.advisory_id = a.id
-			JOIN kev_entries k2 ON k2.cve_id IN (upper(a.canonical_id), upper(al.alias))
-			WHERE a.id = %s.advisory_id
-		)
-	)`, alias, alias, alias)
+		upper(%s.primary_identifier_value) IN (SELECT k.cve_id FROM kev_entries k)
+		OR (%s.advisory_id IS NOT NULL AND %s.advisory_id IN (
+			SELECT a.id FROM advisories a JOIN kev_entries k ON k.cve_id = upper(a.canonical_id)
+			UNION
+			SELECT al.advisory_id FROM advisory_aliases al JOIN kev_entries k ON k.cve_id = upper(al.alias)
+		))
+	)`, alias, alias, alias, alias)
 }
 
 func normalizeExploitedFilter(value string) string {
@@ -1062,33 +1130,25 @@ func vulnerabilityOrderByClause(sortParam int) string {
 	// the banner count and the pinned rows agree. KEV pins next, for the
 	// default and risk sorts.
 	return fmt.Sprintf(`ORDER BY
-	CASE WHEN type = 'malware'
-		AND (status = 'detected' OR (status = 'suppressed' AND fd.fingerprint IS NOT NULL))
+	CASE WHEN v.type = 'malware'
+		AND (v.status = 'detected' OR (v.status = 'suppressed' AND fd.fingerprint IS NOT NULL))
 		AND COALESCE(fa.reason_kind::text, '') <> 'false_positive'
 	THEN 0 ELSE 1 END ASC,
 	CASE WHEN ($%d::text IN ('', 'detected_desc', 'severity_desc', 'risk_desc'))
-		AND type IN ('dependency', 'container', 'malware') AND (
-			EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = upper(primary_identifier_value))
-			OR EXISTS (
-				SELECT 1 FROM advisories a
-				LEFT JOIN advisory_aliases al ON al.advisory_id = a.id
-				JOIN kev_entries k2 ON k2.cve_id IN (upper(a.canonical_id), upper(al.alias))
-				WHERE a.id = advisory_id
-			)
-		) THEN 0 ELSE 1 END ASC,
-  CASE WHEN $%d::text IN ('risk_desc', 'epss_desc') THEN GREATEST((SELECT e.score FROM epss_scores e WHERE e.cve_id = upper(primary_identifier_value)), (SELECT max(e.score) FROM advisory_aliases al JOIN epss_scores e ON e.cve_id = upper(al.alias) WHERE al.advisory_id = advisory_id)) END DESC NULLS LAST,
-  CASE WHEN $%d::text IN ('risk_desc', 'cvss_desc') THEN cvss_score END DESC NULLS LAST,
-  CASE WHEN $%d::text = 'risk_desc' THEN severity_rank END DESC,
-  CASE WHEN $%d::text IN ('risk_asc', 'epss_asc') THEN GREATEST((SELECT e.score FROM epss_scores e WHERE e.cve_id = upper(primary_identifier_value)), (SELECT max(e.score) FROM advisory_aliases al JOIN epss_scores e ON e.cve_id = upper(al.alias) WHERE al.advisory_id = advisory_id)) END ASC NULLS FIRST,
-  CASE WHEN $%d::text IN ('risk_asc', 'cvss_asc') THEN cvss_score END ASC NULLS FIRST,
-  CASE WHEN $%d::text = 'risk_asc' THEN severity_rank END ASC,
-  CASE WHEN $%d::text = 'severity_asc' THEN severity_rank END ASC,
-  CASE WHEN $%d::text = 'severity_desc' THEN severity_rank END DESC,
-  CASE WHEN $%d::text = 'status_asc' THEN status END ASC,
-  CASE WHEN $%d::text = 'status_desc' THEN status END DESC,
-  CASE WHEN $%d::text = 'detected_asc' THEN detected_at END ASC,
-  CASE WHEN $%d::text = 'detected_desc' OR $%d::text = '' THEN detected_at END DESC,
-	id DESC`, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam)
+		AND %s THEN 0 ELSE 1 END ASC,
+  CASE WHEN $%d::text IN ('risk_desc', 'epss_desc') THEN GREATEST((SELECT e.score FROM epss_scores e WHERE e.cve_id = upper(v.primary_identifier_value)), (SELECT max(e.score) FROM advisory_aliases al JOIN epss_scores e ON e.cve_id = upper(al.alias) WHERE al.advisory_id = v.advisory_id)) END DESC NULLS LAST,
+  CASE WHEN $%d::text IN ('risk_desc', 'cvss_desc') THEN v.cvss_score END DESC NULLS LAST,
+  CASE WHEN $%d::text = 'risk_desc' THEN v.severity_rank END DESC,
+  CASE WHEN $%d::text IN ('risk_asc', 'epss_asc') THEN GREATEST((SELECT e.score FROM epss_scores e WHERE e.cve_id = upper(v.primary_identifier_value)), (SELECT max(e.score) FROM advisory_aliases al JOIN epss_scores e ON e.cve_id = upper(al.alias) WHERE al.advisory_id = v.advisory_id)) END ASC NULLS FIRST,
+  CASE WHEN $%d::text IN ('risk_asc', 'cvss_asc') THEN v.cvss_score END ASC NULLS FIRST,
+  CASE WHEN $%d::text = 'risk_asc' THEN v.severity_rank END ASC,
+  CASE WHEN $%d::text = 'severity_asc' THEN v.severity_rank END ASC,
+  CASE WHEN $%d::text = 'severity_desc' THEN v.severity_rank END DESC,
+  CASE WHEN $%d::text = 'status_asc' THEN v.status END ASC,
+  CASE WHEN $%d::text = 'status_desc' THEN v.status END DESC,
+  CASE WHEN $%d::text = 'detected_asc' THEN v.detected_at END ASC,
+  CASE WHEN $%d::text = 'detected_desc' OR $%d::text = '' THEN v.detected_at END DESC,
+	v.id DESC`, sortParam, exploitedVulnerabilityPredicate("v"), sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam, sortParam)
 }
 
 func vulnerabilityScanDest(row *dbgen.Vulnerability) []interface{} {

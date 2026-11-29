@@ -196,6 +196,8 @@ the current snapshot does **not** report:
 
 ```
 not covered, producer retired and not running ─────────► resolve producer_retired
+not covered, dependency or malware finding whose
+  component left the snapshot's inventory ─────────────► resolve fixed
 not covered by its producer ───────────────────────────► carry  not_rechecked  (reason)
 covered:
   policy explicit ──────────────────────────────────────► carry  unconfirmed  explicit_policy
@@ -215,6 +217,15 @@ assertion (manual/agent):
   file removed ──────────────────────────────────────────► carry  not_rechecked  location_gone
   else ──────────────────────────────────────────────────► carry  not_rechecked  assertion
 ```
+
+The inventory rule exists because advisory matching can only report a
+finding on a component the inventory holds. When a dependency is upgraded
+and the advisory scan of the new snapshot fails or has not run, the
+findings on the old version would otherwise be carried as "not re-checked"
+on a version the snapshot no longer contains. The rule applies only once
+the snapshot is assembled (not `pending`, `processing` or `failed`) and has
+an inventory; a finding on a component that is still present stays
+"not re-checked" until a scan completes.
 
 Notes on the rules:
 

@@ -1,32 +1,48 @@
 -- name: UpsertAdvisory :one
 -- Severity and CVSS are not written here: they are derived from the
 -- advisory's ratings by SetAdvisoryRating once its sources are stored
--- (ADR-038 §2).
-INSERT INTO advisories (canonical_id, title, description, is_malware, malware_type, published_at, withdrawn_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (canonical_id) DO UPDATE SET
-    title = EXCLUDED.title,
-    description = EXCLUDED.description,
-    is_malware = EXCLUDED.is_malware,
-    malware_type = EXCLUDED.malware_type,
-    published_at = EXCLUDED.published_at,
-    withdrawn_at = EXCLUDED.withdrawn_at,
-    updated_at = NOW()
-RETURNING *;
+-- (ADR-038 §2). Skips the UPDATE when every stored field is unchanged so
+-- repeated refreshes do not rewrite rows or bloat the heap.
+WITH ins AS (
+    INSERT INTO advisories (canonical_id, title, description, is_malware, malware_type, published_at, withdrawn_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT (canonical_id) DO UPDATE SET
+        title = EXCLUDED.title,
+        description = EXCLUDED.description,
+        is_malware = EXCLUDED.is_malware,
+        malware_type = EXCLUDED.malware_type,
+        published_at = EXCLUDED.published_at,
+        withdrawn_at = EXCLUDED.withdrawn_at,
+        updated_at = NOW()
+    WHERE (advisories.title, advisories.description, advisories.is_malware, advisories.malware_type, advisories.published_at, advisories.withdrawn_at)
+          IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.description, EXCLUDED.is_malware, EXCLUDED.malware_type, EXCLUDED.published_at, EXCLUDED.withdrawn_at)
+    RETURNING *
+)
+SELECT * FROM advisories WHERE advisories.canonical_id = $1 AND NOT EXISTS (SELECT 1 FROM ins)
+UNION ALL
+SELECT * FROM ins
+LIMIT 1;
 
 -- name: SetAdvisoryRating :one
-UPDATE advisories
-SET severity = sqlc.arg(severity),
-    cvss_score = sqlc.narg(cvss_score),
-    cvss_version = sqlc.narg(cvss_version),
-    cvss_vector = sqlc.arg(cvss_vector),
-    rated_by = sqlc.arg(rated_by),
-    updated_at = CASE
-        WHEN (severity, cvss_score, cvss_version, cvss_vector, rated_by)
-             IS DISTINCT FROM (sqlc.arg(severity), sqlc.narg(cvss_score)::numeric, sqlc.narg(cvss_version)::cvss_version, sqlc.arg(cvss_vector)::text, sqlc.arg(rated_by)::text)
-        THEN NOW() ELSE updated_at END
-WHERE id = sqlc.arg(advisory_id)
-RETURNING *;
+-- Skips the UPDATE when the derived rating is unchanged so provider refreshes
+-- do not create dead tuples in advisories.
+WITH upd AS (
+    UPDATE advisories
+    SET severity = sqlc.arg(severity),
+        cvss_score = sqlc.narg(cvss_score),
+        cvss_version = sqlc.narg(cvss_version),
+        cvss_vector = sqlc.arg(cvss_vector),
+        rated_by = sqlc.arg(rated_by),
+        updated_at = NOW()
+    WHERE advisories.id = sqlc.arg(advisory_id)
+      AND (advisories.severity, advisories.cvss_score, advisories.cvss_version, advisories.cvss_vector, advisories.rated_by)
+          IS DISTINCT FROM (sqlc.arg(severity), sqlc.narg(cvss_score)::numeric, sqlc.narg(cvss_version)::cvss_version, sqlc.arg(cvss_vector)::text, sqlc.arg(rated_by)::text)
+    RETURNING *
+)
+SELECT * FROM advisories WHERE advisories.id = sqlc.arg(advisory_id) AND NOT EXISTS (SELECT 1 FROM upd)
+UNION ALL
+SELECT * FROM upd
+LIMIT 1;
 
 -- name: UpdateAdvisoryCanonicalID :exec
 UPDATE advisories
