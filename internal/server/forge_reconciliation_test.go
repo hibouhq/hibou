@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -422,5 +424,92 @@ func TestForgePollingBuildMatchesRunAttemptAndCommit(t *testing.T) {
 		if snapshot.Status != expected {
 			t.Fatalf("snapshot %d status=%s want=%s", i, snapshot.Status, expected)
 		}
+	}
+}
+
+// A repository observed with more new refs than one run may apply is
+// imported over several runs, each committing its batch, instead of one
+// transaction that cannot finish in time and starts over on every attempt.
+func TestForgePollingAppliesRefsInBatches(t *testing.T) {
+	srv, repo, fake := newReconciliationFixture(t)
+	const extra = 30
+	for i := range forgeRefApplyBatch + extra {
+		fake.refs = append(fake.refs, forge.RefObservation{Name: fmt.Sprintf("branch-%04d", i), SHA: fmt.Sprintf("%040x", i+1)})
+	}
+	// Tags never seen before must not cost a lookup each, nor fail the run.
+	fake.refs = append(fake.refs, forge.RefObservation{Name: "v1.0.0", SHA: strings.Repeat("c", 40), Tag: true})
+
+	branches := func() int {
+		t.Helper()
+		var count int
+		if err := srv.db.QueryRow(`SELECT count(*) FROM refs WHERE repo_id=$1 AND ref_type='branch'`, repo.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	note := func() string {
+		t.Helper()
+		var value sql.NullString
+		if err := srv.db.QueryRow(`SELECT state->>'note' FROM forge_reconciliation WHERE provider=$1 AND kind='refs'`, repo.Provider).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value.String
+	}
+
+	if err := reconcileTestScope(t, srv, repo, "refs"); err != nil {
+		t.Fatal(err)
+	}
+	if got := branches(); got != forgeRefApplyBatch {
+		t.Fatalf("first run applied %d branches, want one batch of %d", got, forgeRefApplyBatch)
+	}
+	if !strings.Contains(note(), "paged") {
+		t.Fatalf("first run must say the import is paged, note=%q", note())
+	}
+	// The job comes back at the poll interval, not the inventory interval.
+	var soon bool
+	if err := srv.db.QueryRow(`SELECT next_due_at < now()+interval '3 minutes' FROM forge_reconciliation WHERE provider=$1 AND kind='refs'`, repo.Provider).Scan(&soon); err != nil || !soon {
+		t.Fatalf("a paged import must be rescheduled at the poll interval: soon=%t err=%v", soon, err)
+	}
+
+	if err := reconcileTestScope(t, srv, repo, "refs"); err != nil {
+		t.Fatal(err)
+	}
+	if got := branches(); got != forgeRefApplyBatch+extra {
+		t.Fatalf("second run left %d branches, want all %d", got, forgeRefApplyBatch+extra)
+	}
+	if strings.Contains(note(), "paged") {
+		t.Fatalf("nothing is deferred after the second run, note=%q", note())
+	}
+
+	// Converged: a third run changes nothing.
+	if err := reconcileTestScope(t, srv, repo, "refs"); err != nil {
+		t.Fatal(err)
+	}
+	if got := branches(); got != forgeRefApplyBatch+extra {
+		t.Fatalf("third run changed the branches: %d", got)
+	}
+}
+
+func TestSameAnalysisRevisionIgnoresLegacyVersionPrefix(t *testing.T) {
+	srv := &Server{cfg: config.Config{
+		SecretScan:   config.SecretScanConfig{Enabled: true, OnPush: true, Providers: []string{"gitleaks"}},
+		DepInventory: config.DepInventoryConfig{Enabled: true, OnPush: true},
+	}}
+	current := srv.forgeAnalysisRevision()
+	if !sameAnalysisRevision(current, current) {
+		t.Fatal("identical revisions must match")
+	}
+	if !sameAnalysisRevision("v0.1.0-alpha.113|"+current, current) {
+		t.Fatal("legacy version-prefixed checkpoint with identical scanner config must match")
+	}
+	if sameAnalysisRevision("", current) {
+		t.Fatal("empty previous revision must not match")
+	}
+	srv.cfg.SecretScan.OnPush = false
+	if sameAnalysisRevision(current, srv.forgeAnalysisRevision()) {
+		t.Fatal("changed scanner config must invalidate the revision")
+	}
+	if sameAnalysisRevision("v0.1.0-alpha.113|"+current, srv.forgeAnalysisRevision()) {
+		t.Fatal("legacy checkpoint with different scanner config must not match")
 	}
 }

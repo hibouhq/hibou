@@ -20,6 +20,11 @@ import (
 
 const advisoryScanTimeout = 30 * time.Minute
 
+// abandonedScanAge is how long a scan may stay pending or running before it
+// is taken for dead. Every scan runs under advisoryScanTimeout, queueing for
+// a slot included, so twice that leaves no live scan behind.
+const abandonedScanAge = 2 * advisoryScanTimeout
+
 func (s *Server) runAdvisoryScanLoop(ctx context.Context) {
 	if s.advisoryScanner == nil || len(s.advisoryProviders) == 0 || s.cfg.AdvisoryScan.Interval <= 0 {
 		return
@@ -71,6 +76,13 @@ func (s *Server) runAdvisoryScanPass(ctx context.Context) {
 }
 
 func (s *Server) advisoryScanPass(ctx context.Context) error {
+	// A scan whose process died stays "running" and blocks every later scan
+	// of its snapshot (this pass counts it as skipped_active, forever).
+	if cancelled, err := s.queries.CancelAbandonedScans(ctx, abandonedScanAge, "cancelled: abandoned (no worker finished it)"); err != nil {
+		s.log.Warn().Err(err).Msg("cancel abandoned advisory scans")
+	} else if cancelled > 0 {
+		s.log.Warn().Int64("scans", cancelled).Msg("cancelled abandoned advisory scans")
+	}
 	snapshotIDs, err := s.listLatestSnapshotsForAdvisoryScan(ctx)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -178,11 +190,21 @@ func (s *Server) listLatestSnapshotsForAdvisoryScan(ctx context.Context) ([]uuid
 	for _, id := range pinned {
 		candidates = append(candidates, candidate{id: id, priority: advisoryPriorityReleasePinned})
 	}
+	// Within a priority, the snapshot scanned longest ago goes first (never
+	// scanned before all). The pass has a time limit; ordered by id alone, a
+	// pass that ran out of time scanned the same first snapshots again next
+	// time and never reached the others.
+	ids := make([]uuid.UUID, len(candidates))
+	for i, c := range candidates {
+		ids[i] = c.id
+	}
+	lastScanned, err := s.queries.LastCompletedScanTimes(ctx, ids)
+	if err != nil {
+		s.log.Warn().Err(err).Msg("load last scan times; advisory scan order falls back to snapshot id")
+		lastScanned = nil
+	}
 	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].priority != candidates[j].priority {
-			return candidates[i].priority < candidates[j].priority
-		}
-		return candidates[i].id.String() < candidates[j].id.String()
+		return advisoryScanBefore(candidates[i].priority, candidates[j].priority, candidates[i].id, candidates[j].id, lastScanned)
 	})
 	snapshotIDs := make([]uuid.UUID, 0, len(candidates))
 	seen := make(map[uuid.UUID]struct{}, len(candidates))
@@ -194,6 +216,19 @@ func (s *Server) listLatestSnapshotsForAdvisoryScan(ctx context.Context) ([]uuid
 		snapshotIDs = append(snapshotIDs, c.id)
 	}
 	return snapshotIDs, nil
+}
+
+// advisoryScanBefore orders two scan candidates: priority first, then the
+// one whose last completed scan is older (none at all counts as oldest),
+// then id so the order is stable.
+func advisoryScanBefore(priorityA, priorityB int, a, b uuid.UUID, lastScanned map[uuid.UUID]time.Time) bool {
+	if priorityA != priorityB {
+		return priorityA < priorityB
+	}
+	if at, bt := lastScanned[a], lastScanned[b]; !at.Equal(bt) {
+		return at.Before(bt)
+	}
+	return a.String() < b.String()
 }
 
 const (

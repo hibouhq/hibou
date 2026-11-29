@@ -87,37 +87,64 @@ func TestForgeDeliveryLockReleasesAfterCallerCancellation(t *testing.T) {
 	next()
 }
 
-func TestForgePollingDefersBusyProviderWithoutWaiting(t *testing.T) {
+// A provider another replica is working on is skipped before anything is
+// claimed: the due job is left untouched (no attempt counted, no failed run,
+// no push-back) and is picked up as soon as the lock is free.
+func TestForgePollingDoesNotClaimWhileProviderIsBusy(t *testing.T) {
 	s, repo, _ := newReconciliationFixture(t)
 	ctx := context.Background()
 	release, err := s.lockForgeDelivery(ctx, repo.Provider, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
 	if err := s.queries.EnsureForgeReconciliation(ctx, repo.Provider, "busy", "refs", uuid.NullUUID{UUID: repo.ID, Valid: true}); err != nil {
 		t.Fatal(err)
 	}
-	job, err := s.queries.ClaimForgeReconciliation(ctx, []string{repo.Provider}, uuid.New(), time.Now())
-	if err != nil || job == nil {
-		t.Fatalf("claim=%+v err=%v", job, err)
-	}
-	started := time.Now()
-	s.processForgeReconciliation(ctx, job)
-	if time.Since(started) > 2*time.Second {
-		t.Fatal("polling waited on a busy provider lock")
-	}
-	jobs, err := s.queries.ListForgeReconciliation(ctx)
-	if err != nil {
+	if _, err := s.db.Exec(`UPDATE forge_reconciliation SET next_due_at=now()-interval '1 second' WHERE provider=$1`, repo.Provider); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range jobs {
-		if row.ID == job.ID {
-			if row.LastError == "" || !row.NextDueAt.After(time.Now()) {
-				t.Fatalf("busy poll was not recorded and deferred: %+v", row)
-			}
-			return
-		}
+
+	started := time.Now()
+	job, unlock := s.claimForgeReconciliation(ctx, []string{repo.Provider})
+	if job != nil {
+		unlock()
+		release()
+		t.Fatalf("claimed %s/%s while another connection holds the provider lock", job.Scope, job.Kind)
 	}
-	t.Fatal("reconciliation job disappeared")
+	if time.Since(started) > 2*time.Second {
+		release()
+		t.Fatal("polling waited on a busy provider lock")
+	}
+	var attempts, runs int
+	var lastError string
+	if err := s.db.QueryRow(`SELECT attempts, last_error FROM forge_reconciliation WHERE provider=$1 AND scope='busy'`, repo.Provider).Scan(&attempts, &lastError); err != nil {
+		release()
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM forge_reconciliation_runs r JOIN forge_reconciliation j ON j.id=r.job_id WHERE j.provider=$1`, repo.Provider).Scan(&runs); err != nil {
+		release()
+		t.Fatal(err)
+	}
+	if attempts != 0 || lastError != "" || runs != 0 {
+		release()
+		t.Fatalf("a busy provider must leave the job untouched: attempts=%d last_error=%q runs=%d", attempts, lastError, runs)
+	}
+
+	release()
+	job, unlock = s.claimForgeReconciliation(ctx, []string{repo.Provider})
+	if job == nil {
+		t.Fatal("the due job must be claimed once the provider lock is free")
+	}
+	// The claim holds the provider lock until its unlock is called.
+	if second, err := s.lockForgeDelivery(ctx, repo.Provider, true); err == nil {
+		second()
+		unlock()
+		t.Fatal("the claim does not hold the provider lock")
+	}
+	unlock()
+	again, err := s.lockForgeDelivery(ctx, repo.Provider, true)
+	if err != nil {
+		t.Fatalf("unlock did not release the provider lock: %v", err)
+	}
+	again()
 }

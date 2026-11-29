@@ -22,13 +22,13 @@ import (
 	"github.com/hibouhq/hibou/internal/events"
 	"github.com/hibouhq/hibou/internal/forge"
 	"github.com/hibouhq/hibou/internal/store"
-	"github.com/hibouhq/hibou/internal/version"
 )
 
 type forgeCheckpoint struct {
 	Cache            forge.ResponseCache               `json:"cache,omitempty"`
 	Refs             []forge.RefObservation            `json:"refs,omitempty"`
 	PRs              []forge.PullRequestEvent          `json:"prs,omitempty"`
+	UnreadablePRs    []int                             `json:"unreadable_prs,omitempty"`
 	Releases         []forge.ReleaseObservation        `json:"releases,omitempty"`
 	Installations    []store.ForgeInstallationSnapshot `json:"installations,omitempty"`
 	Note             string                            `json:"note,omitempty"`
@@ -38,9 +38,44 @@ type forgeCheckpoint struct {
 	AnalysisRevision string                            `json:"analysis_revision,omitempty"`
 }
 
+// forgeAnalysisRevision identifies the scanner settings that decide whether
+// already-tracked refs need new background jobs queued. It intentionally omits
+// the binary version so routine upgrades do not re-queue full secret scans for
+// every branch of every repository.
+func (s *Server) forgeAnalysisRevision() string {
+	return fmt.Sprintf("%t|%t|%q|%t|%t|%s",
+		s.cfg.SecretScan.Enabled, s.cfg.SecretScan.OnPush, s.cfg.SecretScan.Providers,
+		s.cfg.DepInventory.Enabled, s.cfg.DepInventory.OnPush, depinventory.Version)
+}
+
+// sameAnalysisRevision reports whether a stored checkpoint's revision matches
+// the current one, treating legacy "<version>|<config>" checkpoints as equal
+// when the scanner configuration portion is unchanged.
+func sameAnalysisRevision(previous, current string) bool {
+	if previous == current {
+		return true
+	}
+	if _, rest, ok := strings.Cut(previous, "|"); ok && rest == current {
+		return true
+	}
+	return false
+}
+
 type forgeObservationSourceKey struct{}
 
 const forgeDeliveryLockTimeout = 5 * time.Second
+
+// errForgeDeliveryBusy: the provider's delivery lock is held by another
+// connection. For the poller this is not a failure, only "not now".
+var errForgeDeliveryBusy = errors.New("another replica is processing this forge")
+
+// forgeRefApplyBatch bounds how many new or moved refs one refs
+// reconciliation applies. Each one is handled like a push (ref, snapshot
+// lookups, secret scan and dependency extraction jobs) inside the run's
+// single transaction and time limit; a repository observed for the first
+// time with thousands of branches and tags could never finish, rolled back
+// and started over on every attempt. The rest is applied by the next runs.
+const forgeRefApplyBatch = 200
 
 func (s *Server) forgeEventConfig(id string) config.ForgeConfig {
 	for _, fc := range s.cfg.Forges {
@@ -67,7 +102,7 @@ func (s *Server) lockForgeDelivery(ctx context.Context, provider string, try boo
 		err = conn.QueryRowContext(acquire, `SELECT pg_try_advisory_lock(hashtextextended($1,0))`, key).Scan(&locked)
 		if err == nil && !locked {
 			_ = conn.Close()
-			return nil, errors.New("another replica is processing this forge")
+			return nil, errForgeDeliveryBusy
 		}
 	} else {
 		_, err = conn.ExecContext(acquire, `SELECT pg_advisory_lock(hashtextextended($1,0))`, key)
@@ -125,14 +160,11 @@ func (s *Server) runForgeReconciliationLoop(ctx context.Context) {
 				initialized[provider] = true
 			}
 		}
-		// One bounded scope per replica. Other replicas claim different
-		// providers; per-provider locks also serialize hybrid deliveries.
-		job, err := s.queries.ClaimForgeReconciliation(ctx, providers, uuid.New(), time.Now().UTC())
-		if err != nil {
-			s.log.Error().Err(err).Msg("claim forge reconciliation")
-		}
+		// One bounded scope per replica; per-provider locks also serialize
+		// hybrid deliveries.
+		job, unlock := s.claimForgeReconciliation(ctx, providers)
 		if job != nil {
-			s.processForgeReconciliation(ctx, job)
+			s.processForgeReconciliation(ctx, job, unlock)
 		}
 		if job != nil {
 			timer.Reset(0)
@@ -142,14 +174,45 @@ func (s *Server) runForgeReconciliationLoop(ctx context.Context) {
 	}
 }
 
-func (s *Server) processForgeReconciliation(parent context.Context, job *store.ForgeReconciliation) {
+// claimForgeReconciliation takes a provider's delivery lock first and claims
+// a due job of that provider only once it holds the lock. It returns the job
+// with the function releasing the lock, or nil when nothing is due on a
+// provider this replica can work on.
+//
+// The order matters. Claiming first and locking afterwards made every replica
+// but one fail its claim whenever they shared a provider: the job was recorded
+// as failed with "another replica is processing this forge", its attempt
+// counter grew and it was pushed back by up to five minutes, although nothing
+// had gone wrong.
+func (s *Server) claimForgeReconciliation(ctx context.Context, providers []string) (*store.ForgeReconciliation, func()) {
+	for _, provider := range providers {
+		unlock, err := s.lockForgeDelivery(ctx, provider, true)
+		if errors.Is(err, errForgeDeliveryBusy) {
+			continue
+		}
+		if err != nil {
+			s.log.Error().Err(err).Str("provider", provider).Msg("lock forge for reconciliation")
+			continue
+		}
+		job, err := s.queries.ClaimForgeReconciliation(ctx, []string{provider}, uuid.New(), time.Now().UTC())
+		if err != nil {
+			s.log.Error().Err(err).Str("provider", provider).Msg("claim forge reconciliation")
+		}
+		if job != nil {
+			return job, unlock
+		}
+		unlock()
+	}
+	return nil, nil
+}
+
+// processForgeReconciliation runs a claimed job. The caller holds the
+// provider's delivery lock; unlock releases it.
+func (s *Server) processForgeReconciliation(parent context.Context, job *store.ForgeReconciliation, unlock func()) {
+	defer unlock()
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	unlock, err := s.lockForgeDelivery(ctx, job.Provider, true)
-	if err == nil {
-		defer unlock()
-		err = s.reconcileForgeScope(ctx, job)
-	}
+	err := s.reconcileForgeScope(ctx, job)
 	if err == nil {
 		return
 	}
@@ -194,8 +257,7 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 		return fmt.Errorf("decode forge checkpoint: %w", err)
 	}
 	next := forgeCheckpoint{Cache: forge.ResponseCache{}, Initialized: true,
-		AnalysisRevision: fmt.Sprintf("%s|%t|%t|%q|%t|%t|%s", version.Version, s.cfg.SecretScan.Enabled, s.cfg.SecretScan.OnPush,
-			s.cfg.SecretScan.Providers, s.cfg.DepInventory.Enabled, s.cfg.DepInventory.OnPush, depinventory.Version)}
+		AnalysisRevision: s.forgeAnalysisRevision()}
 	// Copy cached pages so a failed observation cannot change the prior
 	// checkpoint before the transaction commits.
 	for path, value := range previous.Cache {
@@ -298,8 +360,14 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 					var apiErr *forge.APIError
 					if errors.As(e, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusGone) {
 						// Inaccessibility is not evidence that a PR closed.
-						s.log.Warn().Str("repo_id", repo.ID.String()).Int("number", number).Int("status", apiErr.Status).
+						// Warn once when a PR becomes unreadable; keep later polls at debug.
+						logEvent := s.log.Warn()
+						if slices.Contains(previous.UnreadablePRs, number) {
+							logEvent = s.log.Debug()
+						}
+						logEvent.Str("repo_id", repo.ID.String()).Int("number", number).Int("status", apiErr.Status).
 							Msg("pull request unreadable; preserving local state and continuing reconciliation")
+						next.UnreadablePRs = append(next.UnreadablePRs, number)
 						next.Note = "Some pull requests are unreadable; their local state was preserved"
 						continue
 					}
@@ -375,7 +443,17 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 			return err
 		}
 	case "refs":
-		changed, err = domain.applyObservedRefs(ctx, repo, next.Refs, previous.Refs, previous.Initialized && previous.AnalysisRevision == next.AnalysisRevision)
+		var deferred int
+		var appliedRefs []forge.RefObservation
+		changed, deferred, appliedRefs, err = domain.applyObservedRefs(ctx, repo, next.Refs, previous.Refs, previous.Initialized && sameAnalysisRevision(previous.AnalysisRevision, next.AnalysisRevision))
+		if deferred > 0 {
+			// Store only converged/applied refs so the next run picks up
+			// deferred ones (both new/moved refs and revision re-enqueues).
+			next.Refs = appliedRefs
+			// changed is true (a full batch was applied), so the job comes
+			// back at the poll interval instead of the inventory interval.
+			next.Note = fmt.Sprintf("Ref reconciliation is paged; %d refs are scheduled for the next cycles", deferred)
+		}
 	case "pull_requests":
 		for i := range next.PRs {
 			pr := next.PRs[i]
@@ -438,6 +516,12 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 	}
 	if len(next.PRs) == 0 {
 		next.PRs = nil
+	}
+	if len(next.UnreadablePRs) == 0 {
+		next.UnreadablePRs = nil
+	} else {
+		slices.Sort(next.UnreadablePRs)
+		next.UnreadablePRs = slices.Compact(next.UnreadablePRs)
 	}
 	if len(next.Releases) == 0 {
 		next.Releases = nil
@@ -548,10 +632,14 @@ func (s *Server) allReconciliationRefs(ctx context.Context, repoID uuid.UUID) ([
 	}
 }
 
-func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, observed, previous []forge.RefObservation, sameRevision bool) (bool, error) {
+// applyObservedRefs brings the stored refs in line with the forge's listing.
+// At most forgeRefApplyBatch new, moved, or re-enqueued refs are applied;
+// deferred counts the ones left for the next runs, and appliedObserved holds
+// the subset that converged or was applied in this run.
+func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, observed, previous []forge.RefObservation, sameRevision bool) (changed bool, deferred int, appliedObserved []forge.RefObservation, err error) {
 	refs, err := s.allReconciliationRefs(ctx, repo.ID)
 	if err != nil {
-		return false, err
+		return false, 0, nil, err
 	}
 	seen := map[string]bool{}
 	priorByKey := map[string]*store.Ref{}
@@ -568,10 +656,11 @@ func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, 
 			previousHeads[string(kind)+":"+ref.Name] = ref.SHA
 		}
 	}
-	changed := false
+	applied := 0
+	appliedObserved = make([]forge.RefObservation, 0, len(observed))
 	for _, ref := range observed {
 		if ref.Name == "" || !isWebhookCommitSHA(ref.SHA) || isDeletedRefSHA(ref.SHA) {
-			return false, errors.New("ref listing omitted a valid name or commit")
+			return false, 0, nil, errors.New("ref listing omitted a valid name or commit")
 		}
 		kind := store.RefTypeBranch
 		prefix := "refs/heads/"
@@ -584,23 +673,41 @@ func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, 
 		prior := priorByKey[key]
 		if prior != nil && prior.LatestCommitSHA != nil && *prior.LatestCommitSHA == ref.SHA {
 			if previousHeads[key] == ref.SHA {
+				appliedObserved = append(appliedObserved, ref)
+				continue
+			}
+			needsEnqueue := (s.cfg.SecretScan.Enabled && s.cfg.SecretScan.OnPush && kind == store.RefTypeBranch) ||
+				(s.cfg.DepInventory.Enabled && s.cfg.DepInventory.OnPush)
+			if needsEnqueue && applied >= forgeRefApplyBatch {
+				deferred++
 				continue
 			}
 			event := forge.PushEvent{After: ref.SHA}
 			if err := s.maybeEnqueueSecretScan(ctx, repo, kind, ref.Name, event); err != nil {
-				return false, err
+				return false, 0, nil, err
 			}
 			if err := s.maybeEnqueueDepExtraction(ctx, repo, kind, ref.Name, event); err != nil {
-				return false, err
+				return false, 0, nil, err
 			}
+			if needsEnqueue {
+				applied++
+				changed = true
+			}
+			appliedObserved = append(appliedObserved, ref)
+			continue
+		}
+		if applied >= forgeRefApplyBatch {
+			deferred++
 			continue
 		}
 		event := forge.PushEvent{Ref: prefix + ref.Name, After: ref.SHA, Repo: forge.Repository{ProviderID: repo.ProviderID, FullName: repo.ProviderID}}
 		request, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
 		if err := s.handlePushWebhookEvent(request, repo.Provider, event); err != nil {
-			return false, err
+			return false, 0, nil, err
 		}
+		applied++
 		changed = true
+		appliedObserved = append(appliedObserved, ref)
 	}
 	for _, ref := range refs {
 		if ref.RefType != store.RefTypeBranch && ref.RefType != store.RefTypeTag || ref.LatestCommitSHA == nil {
@@ -612,16 +719,16 @@ func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, 
 		if ref.RefType == store.RefTypeTag {
 			release, err := s.queries.GetReleaseByRepoVersion(ctx, repo.ID, ref.Name)
 			if err != nil {
-				return false, err
+				return false, 0, nil, err
 			}
 			if release != nil {
 				if err := s.removeDerivedRelease(ctx, repo, release, "poll_tag_absent"); err != nil {
-					return false, err
+					return false, 0, nil, err
 				}
 			}
 		}
 		if err := s.queries.RetireObservedRef(ctx, ref.ID); err != nil {
-			return false, err
+			return false, 0, nil, err
 		}
 		changed = true
 	}
@@ -629,24 +736,24 @@ func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, 
 		if !observedRef.Tag {
 			continue
 		}
-		ref, err := s.queries.GetRefByRepoAndName(ctx, repo.ID, observedRef.Name, store.RefTypeTag)
-		if err != nil {
-			return false, err
-		}
-		if ref == nil {
+		// A tag unknown before this run has no snapshot to reconcile a
+		// release with, whether it was just created or deferred; for known
+		// tags reuse prior.ID directly instead of querying GetRefByRepoAndName.
+		prior := priorByKey[string(store.RefTypeTag)+":"+observedRef.Name]
+		if prior == nil {
 			continue
 		}
-		snapshot, err := s.queries.GetSnapshotByRefCommit(ctx, ref.ID, observedRef.SHA)
+		snapshot, err := s.queries.GetSnapshotByRefCommit(ctx, prior.ID, observedRef.SHA)
 		if err != nil {
-			return false, err
+			return false, 0, nil, err
 		}
 		if snapshot != nil && (snapshot.Status == store.SnapshotStatusComplete || snapshot.Status == store.SnapshotStatusActive) {
 			if err := s.reconcileReleaseSnapshot(ctx, snapshot.ID); err != nil {
-				return false, err
+				return false, 0, nil, err
 			}
 		}
 	}
-	return changed, nil
+	return changed, deferred, appliedObserved, nil
 }
 
 func (s *Server) applyObservedReleases(ctx context.Context, repo *store.Repository, previous, current []forge.ReleaseObservation) error {
