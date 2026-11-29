@@ -15,8 +15,9 @@ own secret scanning, and secret results arriving in SARIF (Trivy) are dropped
 on ingestion. IaC is included where GitLab ships it (KICS, Kubesec).
 
 **Evidence.** Every cell was checked against the scanner's official docs or
-source at the version listed, on 2026-10-08. Sources are under each scanner.
-"Unknown" means the evidence was not found, not that the feature is absent.
+source at the version listed (initial pass 2026-10-08; Sighthound and Nuclei
+added 2026-11-29). Sources are under each scanner. "Unknown" means the evidence
+was not found, not that the feature is absent.
 
 ## Legend
 
@@ -48,6 +49,8 @@ source at the version listed, on 2026-10-08. Sources are under each scanner.
 | [phpcs-security-audit](#phpcs-security-audit) | retired → Semgrep | PHP, Drupal 7 | token-stream sniffs | ✅ | GPL-3.0-or-later | unmaintained (2019); blocks PHPCS 4 | 2.0.1 (2019-08-05) |
 | [Security Code Scan](#security-code-scan) | retired → Semgrep | C#, VB.NET | Roslyn semantic, inter-procedural taint | ❌ needs a compilation | LGPL-3.0 | dormant since 2022 | 5.6.7 (2022-09-05) |
 | [KICS](#kics) | separate IaC feature | Terraform, CloudFormation, K8s, Docker, Ansible, Helm, … | Rego queries over parsed IaC | ✅ | Apache-2.0 | active | 2.2.0 (2026-09-17) |
+| [Sighthound](#sighthound) | — | Python, JS/TS (incl. Vue/Svelte), Java, PHP, C#, Go, Ruby, ObjectScript, HTML/Django, SQL (textual only); no C/C++, Rust, Kotlin | Tree-sitter AST patterns + intra-file taint; early cross-file taint (primarily Python/JS; no disk cache) | ✅ | MIT (engine + 86 embedded `.ron` rule files) | active (young, Rust) | 0.1.3 / `9ce5c94` (2026-11-09) |
+| [Nuclei](#nuclei) | — (DAST / host scanner, not SAST) | Network/HTTP/DNS/cloud targets; `file/` templates match local files | YAML DSL + regex/word matching (`file/`), host command execution (`code/`); no AST or taint | ✅ | MIT (engine + `nuclei-templates`) | very active | 3.11.1 (2026-08-08) |
 
 ## Ingestion into hibou
 
@@ -92,6 +95,8 @@ Columns:
 | phpcs-security-audit | ⚠️ third-party report class | `// phpcs:ignore Sniff -- reason` | ✅ | ⚠️ discarded | ❌ | depends on converter | ❌ | untested |
 | Security Code Scan | ⚠️ compiler `/errorlog:f,version=2.1` | `#pragma warning disable SCS0005`, `[SuppressMessage(…, Justification=)]` | ✅ | ✅ SuppressMessage | ⚠️ ✅ via compiler errorlog, ❌ via standalone tool | ❌ | ❌ | untested |
 | KICS | ✅ `--report-formats sarif` | `# kics-scan ignore-line`, `disable=<uuid>` | ⚠️ file-level only | ❌ | ❌ | ❌ (JSON only) | ✅ taxonomy | untested |
+| Sighthound | ✅ `--output-format sarif` | none | — | — | ❌ | ❌ | ✅ tag (`external/cwe/cwe-N`) + `helpUri` | untested |
+| Nuclei | ✅ `-sarif-export file` | none | — | — | ❌ | ❌ | ✅ tag (`external/cwe/cwe-N`) | untested (not SAST) |
 
 **Hibou column**: *hibou CI* — runs in this repository's pipeline;
 *ingested* — exercised through the sample project or parser tests;
@@ -348,6 +353,60 @@ Commands assume SARIF to a file. "Quirks" lists what an ingester must handle.
 - Sources: [2.2.0](https://github.com/Checkmarx/kics/releases/tag/v2.2.0),
   [running KICS](https://github.com/Checkmarx/kics/blob/master/docs/running-kics.md),
   [SARIF model](https://github.com/Checkmarx/kics/blob/master/pkg/report/model/sarif.go).
+
+### Sighthound
+
+- `sighthound --output-format sarif . > sighthound.sarif`
+- Fast Rust + Tree-sitter scanner (`rayon` parallel) with **MIT-licensed**
+  engine and 86 embedded `.ron` rule files (no ruleset licence ambiguity, no
+  runtime fetch, supports `--rules-dir` custom rules). No persistent cross-run
+  disk cache or incremental diff mode (`DataFlowTracer` caches variable
+  provenance in memory per run only).
+- Suppress: none implemented; no SARIF `suppressions`.
+- Taint reality (from source): intra-file source→sink/sanitizer taint works
+  across supported AST languages; cross-file taint (`multifile_taint.rs`,
+  `dataflow.rs`) is early-stage — defaults to Python unless `--language-filter`
+  is set, parses imports for Python/JS only, and uses `PythonAstProvenance`
+  with text-scan fallback elsewhere. SQL has no parser (whole-file text/glob
+  matching).
+- Quirks (from `src/scanner/output.rs`):
+  - `ruleId` collapses to the CWE ID (`cwe-78`, etc.) instead of a unique rule
+    ID, so distinct rules sharing a CWE merge into one SARIF rule descriptor.
+  - No `fingerprints` / `partialFingerprints` in SARIF.
+  - Computed `finding.traces` (exported in CSV/JSON) are **not** written as
+    SARIF `codeFlows`.
+  - GitHub release `1.0` currently ships **no prebuilt binary assets** (source
+    build with Rust 1.88+ or Docker build required), blocking pinned binary
+    fetch in `hibou scan` until upstream publishes release binaries + checksums.
+- Sources: [repository](https://github.com/Corgea/Sighthound),
+  [Cargo.toml](https://github.com/Corgea/Sighthound/blob/9ce5c94/Cargo.toml),
+  [output.rs](https://github.com/Corgea/Sighthound/blob/9ce5c94/src/scanner/output.rs),
+  [multifile_taint.rs](https://github.com/Corgea/Sighthound/blob/9ce5c94/src/scanner/multifile_taint.rs),
+  [dataflow.rs](https://github.com/Corgea/Sighthound/blob/9ce5c94/src/scanner/dataflow.rs).
+
+### Nuclei
+
+- `nuclei -file -target . -sarif-export nuclei.sarif` (DAST primary usage:
+  `nuclei -u https://example.com -sarif-export nuclei.sarif`)
+- Primarily a **DAST and host/infrastructure scanner**, not a SAST engine.
+  `code/` templates execute shell/Python/PowerShell commands on hosts (OS
+  auditing, not source parsing); `file/` templates (e.g.
+  `file/python/python-scanner.yaml`) run raw regex/word extraction over files
+  with no AST or dataflow analysis.
+- Suppress: none; no SARIF `suppressions`.
+- Quirks (from `pkg/reporting/exporters/sarif/sarif.go`):
+  - `buildArtifactURI` prefers the **Nuclei template path** (`event.Template` /
+    `event.TemplatePath`) over `event.Path`, so SARIF locations point at the
+    template file rather than the scanned repository file.
+  - No `fingerprints` / `partialFingerprints` and no `codeFlows`.
+  - `Close()` writes **no SARIF file at all** when zero findings match (breaks
+    uploaders expecting an empty valid SARIF document on clean scans).
+  - Prebuilt binaries + checksums exist (`v3.11.1`, MIT engine + MIT templates),
+    making it solid for DAST, not a replacement for OpenGrep/SAST.
+- Sources: [repository](https://github.com/projectdiscovery/nuclei),
+  [v3.11.1](https://github.com/projectdiscovery/nuclei/releases/tag/v3.11.1),
+  [sarif.go](https://github.com/projectdiscovery/nuclei/blob/a8c88fe/pkg/reporting/exporters/sarif/sarif.go),
+  [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates).
 
 ## Adding a scanner
 
