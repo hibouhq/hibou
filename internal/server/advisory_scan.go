@@ -22,8 +22,12 @@ const advisoryScanTimeout = 30 * time.Minute
 
 // abandonedScanAge is how long a scan may stay pending or running before it
 // is taken for dead. Every scan runs under advisoryScanTimeout, queueing for
-// a slot included, so twice that leaves no live scan behind.
-const abandonedScanAge = 2 * advisoryScanTimeout
+// a slot included, plus a short terminal write timeout, so five extra minutes
+// leaves no live scan behind while recovering hard-killed scans promptly.
+const (
+	abandonedScanAge           = advisoryScanTimeout + 5*time.Minute
+	abandonedScanSweepInterval = 5 * time.Minute
+)
 
 func (s *Server) runAdvisoryScanLoop(ctx context.Context) {
 	if s.advisoryScanner == nil || len(s.advisoryProviders) == 0 || s.cfg.AdvisoryScan.Interval <= 0 {
@@ -34,14 +38,31 @@ func (s *Server) runAdvisoryScanLoop(ctx context.Context) {
 
 	ticker := time.NewTicker(s.cfg.AdvisoryScan.Interval)
 	defer ticker.Stop()
+	abandonedTicker := time.NewTicker(abandonedScanSweepInterval)
+	defer abandonedTicker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-abandonedTicker.C:
+			s.cancelAbandonedAdvisoryScans(ctx)
 		case <-ticker.C:
 			s.runAdvisoryScanPass(ctx)
 		}
+	}
+}
+
+func (s *Server) cancelAbandonedAdvisoryScans(ctx context.Context) {
+	if s.queries == nil {
+		return
+	}
+	if cancelled, err := s.queries.CancelAbandonedScans(ctx, abandonedScanAge, "cancelled: abandoned (no worker finished it)"); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			s.log.Warn().Err(err).Msg("cancel abandoned advisory scans")
+		}
+	} else if cancelled > 0 {
+		s.log.Warn().Int64("scans", cancelled).Msg("cancelled abandoned advisory scans")
 	}
 }
 
@@ -78,11 +99,7 @@ func (s *Server) runAdvisoryScanPass(ctx context.Context) {
 func (s *Server) advisoryScanPass(ctx context.Context) error {
 	// A scan whose process died stays "running" and blocks every later scan
 	// of its snapshot (this pass counts it as skipped_active, forever).
-	if cancelled, err := s.queries.CancelAbandonedScans(ctx, abandonedScanAge, "cancelled: abandoned (no worker finished it)"); err != nil {
-		s.log.Warn().Err(err).Msg("cancel abandoned advisory scans")
-	} else if cancelled > 0 {
-		s.log.Warn().Int64("scans", cancelled).Msg("cancelled abandoned advisory scans")
-	}
+	s.cancelAbandonedAdvisoryScans(ctx)
 	snapshotIDs, err := s.listLatestSnapshotsForAdvisoryScan(ctx)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -116,6 +133,8 @@ scanLoop:
 			switch {
 			case errors.Is(err, scanner.ErrScanInProgress):
 				skipped.Add(1)
+			case errors.Is(err, context.Canceled):
+				// Shutdown cancelled the pass; scanner already recorded status="cancelled".
 			case err != nil:
 				failed.Add(1)
 				s.log.Error().Err(err).Str("snapshot_id", snapshotID.String()).Msg("advisory scan failed")
@@ -257,10 +276,7 @@ func (s *Server) enqueueAdvisoryScan(snapshotID uuid.UUID, triggeredBy string) {
 	if s.advisoryScanner == nil || len(s.advisoryProviders) == 0 {
 		return
 	}
-	baseCtx := s.lifecycleCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
+	baseCtx := s.advisoryScanContext()
 	providers := append([]string(nil), s.advisoryProviders...)
 	queued, err := s.queries.CreateScan(baseCtx, dbgen.CreateScanParams{
 		SnapshotID: snapshotID, Status: "pending", ProvidersRequested: providers, TriggeredBy: triggeredBy,
@@ -279,10 +295,7 @@ func (s *Server) enqueueAdvisoryScan(snapshotID uuid.UUID, triggeredBy string) {
 }
 
 func (s *Server) runQueuedAdvisoryScanInBackground(queued dbgen.Scan, run func(context.Context) (uuid.UUID, error)) {
-	baseCtx := s.lifecycleCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
+	baseCtx := s.advisoryScanContext()
 	snapshotID := queued.SnapshotID
 	if !s.beginAdvisoryScanTask() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 10*time.Second)

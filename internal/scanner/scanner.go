@@ -183,8 +183,14 @@ func (s *Service) runScan(ctx context.Context, snapshotID uuid.UUID, providerNam
 	var initializingFailures []providerFailure
 	created := []createdFinding{}
 	for _, providerName := range resolvedProviders {
+		if ctx.Err() != nil {
+			break
+		}
 		providerResult, err := s.runScanProvider(ctx, scanRecord.ID, snapshotID, providerName, components, packageQueries)
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			if errors.Is(err, provider.ErrInitializing) {
 				initializingFailures = append(initializingFailures, providerFailure{provider: providerName, err: err.Error()})
 			} else {
@@ -375,21 +381,36 @@ func (s *Service) runScanProvider(ctx context.Context, scanID, snapshotID uuid.U
 
 	results, err := s.cache.QueryWithCache(ctx, prov, packageQueries)
 	if err != nil {
-		s.log.Error().Err(err).Str("provider", providerName).Msg("query advisories")
+		switch {
+		case errors.Is(err, provider.ErrInitializing):
+			s.log.Debug().Err(err).Str("provider", providerName).Msg("query advisories skipped: provider initializing")
+		case errors.Is(err, context.Canceled):
+			s.log.Debug().Err(err).Str("provider", providerName).Msg("query advisories cancelled")
+		default:
+			s.log.Error().Err(err).Str("provider", providerName).Msg("query advisories")
+		}
 		s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), 0, "failed", err.Error()) // #nosec G115 -- query counts are bounded by component batch size.
 		return nil, err
 	}
 
 	advisoryMap, err := s.ingester.Ingest(ctx, providerName, toIngestResults(mergeResultRanges(results)))
 	if err != nil {
-		s.log.Error().Err(err).Str("provider", providerName).Msg("ingest advisories")
+		if errors.Is(err, context.Canceled) {
+			s.log.Debug().Err(err).Str("provider", providerName).Msg("ingest advisories cancelled")
+		} else {
+			s.log.Error().Err(err).Str("provider", providerName).Msg("ingest advisories")
+		}
 		s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), int32(len(results)), "failed", err.Error()) // #nosec G115 -- provider result counts are bounded by requested packages.
 		return nil, err
 	}
 
 	providerMatchIDsByType, providerCreated, err := s.matchComponents(ctx, snapshotID, providerName, components, advisoryMap)
 	if err != nil {
-		s.log.Error().Err(err).Str("provider", providerName).Msg("match affected ranges")
+		if errors.Is(err, context.Canceled) {
+			s.log.Debug().Err(err).Str("provider", providerName).Msg("match affected ranges cancelled")
+		} else {
+			s.log.Error().Err(err).Str("provider", providerName).Msg("match affected ranges")
+		}
 		s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), int32(len(advisoryMap)), "failed", err.Error()) // #nosec G115 -- advisory counts are bounded by provider responses.
 		return nil, err
 	}
@@ -408,7 +429,11 @@ func (s *Service) reusableScan(ctx context.Context, snapshotID uuid.UUID, provid
 	for _, name := range providers {
 		if checked, ok := s.providers[name].(provider.AvailabilityChecker); ok {
 			if err := checked.CheckAvailability(ctx); err != nil {
-				s.log.Warn().Err(err).Str("provider", name).Msg("provider unavailable; scan reuse disabled")
+				if errors.Is(err, provider.ErrInitializing) {
+					s.log.Debug().Err(err).Str("provider", name).Msg("provider initializing; scan reuse disabled")
+				} else {
+					s.log.Warn().Err(err).Str("provider", name).Msg("provider unavailable; scan reuse disabled")
+				}
 				return nil
 			}
 		}
@@ -1181,7 +1206,7 @@ func formatProviderFailureSummary(prefix string, failures []providerFailure) str
 	parts := make([]string, 0, len(failures))
 	for _, f := range failures {
 		name := strings.TrimSpace(f.provider)
-		msg := strings.TrimSpace(f.err)
+		msg := stripRedundantProviderWrapper(name, strings.TrimSpace(f.err))
 		switch {
 		case name == "" && msg == "":
 			continue
@@ -1204,4 +1229,20 @@ func formatProviderFailureSummary(prefix string, failures []providerFailure) str
 		return string(runes[:maxScanErrorMessageRunes-1]) + "…"
 	}
 	return full
+}
+
+func stripRedundantProviderWrapper(providerName, msg string) string {
+	if providerName == "" || msg == "" {
+		return msg
+	}
+	lowerName := strings.ToLower(providerName)
+	for _, wrapper := range []string{
+		"cache: provider " + lowerName + " unavailable:",
+		"cache: query provider " + lowerName + ":",
+	} {
+		if strings.HasPrefix(strings.ToLower(msg), wrapper) {
+			msg = strings.TrimSpace(msg[len(wrapper):])
+		}
+	}
+	return msg
 }

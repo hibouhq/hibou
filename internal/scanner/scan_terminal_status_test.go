@@ -168,13 +168,23 @@ func TestCancelledProviderAndScanAreFinalizedWithoutStaleMarking(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cache := &cancellingCache{mockCache: newMockCache(), cancel: cancel}
-	service := New(mock, cache, newMockIngester(), &mockBus{}, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv"}}, zerolog.Nop())
-	_, err := service.RunScan(ctx, uuid.New(), []string{"osv"}, "system")
+	service := New(mock, cache, newMockIngester(), &mockBus{}, map[string]provider.AdvisoryProvider{
+		"osv":       mockProvider{name: "osv"},
+		"trivy":     mockProvider{name: "trivy"},
+		"cvelistv5": mockProvider{name: "cvelistv5"},
+	}, zerolog.Nop())
+	_, err := service.RunScan(ctx, uuid.New(), []string{"osv", "trivy", "cvelistv5"}, "system")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("scan error=%v", err)
 	}
 	last := mock.scanStatuses[len(mock.scanStatuses)-1]
 	if last.Status != "cancelled" || !last.CompletedAt.Valid || mock.providerStatuses["osv"].Status != "cancelled" || len(mock.markStaleCalls) != 0 {
 		t.Fatalf("scan=%+v provider=%+v stale calls=%d", last, mock.providerStatuses["osv"], len(mock.markStaleCalls))
+	}
+	if _, started := mock.providerStatuses["trivy"]; started {
+		t.Fatalf("expected scan to stop before starting trivy after cancellation, got %+v", mock.providerStatuses["trivy"])
+	}
+	if _, started := mock.providerStatuses["cvelistv5"]; started {
+		t.Fatalf("expected scan to stop before starting cvelistv5 after cancellation, got %+v", mock.providerStatuses["cvelistv5"])
 	}
 }

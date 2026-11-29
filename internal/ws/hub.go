@@ -156,8 +156,12 @@ func (h *Hub) CloseAll(code websocket.StatusCode, reason string) {
 	}
 	h.mu.RUnlock()
 
+	// Close waits for the peer's close frame; fan out so one unresponsive
+	// client cannot stall shutdown for every other connection.
 	for _, c := range clients {
-		_ = c.conn.Close(code, reason)
+		go func(conn *websocket.Conn) {
+			_ = conn.Close(code, reason)
+		}(c.conn)
 	}
 }
 

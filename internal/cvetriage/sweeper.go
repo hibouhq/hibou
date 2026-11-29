@@ -255,6 +255,7 @@ func (s *Sweeper) drainBatch(ctx context.Context, result *SweepResult) error {
 			if ctx.Err() != nil {
 				return fmt.Errorf("save CVE feed batch (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
 			}
+			s.Log.Warn().Err(saveErr).Int("batch_size", len(batch)).Msg("CVE feed batch save failed; retrying records individually")
 			// Isolate a single bad record instead of failing the whole sub-batch.
 			for _, record := range batch {
 				if err := saveOne(record); err != nil {

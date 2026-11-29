@@ -544,12 +544,39 @@ func TestRunScanAllowsHealthyProvidersToCompleteWhileMirrorInitializes(t *testin
 }
 
 func TestFormatProviderFailureSummaryAvoidsDuplicatePrefix(t *testing.T) {
-	got := formatProviderFailureSummary("1 of 3 providers failed", []providerFailure{
-		{provider: "cvelistv5", err: "cvelistv5: feed is catching up (50441 records pending)"},
-	})
-	want := "1 of 3 providers failed: cvelistv5: feed is catching up (50441 records pending)"
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	for _, tc := range []struct {
+		name string
+		err  string
+		want string
+	}{
+		{
+			name: "direct provider prefix",
+			err:  "cvelistv5: feed is catching up (50441 records pending)",
+			want: "1 of 3 providers failed: cvelistv5: feed is catching up (50441 records pending)",
+		},
+		{
+			name: "legacy cache unavailable wrapper",
+			err:  "cache: provider cvelistv5 unavailable: cvelistv5: feed is catching up (43020 records pending)",
+			want: "1 of 3 providers failed: cvelistv5: feed is catching up (43020 records pending)",
+		},
+		{
+			name: "legacy cache query wrapper",
+			err:  "cache: query provider trivy: trivy: Scan request: timeout", //nolint:dupword // intentionally tests duplicated provider prefix
+			want: "1 of 3 providers failed: trivy: Scan request: timeout",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			providerName := "cvelistv5"
+			if strings.Contains(tc.err, "trivy") {
+				providerName = "trivy"
+			}
+			got := formatProviderFailureSummary("1 of 3 providers failed", []providerFailure{
+				{provider: providerName, err: tc.err},
+			})
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

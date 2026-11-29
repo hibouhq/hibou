@@ -68,7 +68,7 @@ func (s *Service) QueryWithCache(ctx context.Context, prov provider.AdvisoryProv
 	providerName := prov.Name()
 	if checked, ok := prov.(provider.AvailabilityChecker); ok {
 		if err := checked.CheckAvailability(ctx); err != nil {
-			return nil, fmt.Errorf("cache: provider %s unavailable: %w", providerName, err)
+			return nil, wrapProviderError(providerName, "unavailable", err)
 		}
 	}
 	uniqueQueries := dedupeQueries(queries)
@@ -123,7 +123,7 @@ func (s *Service) lookupCachedResults(ctx context.Context, providerName string, 
 func (s *Service) queryAndCacheBatch(ctx context.Context, prov provider.AdvisoryProvider, providerName string, chunk []provider.PackageQuery) ([]provider.AdvisoryResult, error) {
 	batchResults, err := prov.QueryPackages(ctx, chunk)
 	if err != nil {
-		return nil, fmt.Errorf("cache: query provider %s: %w", providerName, err)
+		return nil, wrapProviderError(providerName, "", err)
 	}
 	freshResults := make([]provider.AdvisoryResult, 0)
 	for _, query := range chunk {
@@ -182,6 +182,25 @@ func (s *Service) ttlForProvider(providerName string) time.Duration {
 		return ttl
 	}
 	return s.config.DefaultTTL
+}
+
+// wrapProviderError avoids repeating the provider name when the underlying
+// error already carries it or reports a sentinel initialization/cancellation state.
+func wrapProviderError(providerName, qualification string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, provider.ErrInitializing) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	name := strings.TrimSpace(providerName)
+	if name == "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(err.Error())), strings.ToLower(name)+":") {
+		return err
+	}
+	if qualification != "" {
+		return fmt.Errorf("%s %s: %w", name, qualification, err)
+	}
+	return fmt.Errorf("%s: %w", name, err)
 }
 
 func dedupeQueries(queries []provider.PackageQuery) []provider.PackageQuery {

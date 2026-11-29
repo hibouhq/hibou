@@ -25,6 +25,16 @@ func TestEnrichAdvisoryScanError(t *testing.T) {
 		t.Fatalf("enrich all failed = %q, want %q", got, want)
 	}
 
+	// Legacy cache-wrapped provider errors collapse to one provider prefix.
+	legacyWrapped := []InstanceJobProviderRun{
+		{Provider: "cvelistv5", Status: InstanceJobStatusFailed, Error: "cache: provider cvelistv5 unavailable: cvelistv5: feed is catching up (43020 records pending)"},
+	}
+	got = enrichAdvisoryScanError("1 of 3 providers failed", legacyWrapped)
+	want = "1 of 3 providers failed: cvelistv5: feed is catching up (43020 records pending)"
+	if got != want {
+		t.Fatalf("enrich legacy wrapped = %q, want %q", got, want)
+	}
+
 	// Already-detailed errors stay untouched.
 	detailed := "1 of 3 providers failed: cvelistv5: already present"
 	if got := enrichAdvisoryScanError(detailed, providers); got != detailed {

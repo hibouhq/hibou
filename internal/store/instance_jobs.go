@@ -208,7 +208,7 @@ func enrichAdvisoryScanError(current string, providers []InstanceJobProviderRun)
 			continue
 		}
 		name := strings.TrimSpace(p.Provider)
-		msg := strings.TrimSpace(p.Error)
+		msg := stripRedundantProviderErrorWrapper(name, strings.TrimSpace(p.Error))
 		switch {
 		case msg == "":
 			if name != "" {
@@ -228,6 +228,22 @@ func enrichAdvisoryScanError(current string, providers []InstanceJobProviderRun)
 		return summary
 	}
 	return trimmed + ": " + summary
+}
+
+func stripRedundantProviderErrorWrapper(providerName, msg string) string {
+	if providerName == "" || msg == "" {
+		return msg
+	}
+	lowerName := strings.ToLower(providerName)
+	for _, wrapper := range []string{
+		"cache: provider " + lowerName + " unavailable:",
+		"cache: query provider " + lowerName + ":",
+	} {
+		if strings.HasPrefix(strings.ToLower(msg), wrapper) {
+			msg = strings.TrimSpace(msg[len(wrapper):])
+		}
+	}
+	return msg
 }
 
 func (q *Queries) InstanceJobStats(ctx context.Context, since time.Time, bucketSeconds int) ([]InstanceJobStatsBucket, error) {

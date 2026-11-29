@@ -86,6 +86,9 @@ type GitSource struct {
 	// RevisionAt is when Revision was last synced, used to bound --shallow-since
 	// when recovering a lost Revision on a mirror that refuses bare SHA fetches.
 	RevisionAt time.Time
+	// OnBatchFallback is called when a batch blob fetch fails and ReadRecords
+	// falls back to per-record git reads.
+	OnBatchFallback func(err error, missingBlobs int)
 
 	// head is the revision the last Changed resolved, and the revision records
 	// are read at.
@@ -399,6 +402,9 @@ func (g *GitSource) readRecordChunk(ctx context.Context, rev string, cveIDs []st
 		if err := g.fetchMissingBlobs(ctx, missingOIDs); err != nil {
 			if ctx.Err() != nil {
 				return false, fmt.Errorf("fetch %d CVE blobs: %w", len(missingOIDs), ctx.Err())
+			}
+			if g.OnBatchFallback != nil {
+				g.OnBatchFallback(err, len(missingOIDs))
 			}
 			fallbackIDs := make([]string, len(present))
 			for i, item := range present {

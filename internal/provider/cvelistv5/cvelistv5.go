@@ -104,9 +104,12 @@ func (p *Provider) CheckAvailability(ctx context.Context) error {
 		return fmt.Errorf("cvelistv5: feed synchronization failed: %s", state.LastError)
 	}
 	if !state.Ready {
-		return fmt.Errorf("%w: cvelistv5: package index has not finished its initial import", provider.ErrInitializing)
+		return fmt.Errorf("%w: package index has not finished its initial import", provider.ErrInitializing)
 	}
-	if !state.SyncedAt.Valid || time.Since(state.SyncedAt.Time) > p.maxAge {
+	if !state.SyncedAt.Valid {
+		return fmt.Errorf("%w: waiting for initial feed synchronization", provider.ErrInitializing)
+	}
+	if time.Since(state.SyncedAt.Time) > p.maxAge {
 		return errors.New("cvelistv5: feed synchronization is stale")
 	}
 	if state.Pending > 0 {

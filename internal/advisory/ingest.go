@@ -83,8 +83,14 @@ func (ing *Ingester) Ingest(ctx context.Context, providerName string, results []
 	advisoryIDs := make(map[string]uuid.UUID, len(results))
 	var ingestErrs []error
 	for _, result := range results {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		advisoryRecord, err := ing.ingestOne(ctx, providerName, result)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			ing.log.Error().Err(err).Str("provider", providerName).Str("provider_id", result.ProviderID).Msg("ingest advisory failed")
 			ingestErrs = append(ingestErrs, err)
 			continue
@@ -105,7 +111,7 @@ func (ing *Ingester) ingestOne(ctx context.Context, providerName string, result 
 	defer rollbackAdvisoryTx(tx, &committed)
 
 	canonicalID := preferredCanonicalID(result)
-	existing, found, err := ing.findExistingAdvisory(ctx, result)
+	existing, found, err := ing.findExistingAdvisory(ctx, queries, result)
 	if err != nil {
 		return dbgen.Advisory{}, err
 	}
@@ -269,9 +275,9 @@ func (ing *Ingester) finalizeAdvisoryRecord(ctx context.Context, queries Ingeste
 	return finalRecord, nil
 }
 
-func (ing *Ingester) findExistingAdvisory(ctx context.Context, result IngestResult) (dbgen.Advisory, bool, error) {
+func (ing *Ingester) findExistingAdvisory(ctx context.Context, queries IngesterStore, result IngestResult) (dbgen.Advisory, bool, error) {
 	for _, alias := range uniqueAliases(result.ProviderID, result.Aliases) {
-		advisoryRecord, err := ing.queries.GetAdvisoryByAlias(ctx, alias)
+		advisoryRecord, err := queries.GetAdvisoryByAlias(ctx, alias)
 		if err == nil {
 			return advisoryRecord, true, nil
 		}

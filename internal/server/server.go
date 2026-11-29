@@ -125,6 +125,8 @@ type Server struct {
 	enabledLoops       []string
 	lifecycleCtx       context.Context
 	shutdownCancel     context.CancelFunc
+	advisoryScanCtx    context.Context
+	advisoryScanCancel context.CancelFunc
 	startedAt          time.Time
 	router             chi.Router
 	http               *http.Server
@@ -196,6 +198,7 @@ const stalePendingInterval = 1 * time.Minute
 func New(cfg config.Config, log zerolog.Logger, db *sql.DB, enforcer *rbac.Enforcer, authMgr *auth.Manager, forges map[string]forge.Provider, siteFS fs.FS) (*Server, error) {
 	r := chi.NewRouter()
 	lifecycleCtx, shutdownCancel := context.WithCancel(context.Background())
+	advisoryScanCtx, advisoryScanCancel := context.WithCancel(lifecycleCtx)
 	limits := effectiveLimits(cfg.Limits)
 	configureRouterWithHops(r, log, limits.HTTP.ForwardedHops, trustedProxyClientIP(limits.HTTP.TrustedProxyHeader, limits.HTTP.TrustedProxyCIDRs))
 	if db != nil {
@@ -208,21 +211,23 @@ func New(cfg config.Config, log zerolog.Logger, db *sql.DB, enforcer *rbac.Enfor
 	}
 
 	s := &Server{
-		cfg:              cfg,
-		db:               db,
-		enforcer:         enforcer,
-		authMgr:          authMgr,
-		forges:           forges,
-		log:              log,
-		lifecycleCtx:     lifecycleCtx,
-		shutdownCancel:   shutdownCancel,
-		queries:          store.NewQueries(db),
-		bus:              events.New(log),
-		startedAt:        time.Now(),
-		router:           r,
-		artifactWorkerID: newArtifactWorkerID(),
-		webhookHandlers:  make(map[string][]forgeEventHandler),
-		updateChecker:    updatecheck.New(version.Version, log),
+		cfg:                cfg,
+		db:                 db,
+		enforcer:           enforcer,
+		authMgr:            authMgr,
+		forges:             forges,
+		log:                log,
+		lifecycleCtx:       lifecycleCtx,
+		shutdownCancel:     shutdownCancel,
+		advisoryScanCtx:    advisoryScanCtx,
+		advisoryScanCancel: advisoryScanCancel,
+		queries:            store.NewQueries(db),
+		bus:                events.New(log),
+		startedAt:          time.Now(),
+		router:             r,
+		artifactWorkerID:   newArtifactWorkerID(),
+		webhookHandlers:    make(map[string][]forgeEventHandler),
+		updateChecker:      updatecheck.New(version.Version, log),
 		http: &http.Server{
 			Handler:           r,
 			ReadHeaderTimeout: 10 * time.Second,
@@ -1068,7 +1073,7 @@ func (s *Server) startBackgroundLoops(runtimeCtx context.Context) {
 	}
 	if s.advisoryScanner != nil && len(s.advisoryProviders) > 0 && s.cfg.AdvisoryScan.Interval > 0 {
 		loops = append(loops, "advisory_scan")
-		go s.runAdvisoryScanLoop(runtimeCtx)
+		go s.runAdvisoryScanLoop(s.advisoryScanContext())
 	}
 	if s.db != nil && len(s.forges) > 0 {
 		for _, fc := range s.cfg.Forges {
@@ -1091,7 +1096,13 @@ func (s *Server) startBackgroundLoops(runtimeCtx context.Context) {
 	if s.db != nil && s.queries != nil {
 		loops = append(loops, "cve_feed")
 		sweeper := &cvetriage.Sweeper{
-			Source: &cvefeed.GitSource{Dir: cveFeedDir(), Remote: s.cfg.CVEFeed.Remote},
+			Source: &cvefeed.GitSource{
+				Dir:    cveFeedDir(),
+				Remote: s.cfg.CVEFeed.Remote,
+				OnBatchFallback: func(err error, missingBlobs int) {
+					s.log.Warn().Err(err).Int("blobs", missingBlobs).Msg("batch CVE blob fetch failed; falling back to per-record reads")
+				},
+			},
 			Store: &cveSweepStore{
 				queries:  s.queries,
 				ingester: s.advisoryIngester,
@@ -1257,12 +1268,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			s.log.Warn().Err(err).Msg("marking worker stopped failed")
 		}
 	}
-	wsErr := s.wsHubWaitForDrain(ctx)
+	// Close active WebSocket connections before waiting for them to unregister:
+	// persistent browser sessions will not disconnect on their own, so waiting
+	// first would burn the entire shutdown timeout and starve scan cleanup.
+	s.closeWebsockets()
+	wsDrainTimeout := min(2*time.Second, s.claimReleaseTimeout())
+	wsDrainCtx, wsDrainCancel := context.WithTimeout(context.Background(), wsDrainTimeout)
+	defer wsDrainCancel()
+	wsErr := s.wsHubWaitForDrain(wsDrainCtx)
 	if errors.Is(wsErr, context.DeadlineExceeded) || errors.Is(wsErr, context.Canceled) {
-		s.closeWebsockets()
 		wsErr = nil
-	} else {
-		s.closeWebsockets()
 	}
 
 	listenerErr := s.closeWebsocketListener()
@@ -1274,11 +1289,15 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.advisoryScanTasks.Wait()
 		close(scansDone)
 	}()
+	// Give cancelled advisory scans their own bounded window to persist
+	// status='cancelled' even when earlier drain steps consumed ctx.
+	scanCleanupCtx, scanCleanupCancel := context.WithTimeout(context.Background(), s.claimReleaseTimeout())
+	defer scanCleanupCancel()
 	var scansErr error
 	select {
 	case <-scansDone:
-	case <-ctx.Done():
-		scansErr = fmt.Errorf("wait for advisory scan cleanup: %w", ctx.Err())
+	case <-scanCleanupCtx.Done():
+		scansErr = fmt.Errorf("wait for advisory scan cleanup: %w", scanCleanupCtx.Err())
 	}
 
 	return errors.Join(httpErr, artifactErr, releaseErr, wsErr, listenerErr, scansErr)
@@ -1313,9 +1332,22 @@ func (s *Server) beginDrain() {
 	if first {
 		s.log.Info().Dur("timeout", s.shutdownTimeout()).Msg("server entering drain mode")
 	}
+	if s.advisoryScanCancel != nil {
+		s.advisoryScanCancel()
+	}
 	if s.wsHub != nil {
 		s.wsHub.BeginDrain()
 	}
+}
+
+func (s *Server) advisoryScanContext() context.Context {
+	if s.advisoryScanCtx != nil {
+		return s.advisoryScanCtx
+	}
+	if s.lifecycleCtx != nil {
+		return s.lifecycleCtx
+	}
+	return context.Background()
 }
 
 func (s *Server) isDraining() bool {

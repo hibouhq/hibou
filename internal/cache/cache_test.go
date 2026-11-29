@@ -262,3 +262,20 @@ func TestInvalidateHelpers(t *testing.T) {
 		t.Fatalf("expected invalidations to be recorded")
 	}
 }
+
+func TestWrapProviderErrorAvoidsRedundantPrefixes(t *testing.T) {
+	initErr := errors.Join(provider.ErrInitializing, errors.New("import running"))
+	if got := wrapProviderError("cvelistv5", "unavailable", initErr); !errors.Is(got, provider.ErrInitializing) || got.Error() != initErr.Error() {
+		t.Fatalf("initializing error altered: %v", got)
+	}
+
+	prefixed := errors.New("cvelistv5: feed is catching up (43020 records pending)")
+	if got := wrapProviderError("cvelistv5", "unavailable", prefixed); got.Error() != prefixed.Error() {
+		t.Fatalf("already-prefixed error = %q, want %q", got.Error(), prefixed.Error())
+	}
+
+	plain := errors.New("mirror is stale")
+	if got := wrapProviderError("cvelistv5", "unavailable", plain); got.Error() != "cvelistv5 unavailable: mirror is stale" {
+		t.Fatalf("plain error = %q", got.Error())
+	}
+}

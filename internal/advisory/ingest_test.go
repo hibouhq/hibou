@@ -734,3 +734,37 @@ func TestIsReservedIdentifier(t *testing.T) {
 		}
 	}
 }
+
+type cancellingIngestStore struct {
+	*mockIngesterStore
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (c *cancellingIngestStore) UpsertAdvisory(ctx context.Context, arg dbgen.UpsertAdvisoryParams) (dbgen.Advisory, error) {
+	c.calls++
+	adv, err := c.mockIngesterStore.UpsertAdvisory(ctx, arg)
+	if c.calls == 1 {
+		c.cancel()
+	}
+	return adv, err
+}
+
+func TestIngestStopsImmediatelyOnContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &cancellingIngestStore{mockIngesterStore: newMockIngesterStore(), cancel: cancel}
+	ingester := NewIngester(store, zerolog.Nop())
+
+	_, err := ingester.Ingest(ctx, "trivy", []IngestResult{
+		{ProviderID: "CVE-2026-1001", Title: "first"},
+		{ProviderID: "CVE-2026-1002", Title: "second"},
+		{ProviderID: "CVE-2026-1003", Title: "third"},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Ingest() error = %v, want context.Canceled", err)
+	}
+	if store.calls != 1 {
+		t.Fatalf("UpsertAdvisory calls = %d, want 1 (must not continue after cancel)", store.calls)
+	}
+}

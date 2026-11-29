@@ -6,14 +6,17 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/hibouhq/hibou/internal/scanner"
 	"github.com/hibouhq/hibou/internal/store"
 	"github.com/hibouhq/hibou/internal/store/dbgen"
+	"github.com/hibouhq/hibou/internal/ws"
 )
 
 func newRescanFixture(t *testing.T) (*Server, *store.Organization, *store.Repository, *store.Snapshot, *store.User) {
@@ -264,5 +267,112 @@ func TestOrgComponentRescanAllActiveReturnsConflict(t *testing.T) {
 	srv.handleTriggerOrgComponentScan(recorder, newOrgRequest(t, admin, http.MethodPost, "/", "github", org.Slug))
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("all active status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestShutdownCancelsInFlightAdvisoryScansWithOpenWebsocket(t *testing.T) {
+	srv, _, _, snapshot, admin := newRescanFixture(t)
+	lifecycleCtx, shutdownCancel := context.WithCancel(context.Background())
+	advisoryScanCtx, advisoryScanCancel := context.WithCancel(lifecycleCtx)
+	t.Cleanup(shutdownCancel)
+	srv.http = &http.Server{Handler: http.NewServeMux()}
+	srv.lifecycleCtx = lifecycleCtx
+	srv.shutdownCancel = shutdownCancel
+	srv.advisoryScanCtx = advisoryScanCtx
+	srv.advisoryScanCancel = advisoryScanCancel
+	srv.wsHub = ws.NewHub(srv.log)
+
+	// Connect a persistent browser-like WebSocket client that does not disconnect
+	// until the server sends a Close frame.
+	wsRegistered := make(chan struct{}, 1)
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		client := srv.wsHub.Register(conn, admin.ID)
+		defer srv.wsHub.Unregister(client)
+		wsRegistered <- struct{}{}
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	}))
+	defer wsServer.Close()
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer dialCancel()
+	wsConn, wsResp, err := websocket.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+	if wsResp != nil && wsResp.Body != nil {
+		_ = wsResp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer func() { _ = wsConn.CloseNow() }()
+	// Pump reads on the client side so it responds to the server's GoingAway frame.
+	go func() {
+		for {
+			if _, _, err := wsConn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-wsRegistered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("websocket client did not register")
+	}
+
+	queued, err := srv.queries.CreateScan(context.Background(), dbgen.CreateScanParams{
+		SnapshotID:         snapshot.ID,
+		Status:             "running",
+		ProvidersRequested: []string{"osv", "trivy"},
+		TriggeredBy:        "system",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.queries.CreateScanProvider(context.Background(), dbgen.CreateScanProviderParams{
+		ScanID:   queued.ID,
+		Provider: "trivy",
+		Status:   "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	scanStarted := make(chan struct{}, 1)
+	srv.runQueuedAdvisoryScanInBackground(queued, func(ctx context.Context) (uuid.UUID, error) {
+		scanStarted <- struct{}{}
+		<-ctx.Done()
+		return queued.ID, ctx.Err()
+	})
+	select {
+	case <-scanStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight advisory scan did not start")
+	}
+
+	startedShutdown := time.Now()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	if elapsed := time.Since(startedShutdown); elapsed > 2*time.Second {
+		t.Fatalf("Shutdown() blocked for %s with open websocket; expected prompt close + scan cleanup", elapsed)
+	}
+
+	stored, err := dbgen.New(srv.db).GetScanByID(context.Background(), queued.ID)
+	if err != nil {
+		t.Fatalf("GetScanByID: %v", err)
+	}
+	if stored.Status != "cancelled" || !stored.CompletedAt.Valid {
+		t.Fatalf("scan after shutdown = %+v, want status=cancelled with completed_at", stored)
+	}
+	var providerStatus string
+	if err := srv.db.QueryRowContext(context.Background(), `SELECT status::text FROM scan_providers WHERE scan_id = $1 AND provider = 'trivy'`, queued.ID).Scan(&providerStatus); err != nil || providerStatus != "cancelled" {
+		t.Fatalf("trivy provider status after shutdown = %q (err=%v), want cancelled", providerStatus, err)
 	}
 }

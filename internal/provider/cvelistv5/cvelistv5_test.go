@@ -14,23 +14,24 @@ import (
 )
 
 type fakeIndex struct {
-	ready      bool
-	rows       []dbgen.ListCVEPackageAdvisoriesRow
-	err        error
-	syncedAt   time.Time
-	pending    int64
-	feedError  string
-	queriedEco []string
-	queriedPkg []string
+	ready         bool
+	unsetSyncedAt bool
+	rows          []dbgen.ListCVEPackageAdvisoriesRow
+	err           error
+	syncedAt      time.Time
+	pending       int64
+	feedError     string
+	queriedEco    []string
+	queriedPkg    []string
 }
 
 func (f *fakeIndex) CVEPackageFeedStatus(context.Context) (dbgen.CVEPackageFeedStatusRow, error) {
-	synced := f.syncedAt
-	if synced.IsZero() {
-		synced = time.Now()
+	synced := sql.NullTime{Time: f.syncedAt, Valid: !f.unsetSyncedAt}
+	if !f.unsetSyncedAt && synced.Time.IsZero() {
+		synced.Time = time.Now()
 	}
 	return dbgen.CVEPackageFeedStatusRow{
-		Ready: f.ready, SyncedAt: sql.NullTime{Time: synced, Valid: true}, Pending: f.pending, LastError: f.feedError,
+		Ready: f.ready, SyncedAt: synced, Pending: f.pending, LastError: f.feedError,
 	}, f.err
 }
 func (f *fakeIndex) ListCVEPackageAdvisories(_ context.Context, ecosystems, names []string) ([]dbgen.ListCVEPackageAdvisoriesRow, error) {
@@ -46,6 +47,7 @@ func TestIncompleteOrRefreshFailedIndexDoesNotReportClean(t *testing.T) {
 		wantInitializing bool
 	}{
 		{"not imported", fakeIndex{}, true},
+		{"ready before first sweep", fakeIndex{ready: true, unsetSyncedAt: true}, true},
 		{"seed failed while not ready", fakeIndex{feedError: "git clone failed"}, false},
 		{"database unavailable", fakeIndex{ready: true, err: errors.New("database unavailable")}, false},
 		{"stale mirror", fakeIndex{ready: true, syncedAt: time.Now().Add(-2 * time.Hour)}, false},
