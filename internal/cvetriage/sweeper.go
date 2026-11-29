@@ -40,7 +40,18 @@ type FeedFailure struct {
 	Error string `json:"error"`
 }
 
-const feedWorkBatchSize = 1000
+const (
+	feedWorkBatchSize = 250
+	dbWriteBatchSize  = 50
+)
+
+// BatchSweepStore is an optional SweepStore capability that commits decoded
+// records and deletes completed pending rows in sub-batches instead of one
+// transaction per record.
+type BatchSweepStore interface {
+	SaveCVERecords(ctx context.Context, records []cvefeed.Projection) error
+	CompleteFeedRecords(ctx context.Context, ids []string) error
+}
 
 // SweepStore is the persistence the sweeper needs.
 type SweepStore interface {
@@ -170,40 +181,208 @@ func (s *Sweeper) drainBatch(ctx context.Context, result *SweepResult) error {
 	if err != nil {
 		return fmt.Errorf("read pending feed records: %w", err)
 	}
-	for _, cveID := range pending {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if len(pending) == 0 {
+		result.Pending, result.FreshPending, err = s.Store.PendingFeedRecords(ctx)
+		if err != nil {
+			return fmt.Errorf("count pending feed records: %w", err)
 		}
+		return nil
+	}
+
+	batchStore, canBatchStore := s.Store.(BatchSweepStore)
+	var buffered []cvefeed.Projection
+	if canBatchStore {
+		buffered = make([]cvefeed.Projection, 0, dbWriteBatchSize)
+	}
+
+	recordFailure := func(cveID string, cause error) error {
+		// Records over MaxRecordBytes cannot succeed until revised upstream;
+		// drop them from the retry queue instead of re-downloading 20+ MB
+		// on every sweep forever. A future upstream edit re-enqueues them.
+		if errors.Is(cause, cvefeed.ErrTooLarge) {
+			s.Log.Warn().Err(cause).Str("cve_id", cveID).Msg("skipping oversized CVE record until revised upstream")
+			if completeErr := s.Store.CompleteFeedRecord(ctx, cveID); completeErr != nil {
+				return fmt.Errorf("drop oversized feed record: %w", completeErr)
+			}
+			return nil
+		}
+		result.Failed++
+		if len(result.Failures) < 10 {
+			result.Failures = append(result.Failures, FeedFailure{CVEID: cveID, Error: cause.Error()})
+		}
+		s.Log.Warn().Err(cause).Str("cve_id", cveID).Msg("retaining failed CVE record for retry")
+		if failErr := s.Store.FailFeedRecord(ctx, cveID, cause.Error()); failErr != nil {
+			return fmt.Errorf("record feed retry failure: %w", failErr)
+		}
+		return nil
+	}
+
+	saveOne := func(record cvefeed.Projection) error {
 		recordCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		err := s.handle(recordCtx, cveID, result)
+		err := s.handleDecoded(recordCtx, record, result)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return fmt.Errorf("drain pending CVE feed records (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
 			}
-			// Records over MaxRecordBytes cannot succeed until revised upstream;
-			// drop them from the retry queue instead of re-downloading 20+ MB
-			// on every sweep forever. A future upstream edit re-enqueues them.
-			if errors.Is(err, cvefeed.ErrTooLarge) {
-				s.Log.Warn().Err(err).Str("cve_id", cveID).Msg("skipping oversized CVE record until revised upstream")
-				if completeErr := s.Store.CompleteFeedRecord(ctx, cveID); completeErr != nil {
-					return fmt.Errorf("drop oversized feed record: %w", completeErr)
+			return recordFailure(record.ID, err)
+		}
+		if err := s.Store.CompleteFeedRecord(ctx, record.ID); err != nil {
+			return fmt.Errorf("complete feed record: %w", err)
+		}
+		return nil
+	}
+
+	flushBuffered := func() error {
+		if len(buffered) == 0 {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("drain pending CVE feed records (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
+		}
+		batch := make([]cvefeed.Projection, len(buffered))
+		copy(batch, buffered)
+		buffered = buffered[:0]
+
+		priors := make([]priorRecordState, len(batch))
+		for i, record := range batch {
+			priors[i] = s.loadPriorState(ctx, record.ID)
+		}
+		saveCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		saveErr := batchStore.SaveCVERecords(saveCtx, batch)
+		cancel()
+		if saveErr != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("save CVE feed batch (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
+			}
+			// Isolate a single bad record instead of failing the whole sub-batch.
+			for _, record := range batch {
+				if err := saveOne(record); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+
+		completedIDs := make([]string, 0, len(batch))
+		for i, record := range batch {
+			if ctx.Err() != nil {
+				if len(completedIDs) > 0 {
+					_ = batchStore.CompleteFeedRecords(context.WithoutCancel(ctx), completedIDs)
+				}
+				return fmt.Errorf("drain pending CVE feed records (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
+			}
+			result.Stored++
+			recordCtx, recCancel := context.WithTimeout(ctx, 2*time.Minute)
+			postErr := s.afterSave(recordCtx, record, priors[i], result)
+			recCancel()
+			if postErr != nil {
+				if ctx.Err() != nil {
+					if len(completedIDs) > 0 {
+						_ = batchStore.CompleteFeedRecords(context.WithoutCancel(ctx), completedIDs)
+					}
+					return fmt.Errorf("drain pending CVE feed records (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
+				}
+				if failErr := recordFailure(record.ID, postErr); failErr != nil {
+					return failErr
 				}
 				continue
 			}
-			result.Failed++
-			if len(result.Failures) < 10 {
-				result.Failures = append(result.Failures, FeedFailure{CVEID: cveID, Error: err.Error()})
-			}
-			s.Log.Warn().Err(err).Str("cve_id", cveID).Msg("retaining failed CVE record for retry")
-			if err := s.Store.FailFeedRecord(ctx, cveID, err.Error()); err != nil {
-				return fmt.Errorf("record feed retry failure: %w", err)
-			}
-			continue
+			completedIDs = append(completedIDs, record.ID)
 		}
-		if err := s.Store.CompleteFeedRecord(ctx, cveID); err != nil {
-			return fmt.Errorf("complete feed record: %w", err)
+		if len(completedIDs) > 0 {
+			if err := batchStore.CompleteFeedRecords(ctx, completedIDs); err != nil {
+				return fmt.Errorf("complete feed records: %w", err)
+			}
 		}
+		return nil
+	}
+
+	processRaw := func(cveID string, raw []byte, readErr error) (bool, error) {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("drain pending CVE feed records (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
+		}
+		if readErr != nil {
+			if err := recordFailure(cveID, readErr); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		record, decodeErr := cvefeed.Decode(raw)
+		if decodeErr != nil {
+			if err := recordFailure(cveID, decodeErr); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if record.ID != cveID {
+			if err := recordFailure(cveID, fmt.Errorf("CVE record %s contains different id %s", cveID, record.ID)); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		for _, problem := range record.PackageErrors {
+			s.Log.Warn().Str("cve_id", record.ID).Str("error", problem).Msg("CVE package coordinate could not be indexed")
+		}
+		result.PackageErrors += len(record.PackageErrors)
+
+		if canBatchStore {
+			buffered = append(buffered, record)
+			if len(buffered) >= dbWriteBatchSize {
+				if err := flushBuffered(); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		}
+		if err := saveOne(record); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	if batchSource, ok := s.Source.(cvefeed.BatchSource); ok {
+		var cbErr error
+		readErr := batchSource.ReadRecords(ctx, pending, func(cveID string, raw []byte, err error) bool {
+			keepGoing, handleErr := processRaw(cveID, raw, err)
+			if handleErr != nil {
+				cbErr = handleErr
+				return false
+			}
+			return keepGoing
+		})
+		if cbErr != nil {
+			return cbErr
+		}
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("drain pending CVE feed records (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
+			}
+			return fmt.Errorf("read CVE feed batch: %w", readErr)
+		}
+	} else {
+		for _, cveID := range pending {
+			if ctx.Err() != nil {
+				return fmt.Errorf("drain pending CVE feed records (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
+			}
+			readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			raw, readErr := s.Source.Record(readCtx, cveID)
+			cancel()
+			if readErr != nil && ctx.Err() != nil {
+				return fmt.Errorf("drain pending CVE feed records (%d stored, %d failed): %w", result.Stored, result.Failed, ctx.Err())
+			}
+			keepGoing, handleErr := processRaw(cveID, raw, readErr)
+			if handleErr != nil {
+				return handleErr
+			}
+			if !keepGoing {
+				break
+			}
+		}
+	}
+
+	if err := flushBuffered(); err != nil {
+		return err
 	}
 
 	result.Pending, result.FreshPending, err = s.Store.PendingFeedRecords(ctx)
@@ -213,53 +392,50 @@ func (s *Sweeper) drainBatch(ctx context.Context, result *SweepResult) error {
 	return nil
 }
 
-func (s *Sweeper) handle(ctx context.Context, cveID string, result *SweepResult) error {
-	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	raw, err := s.Source.Record(readCtx, cveID)
-	cancel()
-	if err != nil {
-		return err
-	}
-	record, err := cvefeed.Decode(raw)
-	if err != nil {
-		return err
-	}
-	if record.ID != cveID {
-		return fmt.Errorf("CVE record %s contains different id %s", cveID, record.ID)
-	}
-	for _, problem := range record.PackageErrors {
-		s.Log.Warn().Str("cve_id", record.ID).Str("error", problem).Msg("CVE package coordinate could not be indexed")
-	}
-	result.PackageErrors += len(record.PackageErrors)
+type priorRecordState struct {
+	hadRecord     bool
+	previous      dbgen.CveRecord
+	priorAffected []cvefeed.AffectedProduct
+}
 
+func (s *Sweeper) loadPriorState(ctx context.Context, cveID string) priorRecordState {
 	// What did we know before? Absence is not an error — most records are new.
-	previous, previousErr := s.Store.GetCVERecord(ctx, record.ID)
-	hadRecord := previousErr == nil
-
-	var priorAffected []cvefeed.AffectedProduct
-	if hadRecord {
-		// Read before the write overwrites it. Best-effort: losing the diff
-		// costs detail on one timeline entry, not the sweep.
-		priorAffected, _ = s.Store.GetCVEAffected(ctx, record.ID)
+	previous, previousErr := s.Store.GetCVERecord(ctx, cveID)
+	if previousErr != nil {
+		return priorRecordState{}
 	}
+	// Read before the write overwrites it. Best-effort: losing the diff
+	// costs detail on one timeline entry, not the sweep.
+	priorAffected, _ := s.Store.GetCVEAffected(ctx, cveID)
+	return priorRecordState{
+		hadRecord:     true,
+		previous:      previous,
+		priorAffected: priorAffected,
+	}
+}
 
+func (s *Sweeper) handleDecoded(ctx context.Context, record cvefeed.Projection, result *SweepResult) error {
+	prior := s.loadPriorState(ctx, record.ID)
 	if err := s.Store.SaveCVERecord(ctx, record); err != nil {
 		return err
 	}
 	result.Stored++
+	return s.afterSave(ctx, record, prior, result)
+}
 
+func (s *Sweeper) afterSave(ctx context.Context, record cvefeed.Projection, prior priorRecordState, result *SweepResult) error {
 	switch {
-	case hadRecord && previous.State != cvefeed.StateRejected && record.Withdrawn():
+	case prior.hadRecord && prior.previous.State != cvefeed.StateRejected && record.Withdrawn():
 		// The transition with teeth: findings derived from this must retire.
 		result.Withdrawn++
 		s.emit(ctx, record, store.EventWithdrawn)
-	case hadRecord && recordRevised(previous, record):
+	case prior.hadRecord && recordRevised(prior.previous, record):
 		result.Revised++
 		// A revision that does not say what changed is not actionable: a
 		// corrected typo and a bound that now covers versions somebody runs
 		// look identical without the diff.
-		s.emitRevision(ctx, record, priorAffected)
-	case !hadRecord:
+		s.emitRevision(ctx, record, prior.priorAffected)
+	case !prior.hadRecord:
 		s.emit(ctx, record, store.EventPublished)
 	}
 

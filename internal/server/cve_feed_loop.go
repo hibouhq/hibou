@@ -75,7 +75,14 @@ type FeedHealth struct {
 	FailingSince string `json:"failing_since,omitempty"`
 }
 
-var cveFeedSweepActive atomic.Bool
+var (
+	cveFeedSweepActive atomic.Bool
+	// cveFeedSweepTimeout bounds one leader-lock hold; cveFeedDrainBudget stops
+	// draining fresh backlog with headroom left to checkpoint health and hand
+	// off to the next immediate pass rather than failing with DeadlineExceeded.
+	cveFeedSweepTimeout = 45 * time.Minute
+	cveFeedDrainBudget  = 40 * time.Minute
+)
 
 // runCVEFeedLoop sweeps the CVE feed on an interval.
 //
@@ -107,7 +114,7 @@ func (s *Server) runCVEFeedLoop(ctx context.Context, sweeper *cvetriage.Sweeper,
 }
 
 func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper) bool {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, cveFeedSweepTimeout)
 	defer cancel()
 	// In-process guard: a sweep that outruns its own tick would fetch the same
 	// revision twice and race on the cursor.
@@ -123,6 +130,7 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 	// different replica never stored.
 	drain := false
 	ran, err := store.WithLeaderLock(ctx, s.db, store.LockCVEFeedSweep, func(runCtx context.Context) error {
+		drainDeadline := time.Now().Add(cveFeedDrainBudget)
 		// Inside the lock so one replica seeds and the others find it done.
 		// Fail closed on seed/backfill error: falling through into Sweep would
 		// advance cve_feed_revision past an unseeded corpus and mark the index
@@ -139,28 +147,27 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 
 		// Drain any remaining fresh backlog inside the same lock without
 		// repeating git fetch, Review, or live OSV divergence calls per batch.
-		for result.FreshPending > 0 && runCtx.Err() == nil {
-			batch, drainErr := sweeper.DrainPending(runCtx)
+		// Stop cleanly at the soft drain budget so a multi-pass catch-up hands
+		// off after 1s instead of failing with context deadline exceeded.
+		for result.FreshPending > 0 && time.Now().Before(drainDeadline) && runCtx.Err() == nil {
+			drainCtx, drainCancel := context.WithDeadline(runCtx, drainDeadline)
+			batch, drainErr := sweeper.DrainPending(drainCtx)
+			drainCancel()
 			if drainErr != nil {
+				if errors.Is(drainErr, context.DeadlineExceeded) && runCtx.Err() == nil {
+					s.publishTriageQueued(runCtx, batch.Queued, batch.QueuedIDs)
+					mergeSweepBatch(&result, batch)
+					if pending, fresh, countErr := sweeper.Store.PendingFeedRecords(runCtx); countErr == nil {
+						result.Pending = pending
+						result.FreshPending = fresh
+					}
+					s.recordCVEFeedHealth(runCtx, result)
+					break
+				}
 				return drainErr
 			}
 			s.publishTriageQueued(runCtx, batch.Queued, batch.QueuedIDs)
-			result.Stored += batch.Stored
-			result.Matched += batch.Matched
-			result.Queued += batch.Queued
-			result.Revised += batch.Revised
-			result.Withdrawn += batch.Withdrawn
-			result.Applied += batch.Applied
-			result.Failed += batch.Failed
-			result.PackageErrors += batch.PackageErrors
-			result.Pending = batch.Pending
-			result.FreshPending = batch.FreshPending
-			result.QueuedIDs = append(result.QueuedIDs, batch.QueuedIDs...)
-			for _, f := range batch.Failures {
-				if len(result.Failures) < 10 {
-					result.Failures = append(result.Failures, f)
-				}
-			}
+			mergeSweepBatch(&result, batch)
 			s.recordCVEFeedHealth(runCtx, result)
 			if batch.Stored == 0 && batch.Failed == 0 {
 				break
@@ -217,6 +224,25 @@ func (s *Server) runCVEFeedSweep(ctx context.Context, sweeper *cvetriage.Sweeper
 	return drain
 }
 
+func mergeSweepBatch(dst *cvetriage.SweepResult, batch cvetriage.SweepResult) {
+	dst.Stored += batch.Stored
+	dst.Matched += batch.Matched
+	dst.Queued += batch.Queued
+	dst.Revised += batch.Revised
+	dst.Withdrawn += batch.Withdrawn
+	dst.Applied += batch.Applied
+	dst.Failed += batch.Failed
+	dst.PackageErrors += batch.PackageErrors
+	dst.Pending = batch.Pending
+	dst.FreshPending = batch.FreshPending
+	dst.QueuedIDs = append(dst.QueuedIDs, batch.QueuedIDs...)
+	for _, f := range batch.Failures {
+		if len(dst.Failures) < 10 {
+			dst.Failures = append(dst.Failures, f)
+		}
+	}
+}
+
 func (s *Server) publishTriageQueued(ctx context.Context, queued int, queuedIDs []string) {
 	// One digest per pass, not one message per record. A well-targeted
 	// subscription still bursts when a vendor publishes a batch, and a
@@ -235,6 +261,9 @@ func (s *Server) publishTriageQueued(ctx context.Context, queued int, queuedIDs 
 }
 
 func (s *Server) recordCVEFeedHealth(ctx context.Context, result cvetriage.SweepResult) {
+	if s.queries == nil {
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var previousFailingSince string
 	if result.Failed > 0 {
@@ -384,6 +413,9 @@ func (s *Server) recordCVEFeedFailure(ctx context.Context, cause error) {
 	if raw, readErr := s.queries.GetInstanceSettingValue(ctx, feedHealthKey); readErr == nil && len(raw) > 0 {
 		_ = json.Unmarshal(raw, &health)
 	}
+	if pending, _, pendingErr := s.queries.PendingCVEFeedRecords(ctx); pendingErr == nil {
+		health.Pending = pending
+	}
 	health.Error = cause.Error()
 	if health.FailingSince == "" {
 		// First failure of a run only: the question is how long it has been
@@ -411,6 +443,10 @@ type cveSweepStore struct {
 
 func (c *cveSweepStore) SaveCVERecord(ctx context.Context, record cvefeed.Projection) error {
 	return c.queries.SaveCVEFeedRecords(ctx, []cvefeed.Projection{record})
+}
+
+func (c *cveSweepStore) SaveCVERecords(ctx context.Context, records []cvefeed.Projection) error {
+	return c.queries.SaveCVEFeedRecords(ctx, records)
 }
 
 func (c *cveSweepStore) GetCVERecord(ctx context.Context, cveID string) (dbgen.CveRecord, error) {
@@ -542,6 +578,10 @@ func (c *cveSweepStore) ListPendingFeedRecords(ctx context.Context, limit int32)
 
 func (c *cveSweepStore) CompleteFeedRecord(ctx context.Context, id string) error {
 	return c.queries.CompleteCVEFeedRecord(ctx, id)
+}
+
+func (c *cveSweepStore) CompleteFeedRecords(ctx context.Context, ids []string) error {
+	return c.queries.CompleteCVEFeedRecords(ctx, ids)
 }
 
 func (c *cveSweepStore) FailFeedRecord(ctx context.Context, id, message string) error {

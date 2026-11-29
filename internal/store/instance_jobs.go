@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,18 +34,31 @@ type InstanceJobKindCounts struct {
 	OldestQueued *time.Time `json:"oldest_queued_at,omitempty"`
 }
 
+type InstanceJobProviderRun struct {
+	Provider        string     `json:"provider"`
+	Status          string     `json:"status"`
+	CacheHits       int32      `json:"cache_hits,omitempty"`
+	CacheMisses     int32      `json:"cache_misses,omitempty"`
+	AdvisoriesFound int32      `json:"advisories_found,omitempty"`
+	ResponseTimeMs  *int32     `json:"response_time_ms,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"`
+}
+
 type InstanceJobRun struct {
-	Kind       string     `json:"kind"`
-	ID         uuid.UUID  `json:"id"`
-	Label      string     `json:"label"`
-	Detail     string     `json:"detail,omitempty"`
-	Status     string     `json:"status"`
-	QueuedAt   time.Time  `json:"queued_at"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	WorkerID   string     `json:"worker_id,omitempty"`
-	Attempts   int32      `json:"attempts"`
-	Error      string     `json:"error,omitempty"`
+	Kind       string                   `json:"kind"`
+	ID         uuid.UUID                `json:"id"`
+	Label      string                   `json:"label"`
+	Detail     string                   `json:"detail,omitempty"`
+	Status     string                   `json:"status"`
+	QueuedAt   time.Time                `json:"queued_at"`
+	StartedAt  *time.Time               `json:"started_at,omitempty"`
+	FinishedAt *time.Time               `json:"finished_at,omitempty"`
+	WorkerID   string                   `json:"worker_id,omitempty"`
+	Attempts   int32                    `json:"attempts"`
+	Error      string                   `json:"error,omitempty"`
+	Providers  []InstanceJobProviderRun `json:"providers,omitempty"`
 }
 
 type InstanceJobStatsBucket struct {
@@ -103,6 +118,7 @@ func (q *Queries) ListInstanceJobRuns(ctx context.Context, since time.Time, arti
 	}
 
 	runs := make([]InstanceJobRun, 0, len(rows))
+	var scanIDs []uuid.UUID
 	for _, row := range rows {
 		run := InstanceJobRun{
 			Kind:     row.Kind,
@@ -123,10 +139,95 @@ func (q *Queries) ListInstanceJobRuns(ctx context.Context, since time.Time, arti
 			at := row.FinishedAt.Time
 			run.FinishedAt = &at
 		}
+		if row.Kind == InstanceJobKindAdvisoryScan {
+			scanIDs = append(scanIDs, row.ID)
+		}
 		runs = append(runs, run)
 	}
 
+	if len(scanIDs) > 0 {
+		providerRows, err := q.db.ListScanProvidersForScans(ctx, scanIDs)
+		if err != nil {
+			return nil, err
+		}
+		byScan := make(map[uuid.UUID][]InstanceJobProviderRun, len(scanIDs))
+		for _, p := range providerRows {
+			entry := InstanceJobProviderRun{
+				Provider:        p.Provider,
+				Status:          p.Status,
+				CacheHits:       p.CacheHits,
+				CacheMisses:     p.CacheMisses,
+				AdvisoriesFound: p.AdvisoriesFound,
+				Error:           p.ErrorMessage,
+			}
+			if p.ResponseTimeMs.Valid {
+				ms := p.ResponseTimeMs.Int32
+				entry.ResponseTimeMs = &ms
+			}
+			if p.StartedAt.Valid {
+				at := p.StartedAt.Time
+				entry.StartedAt = &at
+			}
+			if p.CompletedAt.Valid {
+				at := p.CompletedAt.Time
+				entry.CompletedAt = &at
+			}
+			byScan[p.ScanID] = append(byScan[p.ScanID], entry)
+		}
+		for i := range runs {
+			if runs[i].Kind != InstanceJobKindAdvisoryScan {
+				continue
+			}
+			providers := byScan[runs[i].ID]
+			if len(providers) == 0 {
+				continue
+			}
+			runs[i].Providers = providers
+			if runs[i].Status == InstanceJobStatusFailed {
+				runs[i].Error = enrichAdvisoryScanError(runs[i].Error, providers)
+			}
+		}
+	}
+
 	return runs, nil
+}
+
+var genericProviderFailureRe = regexp.MustCompile(`^[0-9]+ of [0-9]+ providers failed$`)
+
+// enrichAdvisoryScanError appends per-provider reasons when a scan row only
+// recorded the bare aggregate count (including historical rows written before
+// scanner.finalizeScan persisted provider causes).
+func enrichAdvisoryScanError(current string, providers []InstanceJobProviderRun) string {
+	trimmed := strings.TrimSpace(current)
+	if trimmed != "" && trimmed != "all providers failed" && !genericProviderFailureRe.MatchString(trimmed) {
+		return current
+	}
+	var parts []string
+	for _, p := range providers {
+		if p.Status != InstanceJobStatusFailed && p.Error == "" {
+			continue
+		}
+		name := strings.TrimSpace(p.Provider)
+		msg := strings.TrimSpace(p.Error)
+		switch {
+		case msg == "":
+			if name != "" {
+				parts = append(parts, name+": "+p.Status)
+			}
+		case name != "" && !strings.HasPrefix(strings.ToLower(msg), strings.ToLower(name)+":"):
+			parts = append(parts, name+": "+msg)
+		default:
+			parts = append(parts, msg)
+		}
+	}
+	if len(parts) == 0 {
+		return current
+	}
+	summary := strings.Join(parts, "; ")
+	if trimmed == "" {
+		return summary
+	}
+	return trimmed + ": " + summary
 }
 
 func (q *Queries) InstanceJobStats(ctx context.Context, since time.Time, bucketSeconds int) ([]InstanceJobStatsBucket, error) {

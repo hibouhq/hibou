@@ -252,6 +252,13 @@ func (q *Queries) CompleteCVEFeedRecord(ctx context.Context, id string) error {
 	return q.db.DeletePendingCVEFeedRecord(ctx, id)
 }
 
+func (q *Queries) CompleteCVEFeedRecords(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return q.db.DeletePendingCVEFeedRecords(ctx, ids)
+}
+
 func (q *Queries) FailCVEFeedRecord(ctx context.Context, id, message string) error {
 	tx, err := q.BeginTx(ctx)
 	if err != nil {

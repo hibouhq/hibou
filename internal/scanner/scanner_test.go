@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -493,6 +494,9 @@ func TestRunScanPartialProviderFailure(t *testing.T) {
 	if last := store.scanStatuses[len(store.scanStatuses)-1].Status; last != "failed" {
 		t.Fatalf("expected failed status for incomplete provider coverage, got %q", last)
 	}
+	if errMsg := store.scanStatuses[len(store.scanStatuses)-1].ErrorMessage; !strings.Contains(errMsg, "1 of 2 providers failed") || !strings.Contains(errMsg, "nvd:") {
+		t.Fatalf("expected provider cause in scan error message, got %q", errMsg)
+	}
 	foundVulnEvent := false
 	for _, evt := range bus.events {
 		if evt.Type == events.VulnerabilitiesFound {
@@ -534,6 +538,18 @@ func TestRunScanAllowsHealthyProvidersToCompleteWhileMirrorInitializes(t *testin
 	}
 	if _, err := service.RunScan(context.Background(), snapshotID, []string{"cvelistv5"}, "system"); err == nil {
 		t.Fatal("sole initializing provider must still fail scan")
+	} else if !strings.Contains(err.Error(), "cvelistv5:") || !strings.Contains(err.Error(), "initial import running") {
+		t.Fatalf("expected initializing provider reason in scan error, got %q", err.Error())
+	}
+}
+
+func TestFormatProviderFailureSummaryAvoidsDuplicatePrefix(t *testing.T) {
+	got := formatProviderFailureSummary("1 of 3 providers failed", []providerFailure{
+		{provider: "cvelistv5", err: "cvelistv5: feed is catching up (50441 records pending)"},
+	})
+	want := "1 of 3 providers failed: cvelistv5: feed is catching up (50441 records pending)"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

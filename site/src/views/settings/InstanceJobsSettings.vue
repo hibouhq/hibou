@@ -79,7 +79,13 @@
             </template>
           </div>
         </div>
-        <div class="rounded-xl border border-surface-border bg-surface-raised/40 p-4">
+        <button
+          type="button"
+          class="rounded-xl border border-surface-border bg-surface-raised/40 p-4 text-left transition"
+          :class="totals.failed24h > 0 ? 'cursor-pointer hover:border-danger/40 hover:bg-surface-raised/70' : 'cursor-default'"
+          :disabled="totals.failed24h === 0"
+          @click="showFailedRuns"
+        >
           <div class="text-[11px] uppercase tracking-[0.16em] text-gray-500">
             Failed · 24h
           </div>
@@ -90,9 +96,11 @@
             {{ totals.failed24h }}
           </div>
           <div class="mt-0.5 text-xs text-gray-500">
-            {{ totals.completed24h }} completed in 24h
+            {{ totals.completed24h }} completed in 24h<template v-if="totals.failed24h > 0">
+              · click to filter
+            </template>
           </div>
-        </div>
+        </button>
         <div class="rounded-xl border border-surface-border bg-surface-raised/40 p-4">
           <div class="text-[11px] uppercase tracking-[0.16em] text-gray-500">
             Workers online
@@ -145,6 +153,7 @@
             :runs="timeline.runs"
             :since="timeline.since"
             :now-ms="nowMs"
+            @select="selectRun"
           />
         </div>
       </section>
@@ -366,6 +375,8 @@
         v-if="timeline"
         :runs="timeline.runs"
         :now-ms="nowMs"
+        :selected-run="selectedRun"
+        :status-filter-request="statusFilterRequest"
       />
     </template>
   </div>
@@ -375,7 +386,7 @@
 import { Activity, Pause, Play, Server, TrendingUp } from 'lucide-vue-next'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
-import type { InstanceJobsOverview, InstanceJobsStats, InstanceJobsTimeline, InstanceJobsWindow, InstanceJobStatsBucket, InstanceWorker } from '@/api/client'
+import type { InstanceJobRun, InstanceJobsOverview, InstanceJobsStats, InstanceJobsTimeline, InstanceJobsWindow, InstanceJobStatsBucket, InstanceWorker } from '@/api/client'
 import { api } from '@/api/client'
 import JobsKindStats from '@/components/settings/JobsKindStats.vue'
 import JobsRunList from '@/components/settings/JobsRunList.vue'
@@ -400,6 +411,18 @@ const overview = ref<InstanceJobsOverview | null>(null)
 const timeline = ref<InstanceJobsTimeline | null>(null)
 const stats = ref<InstanceJobsStats | null>(null)
 const nowMs = ref(Date.now())
+const selectedRun = ref<{ key: string, seq: number } | undefined>(undefined)
+const statusFilterRequest = ref<{ status: string, seq: number } | undefined>(undefined)
+let selectionSeq = 0
+
+function selectRun(run: InstanceJobRun) {
+  selectedRun.value = { key: `${run.kind}-${run.id}`, seq: ++selectionSeq }
+}
+
+function showFailedRuns() {
+  if (totals.value.failed24h === 0) return
+  statusFilterRequest.value = { status: 'failed', seq: ++selectionSeq }
+}
 
 let timer: ReturnType<typeof setInterval> | undefined
 let tick = 0

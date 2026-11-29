@@ -17445,6 +17445,38 @@
                 }
             }
         },
+        "store.InstanceJobProviderRun": {
+            "type": "object",
+            "properties": {
+                "advisories_found": {
+                    "type": "integer"
+                },
+                "cache_hits": {
+                    "type": "integer"
+                },
+                "cache_misses": {
+                    "type": "integer"
+                },
+                "completed_at": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "response_time_ms": {
+                    "type": "integer"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
         "store.InstanceJobRun": {
             "type": "object",
             "properties": {
@@ -17468,6 +17500,12 @@
                 },
                 "label": {
                     "type": "string"
+                },
+                "providers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/store.InstanceJobProviderRun"
+                    }
                 },
                 "queued_at": {
                     "type": "string"

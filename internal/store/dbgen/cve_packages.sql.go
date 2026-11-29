@@ -153,6 +153,15 @@ func (q *Queries) DeletePendingCVEFeedRecord(ctx context.Context, cveID string) 
 	return err
 }
 
+const deletePendingCVEFeedRecords = `-- name: DeletePendingCVEFeedRecords :exec
+DELETE FROM cve_feed_pending_records WHERE cve_id = ANY($1::text[])
+`
+
+func (q *Queries) DeletePendingCVEFeedRecords(ctx context.Context, cveIds []string) error {
+	_, err := q.db.ExecContext(ctx, deletePendingCVEFeedRecords, pq.Array(cveIds))
+	return err
+}
+
 const deleteStaleCVEListAffectedRanges = `-- name: DeleteStaleCVEListAffectedRanges :exec
 DELETE FROM affected_ranges ar
 USING advisories a

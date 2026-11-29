@@ -1,13 +1,17 @@
 package cvefeed
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +26,15 @@ type Source interface {
 	Changed(ctx context.Context) (ids []string, revision string, err error)
 	// Record returns one record's raw JSON.
 	Record(ctx context.Context, cveID string) ([]byte, error)
+}
+
+// BatchSource is an optional Source capability for draining a backlog without
+// paying a subprocess and network round trip per record.
+//
+// Implementations stream records one by one into fn so memory stays bounded
+// regardless of batch size. Returning false from fn stops reading early.
+type BatchSource interface {
+	ReadRecords(ctx context.Context, cveIDs []string, fn func(cveID string, raw []byte, err error) bool) error
 }
 
 // cveIDPattern guards every id that reaches a filesystem path or a URL. Ids
@@ -245,6 +258,380 @@ func (g *GitSource) Record(ctx context.Context, cveID string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", ErrTooLarge, cveID)
 	}
 	return out, nil
+}
+
+const (
+	// gitBatchChunkSize bounds each ls-tree + promisor-fetch + cat-file pass:
+	// small enough to keep argv short and each network fetch ~1-2 MB, large
+	// enough to eliminate per-record HTTPS handshakes and packfile explosion.
+	gitBatchChunkSize    = 250
+	gitBatchFetchTimeout = 5 * time.Minute
+)
+
+// ReadRecords reads a batch of records from the blobless clone in bounded
+// chunks: one tree lookup, one promisor fetch for all missing blobs in the
+// chunk, and one streaming `git cat-file --batch` pass.
+//
+// When a mirror refuses batch blob-OID fetches, the chunk falls back cleanly
+// to per-record Record calls so non-standard remotes continue to work.
+func (g *GitSource) ReadRecords(ctx context.Context, cveIDs []string, fn func(cveID string, raw []byte, err error) bool) error {
+	if len(cveIDs) == 0 {
+		return nil
+	}
+	if g.run != nil {
+		_, err := g.readRecordsIndividually(ctx, cveIDs, fn)
+		return err
+	}
+	if err := g.Ensure(ctx); err != nil {
+		return err
+	}
+	rev := g.readRevision()
+	for start := 0; start < len(cveIDs); start += gitBatchChunkSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(start+gitBatchChunkSize, len(cveIDs))
+		keepGoing, err := g.readRecordChunk(ctx, rev, cveIDs[start:end], fn)
+		if err != nil {
+			return err
+		}
+		if !keepGoing {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (g *GitSource) readRecordsIndividually(ctx context.Context, cveIDs []string, fn func(cveID string, raw []byte, err error) bool) (bool, error) {
+	for _, id := range cveIDs {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		raw, err := g.Record(readCtx, id)
+		cancel()
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if !fn(id, raw, err) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+type recordBlob struct {
+	cveID string
+	oid   string
+}
+
+func (g *GitSource) readRecordChunk(ctx context.Context, rev string, cveIDs []string, fn func(cveID string, raw []byte, err error) bool) (bool, error) {
+	pathsByID := make(map[string]string, len(cveIDs))
+	validIDs := make([]string, 0, len(cveIDs))
+	paths := make([]string, 0, len(cveIDs))
+	seenPath := make(map[string]struct{}, len(cveIDs))
+	for _, id := range cveIDs {
+		p, err := RecordPath(id)
+		if err != nil {
+			if !fn(id, nil, err) {
+				return false, nil
+			}
+			continue
+		}
+		pathsByID[id] = p
+		validIDs = append(validIDs, id)
+		if _, dup := seenPath[p]; !dup {
+			seenPath[p] = struct{}{}
+			paths = append(paths, p)
+		}
+	}
+	if len(validIDs) == 0 {
+		return true, nil
+	}
+
+	// Step 1: resolve path -> blob OID purely from local trees (no network).
+	lsArgs := make([]string, 0, len(paths)+4)
+	lsArgs = append(lsArgs, "ls-tree", "-r", "-z", rev, "--")
+	lsArgs = append(lsArgs, paths...)
+	lsOut, err := g.exec(ctx, lsArgs...)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("resolve CVE record trees: %w", ctx.Err())
+		}
+		// Fall back if the revision cannot be inspected in batch.
+		return g.readRecordsIndividually(ctx, validIDs, fn)
+	}
+	oidsByPath := parseLsTreeBlobs(lsOut)
+
+	present := make([]recordBlob, 0, len(validIDs))
+	uniqueOIDs := make([]string, 0, len(validIDs))
+	seenOID := make(map[string]struct{}, len(validIDs))
+	for _, id := range validIDs {
+		oid, ok := oidsByPath[pathsByID[id]]
+		if !ok {
+			if !fn(id, nil, fmt.Errorf("read %s: path not found at revision %s", id, rev)) {
+				return false, nil
+			}
+			continue
+		}
+		present = append(present, recordBlob{cveID: id, oid: oid})
+		if _, dup := seenOID[oid]; !dup {
+			seenOID[oid] = struct{}{}
+			uniqueOIDs = append(uniqueOIDs, oid)
+		}
+	}
+	if len(present) == 0 {
+		return true, nil
+	}
+
+	// Step 2: identify blobs not yet present locally (zero network).
+	missingOIDs, err := g.missingBlobs(ctx, uniqueOIDs)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("check local CVE blobs: %w", ctx.Err())
+		}
+		missingOIDs = uniqueOIDs
+	}
+
+	// Step 3: fetch all missing blobs for this chunk in one HTTP round trip
+	// and one packfile. Mirrors that reject batch OID wants fall back cleanly.
+	if len(missingOIDs) > 0 {
+		if err := g.fetchMissingBlobs(ctx, missingOIDs); err != nil {
+			if ctx.Err() != nil {
+				return false, fmt.Errorf("fetch %d CVE blobs: %w", len(missingOIDs), ctx.Err())
+			}
+			fallbackIDs := make([]string, len(present))
+			for i, item := range present {
+				fallbackIDs[i] = item.cveID
+			}
+			return g.readRecordsIndividually(ctx, fallbackIDs, fn)
+		}
+	}
+
+	// Step 4: stream every blob out of local packfiles in one cat-file process.
+	return g.streamBlobs(ctx, present, fn)
+}
+
+func parseLsTreeBlobs(out []byte) map[string]string {
+	blobs := make(map[string]string)
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(entry, '\t')
+		if tab <= 0 {
+			continue
+		}
+		fields := strings.Fields(string(entry[:tab]))
+		if len(fields) != 3 || fields[1] != "blob" || !commitPattern.MatchString(fields[2]) {
+			continue
+		}
+		blobs[string(entry[tab+1:])] = fields[2]
+	}
+	return blobs
+}
+
+func (g *GitSource) execWithInput(ctx context.Context, timeout time.Duration, input []byte, args ...string) ([]byte, error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd, cleanup, err := gitCommand(runCtx, g.Dir, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	cmd.Stdin = bytes.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		if runCtx.Err() != nil {
+			return nil, fmt.Errorf("git %s: %w", gitSubcommand(args), runCtx.Err())
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("git %s: %w: %s", gitSubcommand(args), err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return nil, fmt.Errorf("git %s: %w", gitSubcommand(args), err)
+	}
+	return out, nil
+}
+
+func gitSubcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" && i+1 < len(args) {
+			i++
+			continue
+		}
+		if strings.HasPrefix(args[i], "-") {
+			continue
+		}
+		return args[i]
+	}
+	if len(args) > 0 {
+		return args[0]
+	}
+	return ""
+}
+
+func (g *GitSource) missingBlobs(ctx context.Context, oids []string) ([]string, error) {
+	var stdin bytes.Buffer
+	for _, oid := range oids {
+		stdin.WriteString(oid)
+		stdin.WriteByte('\n')
+	}
+	out, err := g.execWithInput(ctx, 2*time.Minute, stdin.Bytes(),
+		"rev-list", "--objects", "--no-object-names", "--missing=print", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "?") {
+			oid := strings.TrimSpace(line[1:])
+			if commitPattern.MatchString(oid) {
+				missing = append(missing, oid)
+			}
+		}
+	}
+	return missing, nil
+}
+
+func (g *GitSource) fetchMissingBlobs(ctx context.Context, oids []string) error {
+	var stdin bytes.Buffer
+	for _, oid := range oids {
+		stdin.WriteString(oid)
+		stdin.WriteByte('\n')
+	}
+	// Do not pass --no-filter: keeping the remote's partialclonefilter intact
+	// preserves blobless incremental fetches while fetching these exact OIDs in
+	// one packfile.
+	_, err := g.execWithInput(ctx, gitBatchFetchTimeout, stdin.Bytes(),
+		"-c", "fetch.negotiationAlgorithm=noop",
+		"fetch", "--no-tags", "--no-write-fetch-head", "--stdin", "--quiet", "--", "origin")
+	return err
+}
+
+func (g *GitSource) streamBlobs(ctx context.Context, items []recordBlob, fn func(cveID string, raw []byte, err error) bool) (bool, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	cmd, cleanup, err := gitCommand(runCtx, g.Dir, "cat-file", "--batch")
+	if err != nil {
+		return false, err
+	}
+	defer cleanup()
+
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		return false, fmt.Errorf("git cat-file stdin: %w", err)
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		return false, fmt.Errorf("git cat-file stdout: %w", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Start(); err != nil {
+		_ = stdinPipe.Close()
+		return false, fmt.Errorf("start git cat-file: %w", err)
+	}
+
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		defer func() { _ = stdinPipe.Close() }()
+		writer := bufio.NewWriter(stdinPipe)
+		for _, item := range items {
+			if _, wErr := writer.WriteString(item.oid + "\n"); wErr != nil {
+				return
+			}
+		}
+		_ = writer.Flush()
+	}()
+
+	reader := bufio.NewReaderSize(stdoutPipe, 64*1024)
+	keepGoing := true
+	var streamErr error
+	for _, item := range items {
+		header, rErr := reader.ReadString('\n')
+		if rErr != nil {
+			streamErr = fmt.Errorf("read git cat-file header for %s: %w", item.cveID, rErr)
+			break
+		}
+		header = strings.TrimRight(header, "\r\n")
+		parts := strings.Fields(header)
+		if len(parts) < 2 {
+			streamErr = fmt.Errorf("unexpected git cat-file header %q for %s", header, item.cveID)
+			break
+		}
+		if parts[1] != "blob" || len(parts) < 3 {
+			if !fn(item.cveID, nil, fmt.Errorf("read %s: git object %s", item.cveID, strings.Join(parts[1:], " "))) {
+				keepGoing = false
+				break
+			}
+			continue
+		}
+		size, parseErr := strconv.ParseInt(parts[2], 10, 64)
+		if parseErr != nil || size < 0 {
+			streamErr = fmt.Errorf("invalid git cat-file size %q for %s", parts[2], item.cveID)
+			break
+		}
+		if size > MaxRecordBytes {
+			if _, skipErr := io.CopyN(io.Discard, reader, size+1); skipErr != nil {
+				streamErr = fmt.Errorf("skip oversized %s: %w", item.cveID, skipErr)
+				break
+			}
+			if !fn(item.cveID, nil, fmt.Errorf("%w: %s", ErrTooLarge, item.cveID)) {
+				keepGoing = false
+				break
+			}
+			continue
+		}
+		buf := make([]byte, size)
+		if _, rErr := io.ReadFull(reader, buf); rErr != nil {
+			streamErr = fmt.Errorf("read %s payload: %w", item.cveID, rErr)
+			break
+		}
+		nl, rErr := reader.ReadByte()
+		if rErr != nil {
+			streamErr = fmt.Errorf("read %s trailing newline: %w", item.cveID, rErr)
+			break
+		}
+		if nl != '\n' {
+			streamErr = fmt.Errorf("read %s trailing newline: unexpected byte %q", item.cveID, nl)
+			break
+		}
+		if !fn(item.cveID, buf, nil) {
+			keepGoing = false
+			break
+		}
+	}
+
+	if !keepGoing || streamErr != nil {
+		cancel()
+	}
+	_ = stdoutPipe.Close()
+	<-writeDone
+	waitErr := cmd.Wait()
+	if streamErr != nil {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("read CVE blobs: %w", ctx.Err())
+		}
+		return false, streamErr
+	}
+	if !keepGoing {
+		return false, nil
+	}
+	if waitErr != nil {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("read CVE blobs: %w", ctx.Err())
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return false, fmt.Errorf("git cat-file: %w: %s", waitErr, msg)
+		}
+		return false, fmt.Errorf("git cat-file: %w", waitErr)
+	}
+	return true, nil
 }
 
 // RemoteHead returns the commit the remote's default branch points at, without

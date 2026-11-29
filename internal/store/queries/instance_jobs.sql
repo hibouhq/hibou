@@ -229,6 +229,15 @@ SELECT * FROM (
 ORDER BY COALESCE(runs.started_at, runs.queued_at) DESC, runs.id DESC
 LIMIT sqlc.arg(max_rows);
 
+-- name: ListScanProvidersForScans :many
+-- Per-provider status, timing and error details for advisory_scan runs shown
+-- in the instance jobs timeline and run list.
+SELECT scan_id, provider, status, cache_hits, cache_misses, advisories_found,
+       response_time_ms, db_version, error_message, started_at, completed_at
+FROM scan_providers
+WHERE scan_id = ANY(sqlc.arg(scan_ids)::uuid[])
+ORDER BY scan_id, provider;
+
 -- name: InstanceJobStats :many
 -- Time-bucketed throughput and latency percentiles over finished runs.
 -- Buckets are aligned to bucket_seconds; duration = finished - started,

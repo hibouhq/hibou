@@ -480,3 +480,121 @@ func TestSweepRecordsWhatChangedOnRevision(t *testing.T) {
 		t.Errorf("a later upper bound was not flagged as widening: %s", detail)
 	}
 }
+
+type batchFakeSource struct {
+	fakeSource
+	batchCalls int
+}
+
+func (b *batchFakeSource) ReadRecords(ctx context.Context, ids []string, fn func(string, []byte, error) bool) error {
+	b.batchCalls++
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		raw, err := b.Record(ctx, id)
+		if !fn(id, raw, err) {
+			return nil
+		}
+	}
+	return nil
+}
+
+type batchFakeStore struct {
+	*fakeStore
+	batchSaveCalls     int
+	batchCompleteCalls int
+	failBatchSave      bool
+	failSingleID       string
+}
+
+func (b *batchFakeStore) SaveCVERecord(ctx context.Context, record cvefeed.Projection) error {
+	if record.ID == b.failSingleID {
+		return errors.New("single record constraint failure")
+	}
+	return b.fakeStore.SaveCVERecord(ctx, record)
+}
+
+func (b *batchFakeStore) SaveCVERecords(ctx context.Context, records []cvefeed.Projection) error {
+	b.batchSaveCalls++
+	if b.failBatchSave {
+		return errors.New("batch save rejected")
+	}
+	for _, rec := range records {
+		if err := b.fakeStore.SaveCVERecord(ctx, rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *batchFakeStore) CompleteFeedRecords(_ context.Context, ids []string) error {
+	b.batchCompleteCalls++
+	for _, id := range ids {
+		delete(b.pending, id)
+	}
+	return nil
+}
+
+func TestSweepUsesBatchSourceAndBatchStoreWithPerRecordFallback(t *testing.T) {
+	base := newFakeStore()
+	target := &batchFakeStore{fakeStore: base}
+	source := &batchFakeSource{fakeSource: fakeSource{
+		ids:      []string{"CVE-2026-10001", "CVE-2026-10002", "CVE-2026-10003"},
+		revision: "batch-rev",
+		records: map[string][]byte{
+			"CVE-2026-10001": []byte(`{"cveMetadata":{"cveId":"CVE-2026-10001","state":"PUBLISHED"}}`),
+			"CVE-2026-10002": []byte(`{"cveMetadata":{"cveId":"CVE-2026-10002","state":"PUBLISHED"}}`),
+			"CVE-2026-10003": []byte(`{"cveMetadata":{"cveId":"CVE-2026-10003","state":"PUBLISHED"}}`),
+		},
+	}}
+
+	sweeper := &Sweeper{Source: source, Store: target, Log: zerolog.Nop()}
+	res, err := sweeper.Sweep(context.Background())
+	if err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if res.Stored != 3 || res.Pending != 0 || source.batchCalls != 1 || target.batchSaveCalls != 1 || target.batchCompleteCalls != 1 {
+		t.Fatalf("expected batched path: res=%+v batchCalls=%d saveCalls=%d completeCalls=%d",
+			res, source.batchCalls, target.batchSaveCalls, target.batchCompleteCalls)
+	}
+
+	// If a batch save fails, healthy records in the sub-batch still commit via
+	// per-record fallback and only the broken record is retained for retry.
+	target.failBatchSave = true
+	target.failSingleID = "CVE-2026-10005"
+	source.ids = []string{"CVE-2026-10004", "CVE-2026-10005"}
+	source.revision = "batch-rev-2"
+	source.records["CVE-2026-10004"] = []byte(`{"cveMetadata":{"cveId":"CVE-2026-10004","state":"PUBLISHED"}}`)
+	source.records["CVE-2026-10005"] = []byte(`{"cveMetadata":{"cveId":"CVE-2026-10005","state":"PUBLISHED"}}`)
+	res, err = sweeper.Sweep(context.Background())
+	if err != nil {
+		t.Fatalf("Sweep with fallback: %v", err)
+	}
+	if res.Stored != 1 || res.Failed != 1 || res.Pending != 1 {
+		t.Fatalf("fallback result = %+v, want 1 stored and 1 retained failure", res)
+	}
+}
+
+func TestSweepWrapsDeadlineExceededWithProgress(t *testing.T) {
+	target := newFakeStore()
+	target.pending["CVE-2026-10001"] = 0
+	source := &fakeSource{
+		records: map[string][]byte{
+			"CVE-2026-10001": []byte(`{"cveMetadata":{"cveId":"CVE-2026-10001","state":"PUBLISHED"}}`),
+		},
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	_, err := newSweeper(source, target).DrainPending(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if err.Error() == context.DeadlineExceeded.Error() {
+		t.Fatalf("expected contextual error message, got bare %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "drain pending CVE feed records") {
+		t.Fatalf("error %q does not identify the failing phase", err.Error())
+	}
+}

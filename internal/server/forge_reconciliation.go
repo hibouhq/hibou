@@ -216,6 +216,9 @@ func (s *Server) processForgeReconciliation(parent context.Context, job *store.F
 	if err == nil {
 		return
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+		err = fmt.Errorf("forge reconciliation (%s %s) timed out after 2m: %w", job.Provider, job.Kind, err)
+	}
 	s.log.Warn().Err(err).Str("provider", job.Provider).Str("scope", job.Scope).Str("kind", job.Kind).Msg("forge reconciliation incomplete")
 	delay := time.Duration(min(job.Attempts, 10)) * 30 * time.Second
 	due := time.Now().Add(delay + forgePollJitter(10*time.Second))

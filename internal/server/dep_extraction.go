@@ -113,6 +113,9 @@ func (s *Server) processClaimedDepExtractionJob(ctx context.Context, job *store.
 		defer cancel()
 		var runErr error
 		snapshotID, runErr = s.executeDepExtractionJob(jobCtx, job)
+		if runErr != nil && errors.Is(jobCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
+			return fmt.Errorf("dependency extraction timed out after %s (dep_inventory.timeout): %w", s.cfg.DepInventory.Timeout, runErr)
+		}
 		return runErr
 	})
 

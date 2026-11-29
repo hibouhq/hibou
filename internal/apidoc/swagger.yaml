@@ -4269,6 +4269,27 @@ definitions:
       running:
         type: integer
     type: object
+  store.InstanceJobProviderRun:
+    properties:
+      advisories_found:
+        type: integer
+      cache_hits:
+        type: integer
+      cache_misses:
+        type: integer
+      completed_at:
+        type: string
+      error:
+        type: string
+      provider:
+        type: string
+      response_time_ms:
+        type: integer
+      started_at:
+        type: string
+      status:
+        type: string
+    type: object
   store.InstanceJobRun:
     properties:
       attempts:
@@ -4285,6 +4306,10 @@ definitions:
         type: string
       label:
         type: string
+      providers:
+        items:
+          $ref: '#/definitions/store.InstanceJobProviderRun'
+        type: array
       queued_at:
         type: string
       started_at:

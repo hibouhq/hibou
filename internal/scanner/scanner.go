@@ -179,12 +179,17 @@ func (s *Service) runScan(ctx context.Context, snapshotID uuid.UUID, providerNam
 
 	providerSucceeded := 0
 	providerFailed := 0
+	var providerFailures []providerFailure
+	var initializingFailures []providerFailure
 	created := []createdFinding{}
 	for _, providerName := range resolvedProviders {
 		providerResult, err := s.runScanProvider(ctx, scanRecord.ID, snapshotID, providerName, components, packageQueries)
 		if err != nil {
-			if !errors.Is(err, provider.ErrInitializing) {
+			if errors.Is(err, provider.ErrInitializing) {
+				initializingFailures = append(initializingFailures, providerFailure{provider: providerName, err: err.Error()})
+			} else {
 				providerFailed++
+				providerFailures = append(providerFailures, providerFailure{provider: providerName, err: err.Error()})
 			}
 			continue
 		}
@@ -193,15 +198,17 @@ func (s *Service) runScan(ctx context.Context, snapshotID uuid.UUID, providerNam
 		providerSucceeded++
 	}
 	return s.finalizeScan(ctx, scanCompletion{
-		scanID:              scanRecord.ID,
-		snapshotID:          snapshotID,
-		resolvedProviders:   resolvedProviders,
-		startedAt:           startedAt,
-		providerSucceeded:   providerSucceeded,
-		providerFailed:      providerFailed,
-		freshMatchIDsByType: freshMatchIDsByType,
-		created:             created,
-		triggeredByUserID:   triggeredByUserID,
+		scanID:               scanRecord.ID,
+		snapshotID:           snapshotID,
+		resolvedProviders:    resolvedProviders,
+		startedAt:            startedAt,
+		providerSucceeded:    providerSucceeded,
+		providerFailed:       providerFailed,
+		providerFailures:     providerFailures,
+		initializingFailures: initializingFailures,
+		freshMatchIDsByType:  freshMatchIDsByType,
+		created:              created,
+		triggeredByUserID:    triggeredByUserID,
 	})
 }
 
@@ -300,16 +307,23 @@ type createdFinding struct {
 	IsMalware  bool
 }
 
+type providerFailure struct {
+	provider string
+	err      string
+}
+
 type scanCompletion struct {
-	scanID              uuid.UUID
-	snapshotID          uuid.UUID
-	resolvedProviders   []string
-	startedAt           time.Time
-	providerSucceeded   int
-	providerFailed      int
-	freshMatchIDsByType map[string]map[uuid.UUID]struct{}
-	created             []createdFinding
-	triggeredByUserID   *uuid.UUID
+	scanID               uuid.UUID
+	snapshotID           uuid.UUID
+	resolvedProviders    []string
+	startedAt            time.Time
+	providerSucceeded    int
+	providerFailed       int
+	providerFailures     []providerFailure
+	initializingFailures []providerFailure
+	freshMatchIDsByType  map[string]map[uuid.UUID]struct{}
+	created              []createdFinding
+	triggeredByUserID    *uuid.UUID
 }
 
 type componentMatchState struct {
@@ -453,11 +467,15 @@ func (s *Service) finalizeScan(ctx context.Context, completion scanCompletion) (
 	if len(completion.resolvedProviders) == 0 || completion.providerSucceeded == 0 {
 		finalStatus = "failed"
 		eventType = events.ScanFailed
-		errorMessage = "all providers failed"
+		failures := make([]providerFailure, 0, len(completion.providerFailures)+len(completion.initializingFailures))
+		failures = append(failures, completion.providerFailures...)
+		failures = append(failures, completion.initializingFailures...)
+		errorMessage = formatProviderFailureSummary("all providers failed", failures)
 	} else if completion.providerFailed > 0 {
 		finalStatus = "failed"
 		eventType = events.ScanFailed
-		errorMessage = fmt.Sprintf("%d of %d providers failed", completion.providerFailed, len(completion.resolvedProviders))
+		prefix := fmt.Sprintf("%d of %d providers failed", completion.providerFailed, len(completion.resolvedProviders))
+		errorMessage = formatProviderFailureSummary(prefix, completion.providerFailures)
 	}
 
 	if completion.providerSucceeded > 0 {
@@ -1152,4 +1170,38 @@ func attributionFor(providerName, rangeSource string) string {
 // made here rather than an advisory database.
 func triageAuthored(source string) bool {
 	return source == "triage" || strings.HasPrefix(source, "triage:")
+}
+
+const maxScanErrorMessageRunes = 1024
+
+func formatProviderFailureSummary(prefix string, failures []providerFailure) string {
+	if len(failures) == 0 {
+		return prefix
+	}
+	parts := make([]string, 0, len(failures))
+	for _, f := range failures {
+		name := strings.TrimSpace(f.provider)
+		msg := strings.TrimSpace(f.err)
+		switch {
+		case name == "" && msg == "":
+			continue
+		case name == "":
+			parts = append(parts, msg)
+		case msg == "":
+			parts = append(parts, name+": failed")
+		case strings.HasPrefix(strings.ToLower(msg), strings.ToLower(name)+":"):
+			parts = append(parts, msg)
+		default:
+			parts = append(parts, name+": "+msg)
+		}
+	}
+	if len(parts) == 0 {
+		return prefix
+	}
+	full := prefix + ": " + strings.Join(parts, "; ")
+	runes := []rune(full)
+	if len(runes) > maxScanErrorMessageRunes {
+		return string(runes[:maxScanErrorMessageRunes-1]) + "…"
+	}
+	return full
 }

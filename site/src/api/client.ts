@@ -830,6 +830,18 @@ export interface InstanceJobsOverview {
   heartbeat_interval_seconds: number
 }
 
+export interface InstanceJobProviderRun {
+  provider: string
+  status: string
+  cache_hits?: number
+  cache_misses?: number
+  advisories_found?: number
+  response_time_ms?: number
+  error?: string
+  started_at?: string
+  completed_at?: string
+}
+
 export interface InstanceJobRun {
   kind: string
   id: string
@@ -842,6 +854,7 @@ export interface InstanceJobRun {
   worker_id?: string
   attempts: number
   error?: string
+  providers?: InstanceJobProviderRun[]
 }
 
 export interface InstanceJobsTimeline {

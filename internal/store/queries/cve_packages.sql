@@ -135,6 +135,9 @@ LIMIT sqlc.arg(row_limit);
 -- name: DeletePendingCVEFeedRecord :exec
 DELETE FROM cve_feed_pending_records WHERE cve_id = $1;
 
+-- name: DeletePendingCVEFeedRecords :exec
+DELETE FROM cve_feed_pending_records WHERE cve_id = ANY(sqlc.arg(cve_ids)::text[]);
+
 -- name: FailPendingCVEFeedRecord :exec
 WITH failed AS (
     UPDATE cve_feed_pending_records pending

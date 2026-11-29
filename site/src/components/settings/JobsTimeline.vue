@@ -68,10 +68,11 @@
             />
             <!-- Full-width hit target so short runs stay hoverable -->
             <div
-              class="absolute inset-y-0 cursor-default"
+              class="absolute inset-y-0 cursor-pointer"
               :style="{ left: `${bar.startPct}%`, width: `${Math.max(bar.startPct + bar.totalPct > 100 ? 100 - bar.startPct : bar.totalPct, 0.4)}%` }"
               @mouseenter="showTooltip(bar.run, $event)"
               @mouseleave="hideTooltip"
+              @click="emit('select', bar.run)"
             />
           </template>
         </div>
@@ -136,9 +137,15 @@
         </div>
         <div
           v-if="tooltip.run.error"
-          class="line-clamp-3 text-red-300"
+          class="line-clamp-4 break-words text-red-300"
         >
           {{ tooltip.run.error }}
+        </div>
+        <div
+          v-if="tooltip.run.error || tooltip.run.providers?.length"
+          class="pt-0.5 text-[10px] text-gray-500"
+        >
+          Click to inspect details
         </div>
       </div>
     </div>
@@ -158,6 +165,10 @@ const props = defineProps<{
   since: string
   /** Window end (the poll instant), ms epoch. */
   nowMs: number
+}>()
+
+const emit = defineEmits<{
+  select: [run: InstanceJobRun]
 }>()
 
 const MAX_LANES_PER_KIND = 8

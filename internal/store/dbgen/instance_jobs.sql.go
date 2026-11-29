@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 const instanceJobBaseline = `-- name: InstanceJobBaseline :many
@@ -531,6 +532,65 @@ func (q *Queries) ListInstanceJobRuns(ctx context.Context, arg ListInstanceJobRu
 			&i.WorkerID,
 			&i.Attempts,
 			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listScanProvidersForScans = `-- name: ListScanProvidersForScans :many
+SELECT scan_id, provider, status, cache_hits, cache_misses, advisories_found,
+       response_time_ms, db_version, error_message, started_at, completed_at
+FROM scan_providers
+WHERE scan_id = ANY($1::uuid[])
+ORDER BY scan_id, provider
+`
+
+type ListScanProvidersForScansRow struct {
+	ScanID          uuid.UUID     `json:"scan_id"`
+	Provider        string        `json:"provider"`
+	Status          string        `json:"status"`
+	CacheHits       int32         `json:"cache_hits"`
+	CacheMisses     int32         `json:"cache_misses"`
+	AdvisoriesFound int32         `json:"advisories_found"`
+	ResponseTimeMs  sql.NullInt32 `json:"response_time_ms"`
+	DbVersion       string        `json:"db_version"`
+	ErrorMessage    string        `json:"error_message"`
+	StartedAt       sql.NullTime  `json:"started_at"`
+	CompletedAt     sql.NullTime  `json:"completed_at"`
+}
+
+// Per-provider status, timing and error details for advisory_scan runs shown
+// in the instance jobs timeline and run list.
+func (q *Queries) ListScanProvidersForScans(ctx context.Context, scanIds []uuid.UUID) ([]ListScanProvidersForScansRow, error) {
+	rows, err := q.db.QueryContext(ctx, listScanProvidersForScans, pq.Array(scanIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListScanProvidersForScansRow{}
+	for rows.Next() {
+		var i ListScanProvidersForScansRow
+		if err := rows.Scan(
+			&i.ScanID,
+			&i.Provider,
+			&i.Status,
+			&i.CacheHits,
+			&i.CacheMisses,
+			&i.AdvisoriesFound,
+			&i.ResponseTimeMs,
+			&i.DbVersion,
+			&i.ErrorMessage,
+			&i.StartedAt,
+			&i.CompletedAt,
 		); err != nil {
 			return nil, err
 		}

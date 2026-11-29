@@ -475,3 +475,115 @@ func TestGitArgumentsEndOptionsBeforeTheRemote(t *testing.T) {
 		t.Fatalf("calls = %v", calls)
 	}
 }
+
+func TestGitSourceReadRecordsBatchesBlobsInOnePack(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	ctx := context.Background()
+	upstream := t.TempDir()
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(rel string, body []byte) {
+		t.Helper()
+		full := filepath.Join(upstream, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runGit(upstream, "init", "--quiet", "--initial-branch=main")
+	runGit(upstream, "config", "user.email", "t@example.invalid")
+	runGit(upstream, "config", "user.name", "t")
+	runGit(upstream, "config", "uploadpack.allowFilter", "true")
+
+	var validIDs []string
+	for i := 1; i <= 12; i++ {
+		id := "CVE-2026-100" + string(rune('0'+i/10)) + string(rune('0'+i%10))
+		rel, err := RecordPath(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(rel, []byte(`{"cveMetadata":{"cveId":"`+id+`","state":"PUBLISHED"}}`))
+		validIDs = append(validIDs, id)
+	}
+	oversizedID := "CVE-2026-99999"
+	oversizedRel, err := RecordPath(oversizedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(oversizedRel, []byte(strings.Repeat("x", MaxRecordBytes+128)))
+	runGit(upstream, "add", ".")
+	runGit(upstream, "commit", "--quiet", "-m", "batch fixtures")
+
+	cloneDir := t.TempDir()
+	source := &GitSource{Dir: cloneDir, Remote: "file://" + filepath.ToSlash(upstream)}
+	if _, _, err := source.Changed(ctx); err != nil {
+		t.Fatalf("Changed: %v", err)
+	}
+
+	countPacks := func() int {
+		matches, _ := filepath.Glob(filepath.Join(cloneDir, ".git", "objects", "pack", "*.pack"))
+		return len(matches)
+	}
+	beforePacks := countPacks()
+
+	missingID := "CVE-2026-88888"
+	reqIDs := append(append([]string{}, validIDs...), oversizedID, missingID)
+	gotData := map[string][]byte{}
+	gotErr := map[string]error{}
+	if err := source.ReadRecords(ctx, reqIDs, func(cveID string, raw []byte, err error) bool {
+		if err != nil {
+			gotErr[cveID] = err
+		} else {
+			gotData[cveID] = raw
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("ReadRecords: %v", err)
+	}
+
+	for _, id := range validIDs {
+		if gotErr[id] != nil {
+			t.Errorf("%s failed: %v", id, gotErr[id])
+		}
+		if proj, err := Decode(gotData[id]); err != nil || proj.ID != id {
+			t.Errorf("Decode(%s) = %+v, %v", id, proj, err)
+		}
+	}
+	if !errors.Is(gotErr[oversizedID], ErrTooLarge) {
+		t.Errorf("oversized record err = %v, want ErrTooLarge", gotErr[oversizedID])
+	}
+	if gotErr[missingID] == nil || !strings.Contains(gotErr[missingID].Error(), "not found") {
+		t.Errorf("missing record err = %v, want path not found", gotErr[missingID])
+	}
+	afterPacks := countPacks()
+	if afterPacks > beforePacks+1 {
+		t.Errorf("packfiles grew from %d to %d for %d blobs; expected at most 1 batch pack", beforePacks, afterPacks, len(validIDs)+1)
+	}
+
+	// Re-reading already-fetched blobs must require zero additional packs, and
+	// returning false stops streaming cleanly.
+	seen := 0
+	if err := source.ReadRecords(ctx, validIDs, func(string, []byte, error) bool {
+		seen++
+		return seen < 3
+	}); err != nil {
+		t.Fatalf("second ReadRecords: %v", err)
+	}
+	if seen != 3 {
+		t.Errorf("early stop saw %d records, want 3", seen)
+	}
+	if countPacks() != afterPacks {
+		t.Errorf("re-reading local blobs created extra packs: before=%d after=%d", afterPacks, countPacks())
+	}
+}
