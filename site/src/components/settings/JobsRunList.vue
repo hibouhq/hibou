@@ -51,14 +51,14 @@
     <div class="mt-3 min-w-0">
       <table class="runs-table w-full table-fixed text-sm">
         <colgroup>
-          <col class="w-[24%]">
-          <col class="w-[15%]">
-          <col class="w-[10%]">
+          <col class="w-[23%]">
+          <col class="w-[14%]">
+          <col class="w-[12%]">
           <col class="w-[11%]">
           <col class="w-[7%]">
           <col class="w-[7%]">
-          <col class="w-[7%]">
-          <col class="w-[19%]">
+          <col class="w-[9%]">
+          <col class="w-[17%]">
         </colgroup>
         <thead>
           <tr class="border-b border-surface-border text-left text-[11px] uppercase tracking-wide text-gray-500">
@@ -80,7 +80,7 @@
             <th class="px-2 py-2 text-right font-medium">
               Ran
             </th>
-            <th class="px-1.5 py-2 text-right font-medium">
+            <th class="px-2.5 py-2 text-right font-medium">
               Attempts
             </th>
             <th class="px-3 py-2 font-medium">
@@ -154,13 +154,13 @@
               <td class="run-status min-w-0 px-2 py-2.5">
                 <span class="run-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Status</span>
                 <span
-                  class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-surface-border-subtle px-2 py-0.5 text-[10px] font-medium text-gray-300"
+                  class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-surface-border-subtle px-2 py-0.5 text-[10px] font-medium text-gray-300"
                 >
                   <span
                     class="h-1.5 w-1.5 shrink-0 rounded-full"
                     :style="{ backgroundColor: statusColor(run.status) }"
                   />
-                  <span class="truncate">{{ run.status }}</span>
+                  <span>{{ run.status }}</span>
                 </span>
               </td>
               <td
@@ -178,7 +178,7 @@
                 <span class="run-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Ran</span>
                 {{ ran(run) }}
               </td>
-              <td class="run-metric min-w-0 px-2 py-2.5 text-right font-mono text-xs">
+              <td class="run-metric min-w-0 px-2.5 py-2.5 text-right font-mono text-xs">
                 <span class="run-cell-label mb-0.5 text-[10px] uppercase tracking-wide text-gray-500">Attempts</span>
                 {{ run.attempts > 0 ? run.attempts : '—' }}
               </td>
@@ -251,10 +251,13 @@
                           <div class="flex min-w-0 items-center gap-2">
                             <span
                               class="h-1.5 w-1.5 shrink-0 rounded-full"
-                              :style="{ backgroundColor: statusColor(prov.status) }"
+                              :style="{ backgroundColor: providerDotColor(run, prov) }"
                             />
                             <span class="truncate font-mono font-medium text-gray-200">{{ prov.provider }}</span>
-                            <span class="text-[11px] text-gray-500">{{ prov.status }}</span>
+                            <span
+                              class="text-[11px]"
+                              :class="isInitializingProvider(run, prov) ? 'text-amber-300/90' : 'text-gray-500'"
+                            >{{ providerStatusLabel(run, prov) }}</span>
                           </div>
                           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-gray-400">
                             <span v-if="prov.response_time_ms !== undefined">{{ formatProviderMs(prov.response_time_ms) }}</span>
@@ -266,7 +269,8 @@
                         </div>
                         <p
                           v-if="prov.error"
-                          class="mt-1.5 whitespace-pre-wrap break-words font-mono text-[11px] text-red-300 [overflow-wrap:anywhere]"
+                          class="mt-1.5 whitespace-pre-wrap break-words font-mono text-[11px] [overflow-wrap:anywhere]"
+                          :class="isInitializingProvider(run, prov) ? 'text-amber-200/80' : 'text-red-300'"
                         >
                           {{ prov.error }}
                         </p>
@@ -366,7 +370,7 @@ import { Check, ChevronDown, ChevronRight, Copy, ListOrdered } from 'lucide-vue-
 import type { ComponentPublicInstance } from 'vue'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 
-import type { InstanceJobRun } from '@/api/client'
+import type { InstanceJobProviderRun, InstanceJobRun } from '@/api/client'
 import { formatDuration, relativeTime } from '@/lib/datetime'
 import { jobKindLabel } from '@/lib/jobStats'
 
@@ -538,6 +542,24 @@ function statusColor(status: string): string {
   return STATUS_COLORS[status] ?? '#6e7681'
 }
 
+// When the parent scan completed cleanly, a provider that was still running
+// its one-time initial import was skipped rather than failing the scan.
+function isInitializingProvider(run: InstanceJobRun, prov: InstanceJobProviderRun): boolean {
+  return run.status === 'complete'
+    && prov.status === 'failed'
+    && /provider is initializing/i.test(prov.error ?? '')
+}
+
+function providerDotColor(run: InstanceJobRun, prov: InstanceJobProviderRun): string {
+  if (isInitializingProvider(run, prov)) return '#d29922'
+  return statusColor(prov.status)
+}
+
+function providerStatusLabel(run: InstanceJobRun, prov: InstanceJobProviderRun): string {
+  if (isInitializingProvider(run, prov)) return 'skipped · initializing'
+  return prov.status
+}
+
 function waited(run: InstanceJobRun): string {
   const queued = Date.parse(run.queued_at)
   const started = run.started_at ? Date.parse(run.started_at) : props.nowMs
@@ -593,7 +615,7 @@ function formatTimestamp(value: string): string {
   }
 }
 
-@container (max-width: 900px) {
+@container (max-width: 960px) {
   .runs-table,
   .runs-table tbody,
   .runs-table tr:not(.run-row),

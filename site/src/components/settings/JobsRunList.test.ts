@@ -194,6 +194,48 @@ describe('JobsRunList', () => {
     }
   })
 
+  it('renders initializing providers inside completed scans as skipped instead of failed', async () => {
+    const run: InstanceJobRun = {
+      kind: 'advisory_scan',
+      id: '20733958-a4f6-4b37-89ba-44a2e6384dc5',
+      label: 'cloudnative/container-runtime',
+      detail: 'system · osv,trivy,cvelistv5',
+      status: 'complete',
+      queued_at: '2026-11-29T20:09:46Z',
+      started_at: '2026-11-29T20:09:46Z',
+      finished_at: '2026-11-29T20:09:56Z',
+      attempts: 0,
+      providers: [
+        { provider: 'osv', status: 'complete', advisories_found: 257, cache_hits: 7, cache_misses: 0, response_time_ms: 420 },
+        {
+          provider: 'cvelistv5',
+          status: 'failed',
+          advisories_found: 0,
+          response_time_ms: 1,
+          error: 'provider is initializing: package index has not finished its initial import',
+        },
+      ],
+    }
+
+    const { root, app } = mount([run])
+    try {
+      const statusBadge = find(root, target => String(target.props.class ?? '').includes('whitespace-nowrap'))
+      expect(statusBadge).toBeDefined()
+      expect(text(statusBadge!)).toContain('complete')
+
+      const row = find(root, target => typeof target.props.onClick === 'function' && text(target).includes('cloudnative/container-runtime'))
+      ;(row!.props.onClick as () => void)()
+      await nextTick()
+
+      const expanded = text(root)
+      expect(expanded).toContain('skipped · initializing')
+      expect(expanded).toContain('7 hit · 0 miss')
+      expect(expanded).not.toContain('cvelistv5failed')
+    } finally {
+      app.unmount()
+    }
+  })
+
   it('keeps Settings tables free of horizontal scroll containers', () => {
     for (const rel of [
       './JobsRunList.vue',

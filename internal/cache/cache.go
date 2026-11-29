@@ -57,18 +57,31 @@ func New(queries *store.Queries, cfg Config, log zerolog.Logger) *Service {
 	}
 }
 
+// QueryStats counts package-level cache outcomes for one provider query pass.
+type QueryStats struct {
+	Hits   int
+	Misses int
+}
+
 // QueryWithCache caches advisories per package/provider. Version from PackageQuery is
 // not used for caching. All advisories for a package are fetched and cached, and
 // version matching happens downstream.
 func (s *Service) QueryWithCache(ctx context.Context, prov provider.AdvisoryProvider, queries []provider.PackageQuery) ([]provider.AdvisoryResult, error) {
+	results, _, err := s.QueryWithCacheStats(ctx, prov, queries)
+	return results, err
+}
+
+// QueryWithCacheStats is QueryWithCache plus per-package cache hit/miss counts.
+func (s *Service) QueryWithCacheStats(ctx context.Context, prov provider.AdvisoryProvider, queries []provider.PackageQuery) ([]provider.AdvisoryResult, QueryStats, error) {
+	var stats QueryStats
 	if len(queries) == 0 {
-		return nil, nil
+		return nil, stats, nil
 	}
 
 	providerName := prov.Name()
 	if checked, ok := prov.(provider.AvailabilityChecker); ok {
 		if err := checked.CheckAvailability(ctx); err != nil {
-			return nil, wrapProviderError(providerName, "unavailable", err)
+			return nil, stats, wrapProviderError(providerName, "unavailable", err)
 		}
 	}
 	uniqueQueries := dedupeQueries(queries)
@@ -78,12 +91,14 @@ func (s *Service) QueryWithCache(ctx context.Context, prov provider.AdvisoryProv
 	for _, query := range uniqueQueries {
 		cachedResults, hit, err := s.lookupCachedResults(ctx, providerName, query)
 		if err != nil {
-			return nil, err
+			return nil, stats, err
 		}
 		if hit {
+			stats.Hits++
 			hitResults = append(hitResults, cachedResults...)
 			continue
 		}
+		stats.Misses++
 		missQueries = append(missQueries, query)
 	}
 
@@ -91,12 +106,12 @@ func (s *Service) QueryWithCache(ctx context.Context, prov provider.AdvisoryProv
 	for _, chunk := range chunkQueries(missQueries, prov.BatchSize()) {
 		chunkResults, err := s.queryAndCacheBatch(ctx, prov, providerName, chunk)
 		if err != nil {
-			return nil, err
+			return nil, stats, err
 		}
 		freshResults = append(freshResults, chunkResults...)
 	}
 
-	return append(hitResults, freshResults...), nil
+	return append(hitResults, freshResults...), stats, nil
 }
 
 func (s *Service) lookupCachedResults(ctx context.Context, providerName string, query provider.PackageQuery) ([]provider.AdvisoryResult, bool, error) {

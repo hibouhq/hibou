@@ -15,6 +15,7 @@ import (
 
 	"github.com/hibouhq/hibou/internal/advisory"
 	"github.com/hibouhq/hibou/internal/audit"
+	cachepkg "github.com/hibouhq/hibou/internal/cache"
 	"github.com/hibouhq/hibou/internal/events"
 	"github.com/hibouhq/hibou/internal/provider"
 	"github.com/hibouhq/hibou/internal/store"
@@ -536,10 +537,46 @@ func TestRunScanAllowsHealthyProvidersToCompleteWhileMirrorInitializes(t *testin
 	if last := store.scanStatuses[len(store.scanStatuses)-1].Status; last != "complete" {
 		t.Fatalf("expected complete status while cvelistv5 initializes alongside healthy osv, got %q", last)
 	}
+	if p := store.providerStatuses["cvelistv5"]; p.CacheHits != 0 || p.CacheMisses != 0 {
+		t.Fatalf("initializing provider should not record cache misses: hits=%d misses=%d", p.CacheHits, p.CacheMisses)
+	}
 	if _, err := service.RunScan(context.Background(), snapshotID, []string{"cvelistv5"}, "system"); err == nil {
 		t.Fatal("sole initializing provider must still fail scan")
 	} else if !strings.Contains(err.Error(), "cvelistv5:") || !strings.Contains(err.Error(), "initial import running") {
 		t.Fatalf("expected initializing provider reason in scan error, got %q", err.Error())
+	}
+}
+
+type statsMockCache struct {
+	*mockCache
+	stats map[string]cachepkg.QueryStats
+}
+
+func (m *statsMockCache) QueryWithCacheStats(ctx context.Context, prov provider.AdvisoryProvider, queries []provider.PackageQuery) ([]provider.AdvisoryResult, cachepkg.QueryStats, error) {
+	results, err := m.QueryWithCache(ctx, prov, queries)
+	return results, m.stats[prov.Name()], err
+}
+
+func TestRunScanPersistsProviderCacheHitAndMissStats(t *testing.T) {
+	store := newMockScannerStore()
+	c := &statsMockCache{
+		mockCache: newMockCache(),
+		stats:     map[string]cachepkg.QueryStats{"osv": {Hits: 5, Misses: 2}},
+	}
+	ingester := newMockIngester()
+	snapshotID := uuid.New()
+	store.components = []dbgen.Component{{ID: uuid.New(), Name: "leftpad", Version: "1.2.0", Ecosystem: "npm"}}
+
+	service := New(store, c, ingester, &mockBus{}, map[string]provider.AdvisoryProvider{
+		"osv": mockProvider{name: "osv"},
+	}, zerolog.Nop())
+
+	if _, err := service.RunScan(context.Background(), snapshotID, []string{"osv"}, "system"); err != nil {
+		t.Fatalf("RunScan() error = %v", err)
+	}
+	got := store.providerStatuses["osv"]
+	if got.CacheHits != 5 || got.CacheMisses != 2 {
+		t.Fatalf("provider cache stats = (%d hit, %d miss), want (5, 2)", got.CacheHits, got.CacheMisses)
 	}
 }
 

@@ -65,6 +65,10 @@ type cacheClient interface {
 	InvalidateByPackage(ctx context.Context, ecosystem, packageName string) error
 }
 
+type cacheStatsClient interface {
+	QueryWithCacheStats(ctx context.Context, prov provider.AdvisoryProvider, queries []provider.PackageQuery) ([]provider.AdvisoryResult, cache.QueryStats, error)
+}
+
 type advisoryIngester interface {
 	Ingest(ctx context.Context, providerName string, results []advisory.IngestResult) (map[string]uuid.UUID, error)
 }
@@ -375,11 +379,11 @@ func (s *Service) runScanProvider(ctx context.Context, scanID, snapshotID uuid.U
 	prov, ok := s.providers[providerName]
 	if !ok {
 		s.log.Error().Str("provider", providerName).Msg(providerNotConfiguredMessage)
-		s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), 0, "failed", providerNotConfiguredMessage) // #nosec G115 -- query counts are bounded by component batch size.
+		s.completeProvider(ctx, providerRecord, providerStart, 0, 0, 0, "failed", providerNotConfiguredMessage)
 		return nil, errors.New(providerNotConfiguredMessage)
 	}
 
-	results, err := s.cache.QueryWithCache(ctx, prov, packageQueries)
+	results, cacheStats, err := s.queryCacheWithStats(ctx, prov, packageQueries)
 	if err != nil {
 		switch {
 		case errors.Is(err, provider.ErrInitializing):
@@ -389,7 +393,7 @@ func (s *Service) runScanProvider(ctx context.Context, scanID, snapshotID uuid.U
 		default:
 			s.log.Error().Err(err).Str("provider", providerName).Msg("query advisories")
 		}
-		s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), 0, "failed", err.Error()) // #nosec G115 -- query counts are bounded by component batch size.
+		s.completeProvider(ctx, providerRecord, providerStart, int32(cacheStats.Hits), int32(cacheStats.Misses), 0, "failed", err.Error()) // #nosec G115 -- query counts are bounded by component batch size.
 		return nil, err
 	}
 
@@ -400,7 +404,7 @@ func (s *Service) runScanProvider(ctx context.Context, scanID, snapshotID uuid.U
 		} else {
 			s.log.Error().Err(err).Str("provider", providerName).Msg("ingest advisories")
 		}
-		s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), int32(len(results)), "failed", err.Error()) // #nosec G115 -- provider result counts are bounded by requested packages.
+		s.completeProvider(ctx, providerRecord, providerStart, int32(cacheStats.Hits), int32(cacheStats.Misses), int32(len(results)), "failed", err.Error()) // #nosec G115 -- provider result counts are bounded by requested packages.
 		return nil, err
 	}
 
@@ -411,12 +415,23 @@ func (s *Service) runScanProvider(ctx context.Context, scanID, snapshotID uuid.U
 		} else {
 			s.log.Error().Err(err).Str("provider", providerName).Msg("match affected ranges")
 		}
-		s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), int32(len(advisoryMap)), "failed", err.Error()) // #nosec G115 -- advisory counts are bounded by provider responses.
+		s.completeProvider(ctx, providerRecord, providerStart, int32(cacheStats.Hits), int32(cacheStats.Misses), int32(len(advisoryMap)), "failed", err.Error()) // #nosec G115 -- advisory counts are bounded by provider responses.
 		return nil, err
 	}
 
-	s.completeProvider(ctx, providerRecord, providerStart, int32(len(packageQueries)), int32(len(advisoryMap)), "complete", "") // #nosec G115 -- advisory counts are bounded by provider responses.
+	s.completeProvider(ctx, providerRecord, providerStart, int32(cacheStats.Hits), int32(cacheStats.Misses), int32(len(advisoryMap)), "complete", "") // #nosec G115 -- advisory counts are bounded by provider responses.
 	return &scanProviderResult{matchIDsByType: providerMatchIDsByType, created: providerCreated}, nil
+}
+
+func (s *Service) queryCacheWithStats(ctx context.Context, prov provider.AdvisoryProvider, queries []provider.PackageQuery) ([]provider.AdvisoryResult, cache.QueryStats, error) {
+	if statsClient, ok := s.cache.(cacheStatsClient); ok {
+		return statsClient.QueryWithCacheStats(ctx, prov, queries)
+	}
+	results, err := s.cache.QueryWithCache(ctx, prov, queries)
+	if err != nil {
+		return nil, cache.QueryStats{}, err
+	}
+	return results, cache.QueryStats{Misses: len(queries)}, nil
 }
 
 // reusableScan finds a scan whose matches apply to the snapshot. Only
@@ -472,7 +487,7 @@ func (s *Service) reuseScan(ctx context.Context, scanID, snapshotID uuid.UUID, p
 		if err != nil {
 			return nil, nil, fmt.Errorf("create scan provider record: %w", err)
 		}
-		s.completeProvider(ctx, providerRecord, startedAt, 0, int32(len(copied)), "complete", "") // #nosec G115 -- copied match counts are bounded by the prior scan.
+		s.completeProvider(ctx, providerRecord, startedAt, 0, 0, int32(len(copied)), "complete", "") // #nosec G115 -- copied match counts are bounded by the prior scan.
 	}
 	if err := s.queries.MarkScanReused(ctx, scanID, prior.ScanID); err != nil {
 		return nil, nil, fmt.Errorf("mark scan reused: %w", err)
@@ -904,7 +919,7 @@ func (s *Service) failScan(ctx context.Context, scanID, snapshotID uuid.UUID, er
 	return err
 }
 
-func (s *Service) completeProvider(ctx context.Context, providerRecord dbgen.ScanProvider, startedAt time.Time, cacheMisses, advisoriesFound int32, status, errorMessage string) {
+func (s *Service) completeProvider(ctx context.Context, providerRecord dbgen.ScanProvider, startedAt time.Time, cacheHits, cacheMisses, advisoriesFound int32, status, errorMessage string) {
 	completedAt := time.Now().UTC()
 	responseTime := int32(completedAt.Sub(startedAt) / time.Millisecond) // #nosec G115 -- scan provider response times are operationally bounded.
 	if err := ctx.Err(); err != nil {
@@ -915,7 +930,7 @@ func (s *Service) completeProvider(ctx context.Context, providerRecord dbgen.Sca
 	if _, err := s.queries.UpdateScanProvider(ctx, dbgen.UpdateScanProviderParams{
 		ID:              providerRecord.ID,
 		Status:          status,
-		CacheHits:       0,
+		CacheHits:       cacheHits,
 		CacheMisses:     cacheMisses,
 		AdvisoriesFound: advisoriesFound,
 		ResponseTimeMs:  sql.NullInt32{Int32: responseTime, Valid: true},

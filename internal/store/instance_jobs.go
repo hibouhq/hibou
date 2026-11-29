@@ -158,7 +158,7 @@ func (q *Queries) ListInstanceJobRuns(ctx context.Context, since time.Time, arti
 				CacheHits:       p.CacheHits,
 				CacheMisses:     p.CacheMisses,
 				AdvisoriesFound: p.AdvisoriesFound,
-				Error:           p.ErrorMessage,
+				Error:           stripRedundantProviderErrorWrapper(p.Provider, strings.TrimSpace(p.ErrorMessage)),
 			}
 			if p.ResponseTimeMs.Valid {
 				ms := p.ResponseTimeMs.Int32
@@ -234,7 +234,7 @@ func stripRedundantProviderErrorWrapper(providerName, msg string) string {
 	if providerName == "" || msg == "" {
 		return msg
 	}
-	lowerName := strings.ToLower(providerName)
+	lowerName := strings.ToLower(strings.TrimSpace(providerName))
 	for _, wrapper := range []string{
 		"cache: provider " + lowerName + " unavailable:",
 		"cache: query provider " + lowerName + ":",
@@ -242,6 +242,10 @@ func stripRedundantProviderErrorWrapper(providerName, msg string) string {
 		if strings.HasPrefix(strings.ToLower(msg), wrapper) {
 			msg = strings.TrimSpace(msg[len(wrapper):])
 		}
+	}
+	initPrefix := "provider is initializing: " + lowerName + ":"
+	if strings.HasPrefix(strings.ToLower(msg), initPrefix) {
+		msg = "provider is initializing: " + strings.TrimSpace(msg[len(initPrefix):])
 	}
 	return msg
 }

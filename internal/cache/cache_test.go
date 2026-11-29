@@ -102,8 +102,12 @@ func TestUnavailableMirrorCannotUseCachedCleanResult(t *testing.T) {
 	}
 	service := &Service{cache: store, log: zerolog.Nop()}
 	prov := unavailableProvider{&mockProvider{name: "cvelistv5", batchSize: 100}}
-	if _, err := service.QueryWithCache(context.Background(), prov, []provider.PackageQuery{{Ecosystem: "npm", Name: "undici"}}); err == nil {
+	_, stats, err := service.QueryWithCacheStats(context.Background(), prov, []provider.PackageQuery{{Ecosystem: "npm", Name: "undici"}})
+	if err == nil {
 		t.Fatal("stale mirror returned a cached clean answer")
+	}
+	if stats.Hits != 0 || stats.Misses != 0 {
+		t.Fatalf("unavailable provider should report zero cache stats, got %+v", stats)
 	}
 }
 
@@ -176,9 +180,12 @@ func TestQueryWithCacheUsesHitsAndCachesMisses(t *testing.T) {
 		log: zerolog.Nop(),
 	}
 
-	results, err := svc.QueryWithCache(context.Background(), prov, []provider.PackageQuery{{Ecosystem: "npm", Name: "left-pad", Version: "1.0.0"}, {Ecosystem: "npm", Name: "left-pad", Version: "1.0.1"}, {Ecosystem: "npm", Name: "lodash", Version: "4.17.20"}, {Ecosystem: "pypi", Name: "django", Version: "3.2.1"}})
+	results, stats, err := svc.QueryWithCacheStats(context.Background(), prov, []provider.PackageQuery{{Ecosystem: "npm", Name: "left-pad", Version: "1.0.0"}, {Ecosystem: "npm", Name: "left-pad", Version: "1.0.1"}, {Ecosystem: "npm", Name: "lodash", Version: "4.17.20"}, {Ecosystem: "pypi", Name: "django", Version: "3.2.1"}})
 	if err != nil {
-		t.Fatalf("QueryWithCache() error = %v", err)
+		t.Fatalf("QueryWithCacheStats() error = %v", err)
+	}
+	if stats.Hits != 1 || stats.Misses != 2 {
+		t.Fatalf("stats = %+v, want {Hits:1 Misses:2}", stats)
 	}
 	if len(prov.calls) != 2 {
 		t.Fatalf("expected 2 provider calls due to chunking, got %d", len(prov.calls))

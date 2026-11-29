@@ -35,6 +35,12 @@ func TestEnrichAdvisoryScanError(t *testing.T) {
 		t.Fatalf("enrich legacy wrapped = %q, want %q", got, want)
 	}
 
+	gotInit := stripRedundantProviderErrorWrapper("cvelistv5", "cache: provider cvelistv5 unavailable: provider is initializing: cvelistv5: package index has not finished its initial import")
+	wantInit := "provider is initializing: package index has not finished its initial import"
+	if gotInit != wantInit {
+		t.Fatalf("strip legacy initializing wrapper = %q, want %q", gotInit, wantInit)
+	}
+
 	// Already-detailed errors stay untouched.
 	detailed := "1 of 3 providers failed: cvelistv5: already present"
 	if got := enrichAdvisoryScanError(detailed, providers); got != detailed {
