@@ -143,6 +143,33 @@ These are starting estimates, not guarantees or new defaults. After changing
 the deployment, request one scan on the default branch, not simultaneous retries
 on multiple branches.
 
+### Database and API sizing
+
+The chart defaults give PostgreSQL `2Gi` memory (`512MB` `shared_buffers`,
+`1536MB` `effective_cache_size`, `2` CPUs) and the API pod `1` CPU / `1Gi`
+memory. Once the database grows past ~1 GB (for example, repositories with
+hundreds of tracked refs and thousands of components), keep the working set
+in memory so repository pages do not stall on cold disk reads:
+
+```yaml
+postgresql: # or cnpg.cluster
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  parameters:
+    shared_buffers: 1GB
+    effective_cache_size: 3GB
+    work_mem: 16MB
+    random_page_cost: "1.1"
+```
+
+Back PostgreSQL with SSD/NVMe storage (`storageClass`); slow networked volumes
+(20–45 ms per 8 kB read) turn any cache miss into multi-second page loads.
+
 Repository removal uses a bounded 15-minute operation context independent of
 client disconnects and the ordinary HTTP request timeout. Its transaction raises
 only its own PostgreSQL statement timeout; other pooled queries keep their

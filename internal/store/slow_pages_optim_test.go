@@ -360,3 +360,23 @@ func TestListRepositoryVulnerabilitiesForSweep(t *testing.T) {
 		t.Errorf("severity:critical = %+v, want fpPlainDep", critRows)
 	}
 }
+
+func TestKEVUpperIndexesExist(t *testing.T) {
+	db := openStoreTestDB(t, "kev upper expression indexes")
+	ctx := context.Background()
+	for _, indexName := range []string{
+		"advisories_canonical_id_upper_idx",
+		"advisory_aliases_alias_upper_idx",
+	} {
+		var exists bool
+		if err := db.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1)`,
+			indexName,
+		).Scan(&exists); err != nil {
+			t.Fatalf("check index %s: %v", indexName, err)
+		}
+		if !exists {
+			t.Errorf("expected migration 00089 index %s to exist", indexName)
+		}
+	}
+}

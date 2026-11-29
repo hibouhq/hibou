@@ -35,6 +35,15 @@ spec:
         - name: postgresql
           image: {{ printf "%s:%s" .Values.postgresql.image.repository .Values.postgresql.image.tag | quote }}
           imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
+          {{- with .Values.postgresql.parameters }}
+          {{- $params := . }}
+          args:
+            - postgres
+            {{- range $k := keys $params | sortAlpha }}
+            - -c
+            - {{ printf "%s=%v" $k (index $params $k) | quote }}
+            {{- end }}
+          {{- end }}
           ports:
             - name: postgresql
               containerPort: 5432
@@ -80,11 +89,17 @@ spec:
               mountPath: /var/run/postgresql
             - name: tmp
               mountPath: /tmp
+            - name: dshm
+              mountPath: /dev/shm
       volumes:
         - name: run
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.postgresql.shmSizeLimit | default "256Mi" }}
       {{- if not .Values.postgresql.persistence.enabled }}
         - name: data
           emptyDir: {}

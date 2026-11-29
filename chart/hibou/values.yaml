@@ -40,15 +40,15 @@ hibou:
   resources:
     requests:
       cpu: 100m
-      memory: 128Mi
+      memory: 256Mi
       # -- The scratch emptyDir draws on the node's ephemeral storage. Without an
       # explicit request the kubelet picks this pod first when it evicts under
       # disk pressure. Keep at or above scratch.sizeLimit, and raise both together
       # before enabling background.secretScan here.
       ephemeral-storage: 1Gi
     limits:
-      cpu: 500m
-      memory: 512Mi
+      cpu: "1"
+      memory: 1Gi
       ephemeral-storage: 2Gi
   logging:
     level: info
@@ -364,13 +364,23 @@ postgresql:
     size: 10Gi
     # -- StorageClass name for bundled PostgreSQL. Leave empty for the cluster default.
     storageClass: ""
+  # -- PostgreSQL server parameters passed as `-c key=value` flags.
+  # Sized for the 2Gi default memory limit (~25% shared_buffers, ~75% effective_cache_size).
+  # For larger datasets (>1.5 GB), raise memory to 4Gi and shared_buffers to 1GB.
+  parameters:
+    shared_buffers: 512MB
+    effective_cache_size: 1536MB
+    work_mem: 16MB
+    random_page_cost: "1.1"
+  # -- Size limit for the memory-backed /dev/shm volume (parallel query workers).
+  shmSizeLimit: 256Mi
   resources:
     requests:
       cpu: 250m
-      memory: 256Mi
+      memory: 512Mi
     limits:
-      cpu: "1"
-      memory: 1Gi
+      cpu: "2"
+      memory: 2Gi
 
 # -- CloudNativePG operator and managed PostgreSQL cluster.
 # Mutually exclusive with postgresql.enabled.
@@ -397,13 +407,20 @@ cnpg:
       size: 10Gi
       # -- StorageClass name. Leave empty for default.
       storageClass: ""
+    # -- PostgreSQL server parameters written to spec.postgresql.parameters.
+    # Sized for the 2Gi default memory limit; raise to 4Gi / 1GB shared_buffers for >1.5 GB databases.
+    parameters:
+      shared_buffers: 512MB
+      effective_cache_size: 1536MB
+      work_mem: 16MB
+      random_page_cost: "1.1"
     resources:
       requests:
         cpu: 250m
-        memory: 256Mi
+        memory: 512Mi
       limits:
-        cpu: "1"
-        memory: 1Gi
+        cpu: "2"
+        memory: 2Gi
     # -- Database name.
     database: hibou
     # -- Database owner.

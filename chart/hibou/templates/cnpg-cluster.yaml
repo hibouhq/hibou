@@ -31,6 +31,15 @@ spec:
       cpu: {{ .Values.cnpg.cluster.resources.limits.cpu | quote }}
       memory: {{ .Values.cnpg.cluster.resources.limits.memory | quote }}
 
+  {{- with .Values.cnpg.cluster.parameters }}
+  postgresql:
+    parameters:
+      {{- $params := . }}
+      {{- range $k := keys $params | sortAlpha }}
+      {{ $k }}: {{ index $params $k | toString | quote }}
+      {{- end }}
+  {{- end }}
+
   {{- if .Values.cnpg.cluster.tls }}
   enableSuperuserAccess: false
   {{- end }}
