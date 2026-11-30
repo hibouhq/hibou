@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"deps.dev/util/semver"
-
 	"github.com/google/osv-scalibr/enricher"
 	"github.com/google/osv-scalibr/inventory"
 	"github.com/google/osv-scalibr/plugin"
@@ -36,6 +35,10 @@ type MatchedAdvisory struct {
 	CanonicalID string             `json:"canonical_id"`
 	VEXStatus   string             `json:"vex_status"`
 	Ranges      []advisorydb.Range `json:"affected_ranges"`
+}
+
+func (a MatchedAdvisory) active() bool {
+	return a.VEXStatus != "not_affected" && a.VEXStatus != "fixed"
 }
 
 // MatchPackages receives identities/versions only, never repository contents.
@@ -74,7 +77,7 @@ func (e MatchEnricher) Enrich(ctx context.Context, _ *enricher.ScanInput, inv *i
 	}
 	for i, pkg := range inv.Packages {
 		for _, match := range matches[purls[i]].Advisories {
-			if match.VEXStatus == "not_affected" || match.VEXStatus == "fixed" {
+			if !match.active() {
 				continue
 			}
 			vuln, err := match.OSV()

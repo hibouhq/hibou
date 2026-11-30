@@ -410,6 +410,19 @@ var routeScopes = map[string]routeScope{
 	"POST " + repoRoute + "/releases/{releaseID}/sources/{sourceID}/restore": sessionOnlyRoute(),
 
 	"GET " + repoRoute + "/pulls/{pr}/gate": needs(apitoken.CapQualityGates, apitoken.AccessRead),
+
+	"GET " + orgRoute + "/remediation/maintenance-settings":  needsOrgWide(apitoken.CapAdmin, apitoken.AccessRead),
+	"PUT " + orgRoute + "/remediation/maintenance-settings":  needsOrgWide(apitoken.CapAdmin, apitoken.AccessWrite),
+	"PUT " + orgRoute + "/remediation/consent":               needsOrgWide(apitoken.CapAdmin, apitoken.AccessWrite),
+	"GET " + repoRoute + "/remediation/capabilities":         needs(apitoken.CapVulnerabilities, apitoken.AccessRead),
+	"GET " + repoRoute + "/remediation/maintenance-targets":  needs(apitoken.CapVulnerabilities, apitoken.AccessRead),
+	"POST " + repoRoute + "/remediation/maintenance-targets": needs(apitoken.CapAdmin, apitoken.AccessWrite),
+	"POST " + repoRoute + "/remediation/prepare":             needs(apitoken.CapComponents, apitoken.AccessWrite),
+	"GET " + repoRoute + "/remediation/{jobID}":              needs(apitoken.CapVulnerabilities, apitoken.AccessRead),
+	"POST " + repoRoute + "/remediation/{jobID}/generate":    needs(apitoken.CapComponents, apitoken.AccessWrite),
+	"POST " + repoRoute + "/remediation/{jobID}/cancel":      needs(apitoken.CapComponents, apitoken.AccessWrite),
+	"GET " + repoRoute + "/remediation/{jobID}/patch":        needs(apitoken.CapVulnerabilities, apitoken.AccessRead),
+	"POST " + repoRoute + "/remediation/{jobID}/publish":     needs(apitoken.CapAdmin, apitoken.AccessWrite),
 }
 
 // tokenScopeGuard is the deny-by-default gate for scoped API tokens (ADR-020).

@@ -20,8 +20,6 @@ import (
 // keys…) never reach them, and the forge token reaches only git, through the
 // environment rather than argv or .git/config.
 
-// passthroughEnv lists the only inherited variables: what the tools need to
-// find binaries, reach the network and trust a custom CA.
 // scannerEnv builds the environment for a scanner subprocess. home must be a
 // directory Hibou created (never the cloned repository). extra entries are
 // appended as-is ("KEY=value").

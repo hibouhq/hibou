@@ -1,4 +1,4 @@
-{{- if and .Values.workload.enabled .Values.managedRemediation.enabled }}
+{{- if .Values.managedRemediation.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,7 +23,7 @@ spec:
     spec:
       serviceAccountName: {{ include "hibou.workloadController" . }}
       automountServiceAccountToken: true
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -42,8 +42,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "hibou.fullname" . }}
-            - secretRef:
-                name: {{ include "hibou.sessionSecretName" . }}
             {{- range $i, $forge := .Values.hibou.forges }}
             - secretRef:
                 name: {{ $forge.existingSecret | default (printf "%s-forge-%d" (include "hibou.fullname" $) $i) }}
@@ -82,8 +80,6 @@ spec:
               value: {{ include "hibou.workloadNamespace" . | quote }}
             - name: HIBOU_WORKLOAD_CONTROLLER_NAMESPACE
               value: {{ .Release.Namespace | quote }}
-            - name: HIBOU_WORKLOAD_IMAGES
-              value: {{ include "hibou.workloadImages" . | quote }}
             - name: HIBOU_REMEDIATION_PROFILES
               value: {{ .Values.managedRemediation.profiles | toJson | quote }}
             - name: HIBOU_WORKLOAD_IMAGE_PULL_SECRETS
@@ -149,11 +145,6 @@ spec:
             - name: artifact-filesystem
               mountPath: {{ include "hibou.artifactFilesystemPath" . | quote }}
             {{- end }}
-            {{- if .Values.hibou.instanceAdminsExistingSecret }}
-            - name: instance-admins
-              mountPath: /etc/hibou/instance-admins
-              readOnly: true
-            {{- end }}
       volumes:
         - name: tls
           secret:
@@ -184,11 +175,6 @@ spec:
         - name: artifact-filesystem
           persistentVolumeClaim:
             claimName: {{ include "hibou.artifactFilesystemPVCName" . }}
-        {{- end }}
-        {{- if .Values.hibou.instanceAdminsExistingSecret }}
-        - name: instance-admins
-          secret:
-            secretName: {{ .Values.hibou.instanceAdminsExistingSecret }}
         {{- end }}
 ---
 apiVersion: v1

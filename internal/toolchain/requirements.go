@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"strings"
 
@@ -28,7 +29,7 @@ func RuntimeFile(name string) bool {
 // one conflicting declaration. Only the nearest file of each pin kind applies.
 func Discover(files map[string][]byte, manifest string) (Requirements, error) {
 	result := Requirements{InputSHA256: map[string]string{}}
-	if !validPath(manifest) || path.Base(manifest) != "package.json" {
+	if !ValidPath(manifest) || path.Base(manifest) != "package.json" {
 		return result, errors.New("toolchain discovery requires a safe package.json path")
 	}
 	data, exists := files[manifest]
@@ -47,7 +48,7 @@ func Discover(files map[string][]byte, manifest string) (Requirements, error) {
 	}
 	if pkg.PackageManager != "" {
 		exact, ok := strings.CutPrefix(pkg.PackageManager, "npm@")
-		if !ok || !version.MatchString(exact) {
+		if !ok || !ExactVersion.MatchString(exact) {
 			return result, errors.New("packageManager must pin an exact supported npm version")
 		}
 		result.NPM = append(result.NPM, exact)
@@ -79,16 +80,18 @@ func Discover(files map[string][]byte, manifest string) (Requirements, error) {
 		for dir := path.Dir(manifest); ; dir = path.Dir(dir) {
 			file := path.Join(dir, name)
 			if contents, ok := files[file]; ok {
-				if len(contents) > 4096 || strings.ContainsAny(string(contents), "\x00\r") {
+				if len(contents) > 4096 || strings.ContainsRune(string(contents), '\x00') {
 					return result, errors.New("runtime pin exceeds supported text/size limits")
 				}
 				result.InputSHA256[file] = Hash(contents)
+				normalized := strings.ReplaceAll(string(contents), "\r\n", "\n")
+				normalized = strings.ReplaceAll(normalized, "\r", "\n")
 				if name == ".tool-versions" {
-					if err := result.toolVersions(string(contents)); err != nil {
+					if err := result.toolVersions(normalized); err != nil {
 						return result, err
 					}
 				} else {
-					constraint := strings.TrimSpace(string(contents))
+					constraint := strings.TrimSpace(normalized)
 					if constraint == "" || strings.ContainsAny(constraint, "\n#") {
 						return result, errors.New("runtime pin requires one explicit Node version or semver range")
 					}
@@ -115,28 +118,28 @@ func Discover(files map[string][]byte, manifest string) (Requirements, error) {
 }
 
 func (r *Requirements) toolVersions(data string) error {
-	found := false
 	for _, line := range strings.Split(data, "\n") {
 		line, _, _ = strings.Cut(line, "#")
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
-		if len(fields) != 2 || !version.MatchString(strings.TrimPrefix(fields[1], "v")) {
+		if len(fields) != 2 {
 			return errors.New(".tool-versions requires one explicit version per supported tool")
 		}
+		ver := strings.TrimPrefix(fields[1], "v")
 		switch fields[0] {
 		case "node", "nodejs":
-			r.Node = append(r.Node, strings.TrimPrefix(fields[1], "v"))
+			if !ExactVersion.MatchString(ver) {
+				return errors.New(".tool-versions requires an explicit Node version")
+			}
+			r.Node = append(r.Node, ver)
 		case "npm":
-			r.NPM = append(r.NPM, fields[1])
-		default:
-			return errors.New(".tool-versions includes an unsupported tool; no installer was invoked")
+			if !ExactVersion.MatchString(ver) {
+				return errors.New(".tool-versions requires an explicit npm version")
+			}
+			r.NPM = append(r.NPM, ver)
 		}
-		found = true
-	}
-	if !found {
-		return errors.New(".tool-versions has no supported runtime declaration")
 	}
 	return nil
 }
@@ -147,7 +150,11 @@ func (r *Requirements) devEngines(data []byte) error {
 		return errors.New("devEngines must be an object")
 	}
 	for kind, raw := range entries {
-		if kind != "runtime" && kind != "packageManager" {
+		switch kind {
+		case "os", "cpu", "libc":
+			continue
+		case "runtime", "packageManager":
+		default:
 			return errors.New("devEngines includes unsupported platform/toolchain constraints")
 		}
 		var values []json.RawMessage
@@ -222,12 +229,12 @@ func Check(files map[string][]byte, manifest, nodeVersion, npmVersion string) er
 	return nil
 }
 
-func validPath(p string) bool {
-	if p == "" || path.IsAbs(p) || path.Clean(p) != p || strings.ContainsAny(p, "\\\x00\r\n\t") {
+func ValidPath(p string) bool {
+	if !fs.ValidPath(p) || p == "." || strings.ContainsAny(p, "\\\x00\r\n\t") || path.Clean(p) != p {
 		return false
 	}
 	for _, segment := range strings.Split(p, "/") {
-		if segment == ".." || strings.EqualFold(segment, ".git") {
+		if strings.EqualFold(segment, ".git") {
 			return false
 		}
 	}

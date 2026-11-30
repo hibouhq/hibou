@@ -31,10 +31,12 @@ func TestSelectUsesCommittedRequirementsAndDeterministicPolicy(t *testing.T) {
 		{"engine-range", `{"engines":{"node":"^20","npm":"^10"}}`, "node20", nil},
 		{"manager-pin", `{"packageManager":"npm@10.9.4"}`, "node22", nil},
 		{"nvmrc", `{}`, "node20", map[string]string{".nvmrc": "20\n"}},
+		{"nvmrc-crlf", `{}`, "node20", map[string]string{".nvmrc": "20\r\n"}},
 		{"node-version", `{}`, "node22", map[string]string{".node-version": "v22.16.0\n"}},
 		{"asdf", `{}`, "node20", map[string]string{".tool-versions": "nodejs 20.19.0\nnpm 10.8.2\n"}},
+		{"asdf-polyglot", `{}`, "node20", map[string]string{".tool-versions": "golang 1.26.0\r\nnodejs 20.19.0\r\nnpm v10.8.2\r\n"}},
 		{"volta", `{"volta":{"node":"20.19.0","npm":"10.8.2"}}`, "node20", nil},
-		{"devEngines", `{"devEngines":{"runtime":{"name":"node","version":"^22"},"packageManager":{"name":"npm","version":"10.9.4"}}}`, "node22", nil},
+		{"devEngines", `{"devEngines":{"os":{"name":"linux"},"runtime":{"name":"node","version":"^22"},"packageManager":{"name":"npm","version":"10.9.4"}}}`, "node22", nil},
 		{"intersection", `{"engines":{"node":">=20 <24"},"volta":{"npm":"10.9.4"}}`, "node22", nil},
 		{"ancestor", `{}`, "node20", map[string]string{".nvmrc": "20"}},
 		{"nearest-file", `{}`, "node22", map[string]string{".nvmrc": "20", "apps/web/.nvmrc": "22"}},
@@ -71,7 +73,7 @@ func TestSelectRejectsConflictsUnsupportedPinsAndInstallExpressions(t *testing.T
 		{"invalid-engine", `{"engines":{"node":"not-a-version"}}`, ""},
 		{"volta-extends", `{"volta":{"extends":"../toolchain.json"}}`, ""},
 		{"ignored-runtime", `{"devEngines":{"runtime":{"name":"node","version":"20","onFail":"ignore"}}}`, ""},
-		{"unsupported-platform", `{"devEngines":{"os":{"name":"linux"}}}`, ""},
+		{"unsupported-runtime", `{"devEngines":{"runtime":{"name":"bun","version":"1.0"}}}`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			files := map[string][]byte{"package.json": []byte(tt.manifest)}

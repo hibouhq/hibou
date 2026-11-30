@@ -136,7 +136,7 @@
               <Tag class="h-4 w-4 shrink-0 text-gray-500" />
               <span class="truncate font-mono text-sm font-semibold text-white">{{ release.version }}</span>
               <RouterLink
-                v-if="release.snapshot_id"
+                v-if="remediationAvailable && release.snapshot_id"
                 :to="{ name: 'repo-remediation', params: route.params, query: { release: release.id } }"
                 class="inline-flex shrink-0 rounded-full border border-accent/30 px-2 py-0.5 text-[11px] text-accent transition hover:bg-accent/10"
                 title="Prepare a verified dependency patch against this exact shipped source"
@@ -618,6 +618,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import { api, type Client, type ReleaseClient, type ReleaseInventorySummary, type ReleaseSource, type ReleaseSources, type ReleaseWithRisk } from '@/api/client'
+import { remediationApi, remediationPath } from '@/api/remediation'
 import { useDialog } from '@/composables/useDialog'
 import { useOrgRole } from '@/composables/useOrgRole'
 import { useToast } from '@/composables/useToast'
@@ -656,6 +657,16 @@ const addClientEnvironment = ref('')
 const addingClient = ref(false)
 const rescanning = ref<string | null>(null)
 const resolvingDivergence = ref(false)
+const remediationAvailable = ref(false)
+
+async function loadRemediationCapabilities() {
+  try {
+    const caps = await remediationApi.capabilities(remediationPath(provider.value, orgSlug.value, repoSlug.value))
+    remediationAvailable.value = caps.available
+  } catch {
+    remediationAvailable.value = false
+  }
+}
 
 const hasFilters = computed(() => versionQuery.value !== '' || clientFilter.value !== '' || vulnerableOnly.value)
 
@@ -941,11 +952,13 @@ watch([provider, orgSlug, repoSlug], () => {
   expandedId.value = null
   void loadReleases()
   void loadClients()
+  void loadRemediationCapabilities()
 })
 
 onMounted(() => {
   void loadReleases()
   void loadClients()
+  void loadRemediationCapabilities()
 })
 
 onUnmounted(() => {

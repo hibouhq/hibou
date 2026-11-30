@@ -7,5 +7,5 @@ FROM ${TOOLCHAIN_IMAGE}
 ARG TARGETARCH
 COPY --chmod=0555 dist/hibou-linux-${TARGETARCH} /usr/local/bin/hibou
 USER 65532:65532
-WORKDIR /work
+WORKDIR /scratch
 ENTRYPOINT ["/usr/local/bin/hibou", "workload-execute"]

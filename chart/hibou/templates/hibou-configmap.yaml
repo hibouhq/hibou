@@ -6,8 +6,7 @@ metadata:
     {{- include "hibou.labels" . | nindent 4 }}
 data:
   HIBOU_REMEDIATION_MAINTENANCE_BRANCH_ALLOWLIST: {{ join "," .Values.managedRemediation.maintenanceBranchAllowlist | quote }}
-  HIBOU_REMEDIATION_ENABLED: {{ and .Values.workload.enabled .Values.managedRemediation.enabled | quote }}
-  HIBOU_WORKLOAD_IMAGES: {{ include "hibou.workloadImages" . | quote }}
+  HIBOU_REMEDIATION_ENABLED: {{ .Values.managedRemediation.enabled | quote }}
   HIBOU_REMEDIATION_PROFILES: {{ .Values.managedRemediation.profiles | toJson | quote }}
   HIBOU_REMEDIATION_NPM_REGISTRY: {{ .Values.managedRemediation.registry.url | quote }}
   HIBOU_HOST: "0.0.0.0"

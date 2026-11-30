@@ -116,15 +116,16 @@ Gossip lookup is performed by managed execution.
 ## Helm interface and installation
 
 The chart follows existing release labels, resource and Secret conventions.
-Two explicit switches separate the reusable execution facility from its initial
-remediation adapter. Both default to false:
+`managedRemediation.enabled` (default `false`) enables the managed remediation
+execution facility and workload admission/namespace scaffolding:
 
 ```yaml
 workload:
-  enabled: true
   namespace:
     create: true
     name: "" # default: release-derived dedicated execution namespace
+  admission:
+    create: true
   imagePullSecrets:
     - name: internal-oci-auth
   runtimeClassName: your-qualified-userns-compatible-runtime
@@ -163,11 +164,18 @@ versions. Supply maintained, operator-qualified images and their actual exact
 with unique IDs; no profile is approved implicitly.
 
 The singular `workload.image` and `managedRemediation.profile` interface is
-retired and rejected rather than silently ignored. For non-Helm deployments,
-replace `HIBOU_WORKLOAD_IMAGE` and the singular Node/npm version/path variables
-with `HIBOU_REMEDIATION_PROFILES` (the JSON catalog above) on API and controller,
-and `HIBOU_WORKLOAD_IMAGES` (JSON approved-image array) on the controller.
-The controller rejects image allowlists that differ from its catalog.
+retired and rejected rather than silently ignored. For non-Helm deployments, replace `HIBOU_WORKLOAD_IMAGE` and the singular
+Node/npm version/path variables with `HIBOU_REMEDIATION_ENABLED=true`,
+`HIBOU_REMEDIATION_PROFILES` (the JSON catalog above, from which the controller
+derives its approved image allowlist), `HIBOU_REMEDIATION_NPM_REGISTRY` (plus
+optional `HIBOU_REMEDIATION_REGISTRY_TOKEN_FILE` /
+`HIBOU_REMEDIATION_REGISTRY_CA_FILE`), and on the controller
+`HIBOU_WORKLOAD_NAMESPACE`, `HIBOU_WORKLOAD_CONTROLLER_NAMESPACE`,
+`HIBOU_WORKLOAD_RUNTIME_CLASS`, `HIBOU_WORKLOAD_RUNTIME_VALIDATED=true`,
+`HIBOU_WORKLOAD_SERVICE_ACCOUNT`, `HIBOU_WORKLOAD_BROKER_URL`,
+`HIBOU_WORKLOAD_CA`, `HIBOU_WORKLOAD_TLS_CERT_FILE`, and
+`HIBOU_WORKLOAD_TLS_KEY_FILE` (plus optional `HIBOU_WORKLOAD_IMAGE_PULL_SECRETS`,
+`HIBOU_WORKLOAD_DEADLINE_SECONDS`, and `HIBOU_WORKLOAD_{CPU,MEMORY,STORAGE}_{REQUEST,LIMIT}`).
 Existing first-draft jobs must be prepared again: the readiness/catalog
 fingerprint is versioned to prevent reuse of old single-profile heartbeats.
 
@@ -208,9 +216,10 @@ existing S3 configuration/Secret interface; filesystem mode needs the supported
 shared RWX PVC and matching safe mount path. Controller failures, cleanup backlog,
 quota exhaustion and missing mirrored images/packages must be observable.
 Helm lint/template validation does not replace the live negative tests in ADR-056.
-The initial broker uses one controller replica with non-overlapping replacement;
-do not attach an HPA or manually scale that Deployment. Restart recovery uses
-durable leases and attempt fencing, not shared in-memory sessions.
+The initial broker uses one controller replica with non-overlapping replacement,
+exposes `/readyz` on its health port, and reloads mounted TLS certificates when
+their file mtime changes; do not attach an HPA or manually scale that Deployment.
+Restart recovery uses durable leases and attempt fencing, not shared in-memory sessions.
 
 Build the workload image ahead of jobs using
 [Dockerfile.workload](../Dockerfile.workload) and an approved internal toolchain
@@ -238,13 +247,17 @@ These interfaces use installation-managed execution, not per-repository CI.
 * `POST /{id}/cancel`: revoke a claim, terminate/fence active work and schedule
   private cleanup. The controller reconciles expiry and cleanup every 30 seconds.
 * `GET /{id}/patch`: current authorized, verified, unexpired artifact only.
-* `PUT /consent`: organization-wide admin-only branch/PR consent. Consent
-  does not enable an execution backend.
 * `POST /{id}/publish`: separately authorized current-revision branch/PR
   publication for a ready verified artifact, never arbitrary client patches.
 
-Migrations `00079_managed_remediation`, `00080_remediation_artifact_expiry` and
-`00081_remediation_workload_identity` persist job/artifact state and immutable
+Organization-wide admin settings live under `/api/v1/orgs/{provider}/{slug}/remediation`:
+
+* `PUT /consent`: organization-wide admin-only branch/PR consent. Consent
+  does not enable an execution backend.
+* `GET/PUT /maintenance-settings`: organization-wide admin-only release-tag
+  mapping configuration (see below).
+
+Migration `00090_managed_remediation` persists job/artifact/event state and immutable
 fenced Job/Pod identities. A matching live heartbeat is readiness evidence, not
 permission to bypass caller authorization or a proof of node isolation.
 
@@ -265,7 +278,7 @@ Local artifact upload is not an implemented publication path.
 ## Maintenance mappings and creation
 
 Organization-wide administrators may configure explicit release-tag mappings
-through `GET/PUT /maintenance-settings`:
+through `GET/PUT /api/v1/orgs/{provider}/{slug}/remediation/maintenance-settings`:
 
 ```json
 {

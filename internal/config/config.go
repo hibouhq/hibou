@@ -788,6 +788,15 @@ func (c Config) ValidateStartup(log zerolog.Logger) error {
 	return c.validateForges(log)
 }
 
+// ValidateController checks configuration needed by the standalone Kubernetes
+// remediation controller without requiring HTTP session secrets.
+func (c Config) ValidateController(log zerolog.Logger) error {
+	if _, err := ManagedExecutionFromEnv(); err != nil {
+		return err
+	}
+	return c.validateForges(log)
+}
+
 // ValidateServe adds the checks that only concern the HTTP listeners of
 // `hibou serve`. Outside development it refuses an empty base.url (cookies
 // would lose Secure and the __Host- prefix, CSRF would have no origin) and a

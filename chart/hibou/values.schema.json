@@ -6,9 +6,16 @@
     "workload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "namespace", "imagePullSecrets", "runtimeClassName", "runtimeValidated", "deadlineSeconds", "caBundle", "tls", "job", "controller", "quota", "dns"],
+      "required": ["admission", "namespace", "imagePullSecrets", "runtimeClassName", "runtimeValidated", "deadlineSeconds", "caBundle", "tls", "job", "controller", "quota", "dns"],
       "properties": {
-        "enabled": {"type": "boolean"},
+        "admission": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["create"],
+          "properties": {
+            "create": {"type": "boolean"}
+          }
+        },
         "namespace": {
           "type": "object",
           "additionalProperties": false,
@@ -91,15 +98,6 @@
             }
           }
         }
-      },
-      "if": {"properties": {"enabled": {"const": true}}},
-      "then": {
-        "properties": {
-          "runtimeClassName": {"minLength": 1},
-          "runtimeValidated": {"const": true},
-          "caBundle": {"pattern": "-----BEGIN CERTIFICATE-----[\\s\\S]+-----END CERTIFICATE-----"},
-          "tls": {"properties": {"existingSecret": {"minLength": 1}}}
-        }
       }
     },
     "managedRemediation": {
@@ -156,14 +154,21 @@
   "allOf": [
     {
       "if": {
-        "required": ["workload", "managedRemediation"],
+        "required": ["managedRemediation"],
         "properties": {
-          "workload": {"properties": {"enabled": {"const": true}}},
           "managedRemediation": {"properties": {"enabled": {"const": true}}}
         }
       },
       "then": {
         "properties": {
+          "workload": {
+            "properties": {
+              "runtimeClassName": {"minLength": 1},
+              "runtimeValidated": {"const": true},
+              "caBundle": {"pattern": "-----BEGIN CERTIFICATE-----[\\s\\S]+-----END CERTIFICATE-----"},
+              "tls": {"properties": {"existingSecret": {"minLength": 1}}}
+            }
+          },
           "managedRemediation": {
             "properties": {
               "registry": {"properties": {"url": {"$ref": "#/definitions/httpsURL"}}},

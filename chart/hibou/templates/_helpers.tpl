@@ -34,9 +34,25 @@
 {{- $images | uniq | sortAlpha | toJson -}}
 {{- end -}}
 
+{{- define "hibou.multiplyQty" -}}
+{{- $qty := toString .qty -}}
+{{- $factor := int .factor -}}
+{{- if hasSuffix "m" $qty -}}
+{{- printf "%dm" (mul (int (trimSuffix "m" $qty)) $factor) -}}
+{{- else if hasSuffix "Ki" $qty -}}
+{{- printf "%dKi" (mul (int (trimSuffix "Ki" $qty)) $factor) -}}
+{{- else if hasSuffix "Mi" $qty -}}
+{{- printf "%dMi" (mul (int (trimSuffix "Mi" $qty)) $factor) -}}
+{{- else if hasSuffix "Gi" $qty -}}
+{{- printf "%dGi" (mul (int (trimSuffix "Gi" $qty)) $factor) -}}
+{{- else -}}
+{{- printf "%d" (mul (int $qty) $factor) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "hibou.validateWorkload" -}}
-{{- if or (hasKey .Values.workload "image") (hasKey .Values.managedRemediation "profile") -}}
-{{- fail "workload.image and managedRemediation.profile are retired; migrate to managedRemediation.profiles" -}}
+{{- if or (hasKey .Values.workload "image") (hasKey .Values.workload "enabled") (hasKey .Values.managedRemediation "profile") -}}
+{{- fail "workload.image, workload.enabled and managedRemediation.profile are retired; enable via managedRemediation.enabled and managedRemediation.profiles" -}}
 {{- end -}}
 {{- $ids := dict -}}
 {{- range .Values.managedRemediation.profiles -}}
@@ -45,9 +61,9 @@
 {{- end -}}
 {{- $_ := set $ids .id true -}}
 {{- end -}}
-{{- if .Values.workload.enabled -}}
-{{- if not (semverCompare ">=1.33.0-0 <1.37.0-0" .Capabilities.KubeVersion.Version) -}}
-{{- fail "workload supports Kubernetes 1.33-1.36 only; hostUsers:false support must be operator-qualified" -}}
+{{- if .Values.managedRemediation.enabled -}}
+{{- if not (semverCompare ">=1.33.0-0" .Capabilities.KubeVersion.Version) -}}
+{{- fail "managed remediation workloads require Kubernetes 1.33+ with hostUsers:false user namespace support" -}}
 {{- end -}}
 {{- $ns := include "hibou.workloadNamespace" . -}}
 {{- if or (eq $ns .Release.Namespace) (gt (len $ns) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $ns)) -}}
@@ -57,7 +73,7 @@
 {{- $existing := lookup "v1" "Namespace" "" $ns -}}
 {{- if $existing -}}
 {{- $labels := default dict $existing.metadata.labels -}}
-{{- if or (ne (index $labels "pod-security.kubernetes.io/enforce") "restricted") (not (has (index $labels "pod-security.kubernetes.io/enforce-version") (list "v1.33" "v1.34" "v1.35" "v1.36" "latest"))) -}}
+{{- if or (ne (index $labels "pod-security.kubernetes.io/enforce") "restricted") (not (regexMatch "^(v1\\.(3[3-9]|[4-9][0-9])|latest)$" (default "" (index $labels "pod-security.kubernetes.io/enforce-version")))) -}}
 {{- fail "existing execution namespace must enforce PSA restricted at v1.33 or later before enabling workload execution" -}}
 {{- end -}}
 {{- end -}}
@@ -65,7 +81,7 @@
 {{- if or (not .Values.workload.runtimeValidated) (not .Values.workload.runtimeClassName) -}}
 {{- fail "workload.runtimeClassName and workload.runtimeValidated=true require operator sandbox/user namespace qualification" -}}
 {{- end -}}
-{{- if and .Values.managedRemediation.enabled (or (eq (len .Values.managedRemediation.profiles) 0) (gt (len .Values.managedRemediation.profiles) 32)) -}}
+{{- if or (eq (len .Values.managedRemediation.profiles) 0) (gt (len .Values.managedRemediation.profiles) 32) -}}
 {{- fail "managedRemediation.profiles requires one to 32 approved toolchain profiles" -}}
 {{- end -}}
 {{- range .Values.managedRemediation.profiles -}}
@@ -76,13 +92,13 @@
 {{- fail "managedRemediation.profiles requires explicit paths and exact preinstalled tool versions" -}}
 {{- end -}}
 {{- end -}}
-{{- if and .Values.managedRemediation.enabled (not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" .Values.managedRemediation.registry.url)) -}}
+{{- if not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" .Values.managedRemediation.registry.url) -}}
 {{- fail "managedRemediation.registry.url must identify the approved HTTPS npm mirror" -}}
 {{- end -}}
-{{- if and .Values.managedRemediation.enabled (eq (include "hibou.artifactBackend" .) "filesystem") (ne (include "hibou.artifactFilesystemPersistenceIsRWX" .) "true") -}}
+{{- if and (eq (include "hibou.artifactBackend" .) "filesystem") (ne (include "hibou.artifactFilesystemPersistenceIsRWX" .) "true") -}}
 {{- fail "managed workloads require shared artifact storage: use bundled/external S3 or artifact.filesystem.persistence.enabled=true with accessMode=ReadWriteMany; controller-local filesystem and RWO are unsupported" -}}
 {{- end -}}
-{{- if and .Values.managedRemediation.enabled (eq (include "hibou.artifactBackend" .) "filesystem") -}}
+{{- if eq (include "hibou.artifactBackend" .) "filesystem" -}}
 {{- $artifactPath := include "hibou.artifactFilesystemPath" . -}}
 {{- if or (not (hasPrefix "/" $artifactPath)) (eq $artifactPath "/") (eq $artifactPath "/scratch") (hasPrefix "/etc/hibou" $artifactPath) (contains "/../" $artifactPath) (hasSuffix "/.." $artifactPath) -}}
 {{- fail "shared artifact filesystem path must be an absolute non-root directory that does not shadow controller scratch/TLS/credential mounts" -}}

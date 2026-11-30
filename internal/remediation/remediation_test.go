@@ -190,6 +190,45 @@ func TestRejectInvalidAndCoupledRequests(t *testing.T) {
 	}
 }
 
+func TestSharedReadOnlyPinAcrossUnitsAndPolyglotSubdirs(t *testing.T) {
+	nvmrc := "20\n"
+	files := map[string]string{
+		".nvmrc":                     nvmrc,
+		"package.json":               "{\"version\":\"1.0.0\"}\n",
+		"package-lock.json":          "{\"version\":\"1.0.0\"}\n",
+		"apps/web/package.json":      "{\"version\":\"1.0.0\"}\n",
+		"apps/web/package-lock.json": "{\"version\":\"1.0.0\"}\n",
+		"backend/go.mod":             "module example.test/backend\n",
+	}
+	root, sha := repository(t, files)
+	units := []Unit{
+		{
+			ID: ".", Manager: "npm", Manifest: "package.json", Lockfile: "package-lock.json",
+			RequiredFiles: []string{".nvmrc", "package.json", "package-lock.json"},
+			WritableFiles: []string{"package.json", "package-lock.json"},
+			Vulns:         []string{"TEST-1"},
+			InputSHA256: map[string]string{
+				".nvmrc": digest([]byte(nvmrc)), "package.json": digest([]byte(files["package.json"])), "package-lock.json": digest([]byte(files["package-lock.json"])),
+			},
+		},
+		{
+			ID: "apps/web", Manager: "npm", Manifest: "apps/web/package.json", Lockfile: "apps/web/package-lock.json",
+			RequiredFiles: []string{".nvmrc", "apps/web/package.json", "apps/web/package-lock.json"},
+			WritableFiles: []string{"apps/web/package.json", "apps/web/package-lock.json"},
+			Vulns:         []string{"TEST-1"},
+			InputSHA256: map[string]string{
+				".nvmrc": digest([]byte(nvmrc)), "apps/web/package.json": digest([]byte(files["apps/web/package.json"])), "apps/web/package-lock.json": digest([]byte(files["apps/web/package-lock.json"])),
+			},
+		},
+	}
+	artifact, err := (Engine{TempDir: t.TempDir(), Backend: testBackend{generate: func(dir string, u Unit) error {
+		return os.WriteFile(filepath.Join(dir, u.Lockfile), []byte("{\"version\":\"1.0.1\"}\n"), 0o600)
+	}}}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: units})
+	if err != nil || len(artifact.Changes) != 2 {
+		t.Fatalf("polyglot/shared-nvmrc batch failed: %+v %v", artifact, err)
+	}
+}
+
 func TestBatchFailureReturnsNoArtifact(t *testing.T) {
 	root, sha := repository(t, map[string]string{"a/package.json": "{}\n", "b/package.json": "{}\n"})
 	units := []Unit{

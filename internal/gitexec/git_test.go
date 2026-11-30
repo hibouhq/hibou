@@ -16,14 +16,31 @@ func TestEnvironmentExcludesSecretsAndGitInjection(t *testing.T) {
 	t.Setenv("GIT_CONFIG_KEY_0", "core.fsmonitor")
 	t.Setenv("GIT_CONFIG_VALUE_0", "malicious")
 	t.Setenv("HTTPS_PROXY", "https://proxy.example.test")
-	env := strings.Join(Environment(t.TempDir(), false), "\n")
-	for _, secret := range []string{"must-not-inherit", "GIT_CONFIG_COUNT", "malicious"} {
+	t.Setenv("PATH", "")
+	envSlice := Environment(t.TempDir(), false)
+	env := strings.Join(envSlice, "\n")
+	for _, secret := range []string{"must-not-inherit", "GIT_CONFIG_COUNT", "malicious", "GIT_LITERAL_PATHSPECS"} {
 		if strings.Contains(env, secret) {
-			t.Fatalf("inherited unsafe environment: %s", secret)
+			t.Fatalf("inherited unsafe or git-only environment: %s", secret)
 		}
 	}
 	if !strings.Contains(env, "HTTPS_PROXY=https://proxy.example.test") {
 		t.Fatal("approved network configuration lost")
+	}
+	pathCount := 0
+	for _, entry := range envSlice {
+		if strings.HasPrefix(entry, "PATH=") {
+			pathCount++
+			if entry == "PATH=" {
+				t.Fatal("empty PATH entry kept alongside fallback")
+			}
+		}
+	}
+	if pathCount != 1 {
+		t.Fatalf("expected single PATH fallback entry, got %d", pathCount)
+	}
+	if strings.Contains(strings.Join(Environment("", false), "\n"), "HOME=") {
+		t.Fatal("empty home emitted HOME=")
 	}
 }
 

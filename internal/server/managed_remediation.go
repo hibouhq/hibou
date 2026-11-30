@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,15 +15,129 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/hibouhq/hibou/internal/advisorydb"
 	"github.com/hibouhq/hibou/internal/api"
 	"github.com/hibouhq/hibou/internal/apitoken"
 	"github.com/hibouhq/hibou/internal/audit"
 	"github.com/hibouhq/hibou/internal/auth"
 	"github.com/hibouhq/hibou/internal/config"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/packagepolicy"
+	"github.com/hibouhq/hibou/internal/provider/depsdev"
 	"github.com/hibouhq/hibou/internal/remediation"
 	"github.com/hibouhq/hibou/internal/store"
+	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
+
+var managedFullCommitSHA = regexp.MustCompile(`^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$`)
+var managedLowerCommitSHA = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
+
+// ManagedRemediationPrepareRequest pins an existing branch head or exact release snapshot.
+type ManagedRemediationPrepareRequest struct {
+	ReleaseID         string   `json:"release_id,omitempty"`
+	TargetBranch      string   `json:"target_branch,omitempty"`
+	MaintenanceTarget bool     `json:"maintenance_target,omitempty"`
+	ExpectedHeadSHA   string   `json:"expected_head_sha,omitempty"`
+	Vulns             []string `json:"vulns,omitempty" maxItems:"5000"`
+}
+
+// ManagedRemediationGenerateRequest selects server-discovered remediation units.
+type ManagedRemediationGenerateRequest struct {
+	Revision int                `json:"revision"`
+	Units    []managedSelection `json:"units" minItems:"1" maxItems:"50"`
+}
+
+// ManagedRemediationRevisionRequest binds publication to the reviewed revision.
+type ManagedRemediationRevisionRequest struct {
+	Revision int `json:"revision"`
+}
+
+// ManagedRemediationConsent toggles organization-wide branch and PR consent.
+type ManagedRemediationConsent struct {
+	Enabled bool `json:"enabled"`
+}
+
+// ManagedRemediationJobResponse documents the public durable job projection.
+type ManagedRemediationJobResponse struct {
+	ID           uuid.UUID                        `json:"id"`
+	RepoID       uuid.UUID                        `json:"repo_id"`
+	BaseSHA      string                           `json:"base_sha"`
+	SourceRef    string                           `json:"source_ref"`
+	TargetBranch string                           `json:"target_branch"`
+	Revision     int                              `json:"revision"`
+	State        string                           `json:"state" enums:"queued_prepare,preparing,awaiting_selection,queued_generate,generating,ready,failed,cancelled,expired"`
+	Result       ManagedRemediationResultResponse `json:"result"`
+	Error        string                           `json:"error,omitempty"`
+	ExpiresAt    time.Time                        `json:"expires_at"`
+}
+
+// ManagedRemediationResultResponse carries prepared modules and verified artifact summaries.
+type ManagedRemediationResultResponse struct {
+	Modules     []remediation.ManagedModule         `json:"modules,omitempty"`
+	Artifact    *ManagedRemediationArtifactResponse `json:"artifact,omitempty"`
+	Unavailable string                              `json:"unavailable,omitempty"`
+	Error       string                              `json:"error,omitempty"`
+}
+
+// ManagedRemediationArtifactResponse exposes verification digests and change summaries.
+type ManagedRemediationArtifactResponse struct {
+	BaseSHA      string                     `json:"base_sha"`
+	SHA256       string                     `json:"sha256"`
+	Patch        *string                    `json:"patch" extensions:"x-nullable"`
+	Changes      []remediation.Change       `json:"changes"`
+	Units        []remediation.UnitResult   `json:"units"`
+	Verification []remediation.Verification `json:"verification"`
+}
+
+// ManagedRemediationCapabilitiesResponse reports readiness and caller permissions.
+type ManagedRemediationCapabilitiesResponse struct {
+	Available                    bool     `json:"available"`
+	Reason                       string   `json:"reason"`
+	Profile                      string   `json:"profile"`
+	CanGenerate                  bool     `json:"can_generate"`
+	GenerationReason             string   `json:"generation_reason"`
+	CanConsent                   bool     `json:"can_consent"`
+	PublicationAvailable         bool     `json:"publication_available"`
+	PublicationReason            string   `json:"publication_reason"`
+	MaintenanceCreationAvailable bool     `json:"maintenance_creation_available"`
+	MaintenanceCreationReason    string   `json:"maintenance_creation_reason"`
+	TargetSuggestionsURL         string   `json:"target_suggestions_url"`
+	TargetSuggestionsReason      string   `json:"target_suggestions_reason"`
+	Limits                       []string `json:"limits"`
+}
+
+// ManagedRemediationCancelResponse confirms job lease revocation and artifact cleanup.
+type ManagedRemediationCancelResponse struct {
+	State string `json:"state" enums:"cancelled"`
+}
+
+type managedSelection struct {
+	ID             string                      `json:"id"`
+	UpgradeLevel   string                      `json:"upgrade_level"`
+	VersionTargets []remediation.VersionTarget `json:"version_targets,omitempty"`
+}
+
+func toManagedJobResponse(job *store.RemediationJob) ManagedRemediationJobResponse {
+	var res ManagedRemediationResultResponse
+	if len(job.Result) > 0 && string(job.Result) != "{}" {
+		_ = json.Unmarshal(job.Result, &res)
+		if res.Artifact != nil {
+			res.Artifact.Patch = nil
+		}
+	}
+	return ManagedRemediationJobResponse{
+		ID:           job.ID,
+		RepoID:       job.RepoID,
+		BaseSHA:      job.BaseSHA,
+		SourceRef:    job.SourceRef,
+		TargetBranch: job.TargetBranch,
+		Revision:     job.Revision,
+		State:        job.State,
+		Result:       res,
+		Error:        job.Error,
+		ExpiresAt:    job.ExpiresAt,
+	}
+}
 
 func (s *Server) managedRoutes(r chi.Router) {
 	r.Get("/{repoSlug}/remediation/capabilities", s.handleRemediationCapabilities)
@@ -33,7 +148,6 @@ func (s *Server) managedRoutes(r chi.Router) {
 	r.Post("/{repoSlug}/remediation/{jobID}/cancel", s.handleRemediationCancel)
 	r.Get("/{repoSlug}/remediation/{jobID}/patch", s.handleRemediationPatch)
 	r.Post("/{repoSlug}/remediation/{jobID}/publish", s.handleRemediationPublish)
-	r.Put("/{repoSlug}/remediation/consent", s.handleRemediationConsent)
 }
 
 func (s *Server) managedAuthorized(w http.ResponseWriter, r *http.Request, mutation bool) (*store.Organization, *store.Repository, *store.User, bool) {
@@ -51,9 +165,52 @@ func (s *Server) managedAuthorized(w http.ResponseWriter, r *http.Request, mutat
 	return org, repo, user, true
 }
 
+func (s *Server) requireManagedExecution(w http.ResponseWriter, r *http.Request) (config.ManagedExecutionConfig, bool) {
+	ready, reason, cfg := s.managedExecutionReady(r.Context())
+	if !ready {
+		api.JSONError(w, http.StatusServiceUnavailable, reason)
+		return cfg, false
+	}
+	return cfg, true
+}
+
+func (s *Server) managedExecutionReady(ctx context.Context) (bool, string, config.ManagedExecutionConfig) {
+	cfg, err := config.ManagedExecutionFromEnv()
+	if err != nil {
+		return false, err.Error(), cfg
+	}
+	if !cfg.Enabled {
+		return false, remediation.ErrManagedExecutionUnavailable.Error(), cfg
+	}
+	ready, err := s.queries.RemediationControllerReady(ctx, cfg.Profile())
+	if err != nil {
+		s.log.Error().Err(err).Msg("check managed Kubernetes controller readiness")
+		return false, "Managed Kubernetes controller readiness is unavailable.", cfg
+	}
+	if !ready {
+		return false, "No ready Kubernetes controller for the configured toolchain catalog and mirror (ADR-056).", cfg
+	}
+	return true, "", cfg
+}
+
+func checkManagedExpectedHead(w http.ResponseWriter, expected, current string) bool {
+	if expected == "" {
+		return true
+	}
+	if !managedFullCommitSHA.MatchString(expected) {
+		api.JSONError(w, http.StatusBadRequest, "expected_head_sha must be a full 40- or 64-character hexadecimal commit SHA")
+		return false
+	}
+	if !strings.EqualFold(expected, current) {
+		api.JSONError(w, http.StatusConflict, "target head differs from expected_head_sha; refresh and review the current commit before preparing")
+		return false
+	}
+	return true
+}
+
 // handleRemediationCapabilities reports managed execution and mutation readiness.
 // @Summary      Get managed remediation capabilities
-// @Description  Reports opt-in Kubernetes execution readiness for the exact approved toolchain catalog/mirror and caller permissions. Repository constraints select a pinned profile per module. Historical single-profile controller heartbeats cannot enable it. No dependency tools run in the API process.
+// @Description  Reports Kubernetes workload readiness, profile constraints, and caller permissions for dependency remediation and PR publication.
 // @Tags         remediation
 // @Produce      json
 // @Security     BearerAuth
@@ -68,7 +225,7 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	available, reason := s.managedExecutionReady(r.Context())
+	available, reason, _ := s.managedExecutionReady(r.Context())
 	binding, bindErr := s.queries.VerifiedForgeRepositoryTarget(r.Context(), repo.ID)
 	if bindErr != nil || binding == nil {
 		available = false
@@ -92,7 +249,8 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 			publicationAvailable = true
 			publicationReason = ""
 		} else {
-			publicationReason = err.Error()
+			s.log.Debug().Err(err).Str("repo_id", repo.ID.String()).Msg("remediation publication check failed")
+			publicationReason = "Forge installation lacks required contents/pull_requests write permissions or GitHub App propose tier."
 		}
 	}
 	generationReason := reason
@@ -104,14 +262,25 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 	if maintenanceErr == nil {
 		maintenanceReason = s.managedMaintenanceCreationReason(r, org, repo, maintenanceSettings)
 	}
-	api.JSON(w, http.StatusOK, map[string]any{
-		"available": available, "reason": reason, "profile": "npm package-lock v3 via approved internal mirror",
-		"can_generate": mayGenerate && available, "generation_reason": generationReason, "can_consent": canConsent,
-		"publication_available": publicationAvailable, "publication_reason": publicationReason,
-		"maintenance_creation_available": maintenanceReason == "", "maintenance_creation_reason": maintenanceReason,
-		"target_suggestions_url":    "maintenance-targets?release_id=<release UUID>",
-		"target_suggestions_reason": "Suggestions require explicit organization release-tag mappings and live tag/ancestry evidence; inventory branch patterns are not maintenance mappings.",
-		"limits":                    []string{"Independent package-lock v3 modules only", "Committed Node/npm constraints select from approved preprovisioned profiles; missing/conflicting profiles fail explicitly", "No public fallback or executable bootstrap; private namespaces, aliases, workspaces, repository registry overrides and zero-network execution are unsupported", "Builds/application tests are not run; every selected unit and the combined patch must pass independent verification"},
+	api.JSON(w, http.StatusOK, ManagedRemediationCapabilitiesResponse{
+		Available:                    available,
+		Reason:                       reason,
+		Profile:                      "npm package-lock v3 via approved internal mirror",
+		CanGenerate:                  mayGenerate && available,
+		GenerationReason:             generationReason,
+		CanConsent:                   canConsent,
+		PublicationAvailable:         publicationAvailable,
+		PublicationReason:            publicationReason,
+		MaintenanceCreationAvailable: maintenanceReason == "",
+		MaintenanceCreationReason:    maintenanceReason,
+		TargetSuggestionsURL:         "maintenance-targets?release_id=<release UUID>",
+		TargetSuggestionsReason:      "Suggestions require explicit organization release-tag mappings and live tag/ancestry evidence; inventory branch patterns are not maintenance mappings.",
+		Limits: []string{
+			"Independent package-lock v3 modules only",
+			"Committed Node/npm constraints select from approved preprovisioned profiles; missing/conflicting profiles fail explicitly",
+			"No public fallback or executable bootstrap; private namespaces, aliases, workspaces, repository registry overrides and zero-network execution are unsupported",
+			"Builds/application tests are not run; every selected unit and the combined patch must pass independent verification",
+		},
 	})
 }
 
@@ -160,7 +329,7 @@ func (s *Server) managedLiveTarget(ctx context.Context, repo *store.Repository) 
 
 // handleRemediationPrepare creates an immutable, durable discovery draft.
 // @Summary      Prepare a managed dependency remediation draft
-// @Description  Requires an enabled matching Kubernetes controller, repository write authorization and vulnerabilities:write. Returns 503 without enqueue when execution is unavailable. Pins the workload profile and target branch or exact shipped snapshot. maintenance_target=true requires an explicit existing branch. Optional expected_head_sha must be a full 40- or 64-character hexadecimal branch-source SHA; it is not supported for exact shipped-release sources. No local patch/artifact upload is supported.
+// @Description  Enqueues module discovery pinned to an existing target branch head or exact shipped release snapshot.
 // @Tags         remediation
 // @Accept       json
 // @Produce      json
@@ -177,14 +346,10 @@ func (s *Server) handleRemediationPrepare(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if !s.requireManagedExecution(w, r) {
+	execCfg, ok := s.requireManagedExecution(w, r)
+	if !ok {
 		return
 	}
-	s.prepareManagedDraft(w, r, repo, user)
-}
-
-// prepareManagedDraft runs only after execution readiness and authorization.
-func (s *Server) prepareManagedDraft(w http.ResponseWriter, r *http.Request, repo *store.Repository, user *store.User) {
 	var req ManagedRemediationPrepareRequest
 	if !decodeManaged(w, r, &req) {
 		return
@@ -204,12 +369,18 @@ func (s *Server) prepareManagedDraft(w http.ResponseWriter, r *http.Request, rep
 		}
 	}
 	if len(req.Vulns) > 5000 {
-		api.JSONError(w, 400, "too many selected advisories")
+		api.JSONError(w, http.StatusBadRequest, "too many selected advisories")
 		return
+	}
+	for _, v := range req.Vulns {
+		if v == "" || len(v) > 128 || strings.ContainsAny(v, "\x00\r\n\t ") {
+			api.JSONError(w, http.StatusBadRequest, "invalid advisory identifier")
+			return
+		}
 	}
 	ctx, provider, live, err := s.managedLiveTarget(r.Context(), repo)
 	if err != nil {
-		api.JSONError(w, 409, "repository binding is unavailable")
+		api.JSONError(w, http.StatusConflict, "repository binding is unavailable")
 		return
 	}
 	target := strings.TrimSpace(req.TargetBranch)
@@ -218,7 +389,7 @@ func (s *Server) prepareManagedDraft(w http.ResponseWriter, r *http.Request, rep
 	}
 	head, err := provider.GetBranch(ctx, live.Owner, live.Name, target)
 	if err != nil || head == nil {
-		api.JSONError(w, 409, "select an existing target branch")
+		api.JSONError(w, http.StatusConflict, "select an existing target branch")
 		return
 	}
 	if !checkManagedExpectedHead(w, req.ExpectedHeadSHA, head.SHA) {
@@ -228,50 +399,69 @@ func (s *Server) prepareManagedDraft(w http.ResponseWriter, r *http.Request, rep
 	if req.ReleaseID != "" && !req.MaintenanceTarget {
 		id, err := uuid.Parse(req.ReleaseID)
 		if err != nil {
-			api.JSONError(w, 400, "invalid release")
+			api.JSONError(w, http.StatusBadRequest, "invalid release")
 			return
 		}
 		release, err := s.queries.GetReleaseByID(ctx, id)
 		if err != nil || release == nil || release.RepoID != repo.ID || release.SnapshotID == nil {
-			api.JSONError(w, 409, "release has no exact shipped source snapshot")
+			api.JSONError(w, http.StatusConflict, "release has no exact shipped source snapshot")
 			return
 		}
 		snapshot, err := s.queries.GetSnapshotByID(ctx, *release.SnapshotID)
 		if err != nil || snapshot == nil {
-			api.JSONError(w, 409, "shipped source unavailable")
+			api.JSONError(w, http.StatusConflict, "shipped source unavailable")
 			return
 		}
 		ref, err := s.queries.GetRefByID(ctx, release.RefID)
 		if err != nil || ref == nil || ref.RepoID != repo.ID || snapshot.RefID != release.RefID {
-			api.JSONError(w, 409, "release source mismatch")
+			api.JSONError(w, http.StatusConflict, "release source mismatch")
 			return
 		}
 		base, source = snapshot.CommitSHA, "refs/tags/"+strings.TrimPrefix(ref.Name, "refs/tags/")
-		// Exact shipped source is deliberately not silently rebased onto a
-		// maintenance/default head. Download is valid; PR requires same base.
 	}
-	if !regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`).MatchString(base) {
-		api.JSONError(w, 409, "forge did not provide a full immutable commit")
+	if !managedLowerCommitSHA.MatchString(base) {
+		api.JSONError(w, http.StatusConflict, "forge did not provide a full immutable commit")
 		return
 	}
-	profile, err := config.ManagedExecutionFromEnv()
-	if err != nil || !profile.Enabled {
-		api.JSONError(w, 503, "managed Kubernetes workload profile is unavailable")
+	input := remediation.ManagedInput{Operation: "prepare", Profile: execCfg.Profile(), BaseSHA: base, Vulns: req.Vulns}
+	data, err := json.Marshal(input)
+	if err != nil {
+		api.JSONError(w, http.StatusBadRequest, "unable to encode remediation request")
 		return
 	}
-	input := remediation.ManagedInput{Operation: "prepare", Profile: profile.Profile(), BaseSHA: base, Vulns: req.Vulns}
-	data, _ := json.Marshal(input)
 	var creator *uuid.UUID
 	if user != nil {
 		creator = &user.ID
 	}
-	job, err := s.queries.CreateRemediationJob(ctx, store.RemediationJob{ID: uuid.New(), RepoID: repo.ID, BaseSHA: base, SourceRef: source, TargetBranch: target, Request: data, ExpiresAt: time.Now().Add(24 * time.Hour)}, creator)
+	job, err := s.queries.CreateRemediationJob(ctx, store.RemediationJob{
+		ID: uuid.New(), RepoID: repo.ID, BaseSHA: base, SourceRef: source, TargetBranch: target, Request: data, ExpiresAt: time.Now().Add(24 * time.Hour),
+	}, creator)
 	if err != nil {
-		api.JSONError(w, 500, "unable to persist remediation draft")
+		api.JSONError(w, http.StatusInternalServerError, "unable to persist remediation draft")
 		return
 	}
-	_ = s.queries.RecordRemediationEvent(ctx, job.ID, "prepare_requested", map[string]any{"creator": creator, "base_sha": base, "target": target, "expected_head_sha": req.ExpectedHeadSHA})
-	api.JSON(w, http.StatusAccepted, job)
+	_ = s.queries.RecordRemediationEvent(ctx, job.ID, "prepare_requested", map[string]any{
+		"creator": creator, "base_sha": base, "target": target, "expected_head_sha": req.ExpectedHeadSHA,
+	})
+	api.JSON(w, http.StatusAccepted, toManagedJobResponse(job))
+}
+
+func (s *Server) loadManagedJobByID(w http.ResponseWriter, r *http.Request, repoID uuid.UUID) (*store.RemediationJob, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "jobID"))
+	if err != nil {
+		api.JSONError(w, http.StatusNotFound, "draft not found")
+		return nil, false
+	}
+	job, err := s.queries.GetRemediationJob(r.Context(), repoID, id)
+	if err != nil || job == nil {
+		api.JSONError(w, http.StatusNotFound, "draft not found")
+		return nil, false
+	}
+	if !job.ExpiresAt.After(time.Now()) || job.State == "expired" {
+		api.JSONError(w, http.StatusGone, "draft expired; prepare again")
+		return nil, false
+	}
+	return job, true
 }
 
 func (s *Server) managedLoadJob(w http.ResponseWriter, r *http.Request, mutation bool) (*store.Organization, *store.Repository, *store.RemediationJob, bool) {
@@ -279,18 +469,8 @@ func (s *Server) managedLoadJob(w http.ResponseWriter, r *http.Request, mutation
 	if !ok {
 		return nil, nil, nil, false
 	}
-	id, err := uuid.Parse(chi.URLParam(r, "jobID"))
-	if err != nil {
-		api.JSONError(w, 404, "draft not found")
-		return nil, nil, nil, false
-	}
-	job, err := s.queries.GetRemediationJob(r.Context(), repo.ID, id)
-	if err != nil || job == nil {
-		api.JSONError(w, 404, "draft not found")
-		return nil, nil, nil, false
-	}
-	if !job.ExpiresAt.After(time.Now()) || job.State == "expired" {
-		api.JSONError(w, http.StatusGone, "draft expired; prepare again")
+	job, ok := s.loadManagedJobByID(w, r, repo.ID)
+	if !ok {
 		return nil, nil, nil, false
 	}
 	return org, repo, job, true
@@ -298,7 +478,7 @@ func (s *Server) managedLoadJob(w http.ResponseWriter, r *http.Request, mutation
 
 // handleRemediationJob returns repository-authorized durable job state.
 // @Summary      Get a managed remediation draft
-// @Description  Poll for preparation/generation phases, normalized modules, unavailable reasons and verified artifact summaries. Only state=ready permits download/publication; artifact presence alone is insufficient. Patch bytes, complete publication files, storage keys and leases are not exposed. Expired drafts return 410.
+// @Description  Returns preparation/generation status, discovered units, and verified artifact summaries.
 // @Tags         remediation
 // @Produce      json
 // @Security     BearerAuth
@@ -314,13 +494,7 @@ func (s *Server) handleRemediationJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	api.JSON(w, 200, job)
-}
-
-type managedSelection struct {
-	ID             string                      `json:"id"`
-	UpgradeLevel   string                      `json:"upgrade_level"`
-	VersionTargets []remediation.VersionTarget `json:"version_targets,omitempty"`
+	api.JSON(w, http.StatusOK, toManagedJobResponse(job))
 }
 
 func selectManagedUnits(result remediation.ManagedResult, selections []managedSelection) ([]remediation.Unit, error) {
@@ -333,7 +507,7 @@ func selectManagedUnits(result remediation.ManagedResult, selections []managedSe
 			units[module.Unit.ID] = *module.Unit
 		}
 	}
-	var selected []remediation.Unit
+	selected := make([]remediation.Unit, 0, len(selections))
 	seen := map[string]bool{}
 	for _, selection := range selections {
 		unit, ok := units[selection.ID]
@@ -342,6 +516,19 @@ func selectManagedUnits(result remediation.ManagedResult, selections []managedSe
 		}
 		if !slices.Contains([]string{"patch", "minor", "major"}, selection.UpgradeLevel) {
 			return nil, errors.New("invalid upgrade policy")
+		}
+		if len(selection.VersionTargets) > 50 {
+			return nil, errors.New("too many version targets")
+		}
+		seenTargets := make(map[string]bool, len(selection.VersionTargets))
+		for _, vt := range selection.VersionTargets {
+			if vt.Name == "" || len(vt.Name) > 256 || strings.ContainsAny(vt.Name, "\x00\r\n\t ") || seenTargets[vt.Name] {
+				return nil, errors.New("invalid or duplicate version target package")
+			}
+			if vt.Mode == "" || len(vt.Mode) > 32 || len(vt.Version) > 128 || strings.ContainsAny(vt.Mode+vt.Version, "\x00\r\n\t ") {
+				return nil, errors.New("invalid version target mode or version")
+			}
+			seenTargets[vt.Name] = true
 		}
 		unit.UpgradeLevel, unit.VersionTargets = selection.UpgradeLevel, selection.VersionTargets
 		selected = append(selected, unit)
@@ -352,7 +539,7 @@ func selectManagedUnits(result remediation.ManagedResult, selections []managedSe
 
 // handleRemediationGenerate enqueues an explicitly selected draft revision.
 // @Summary      Generate and verify selected remediation units
-// @Description  Requires an enabled matching Kubernetes controller, write authorization and vulnerabilities:write. Returns 503 without enqueue when execution is unavailable. Select server-discovered unit IDs, patch/minor/major ceilings and optional exact/cached-Gossip targets. Paths, hashes, source identity and profile remain server-owned; changed profiles require new preparation. Verification/relock failure never produces a ready artifact.
+// @Description  Selects server-discovered unit IDs and upgrade ceilings to run isolated candidate generation and verification.
 // @Tags         remediation
 // @Accept       json
 // @Produce      json
@@ -370,69 +557,62 @@ func (s *Server) handleRemediationGenerate(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !s.requireManagedExecution(w, r) {
+	execCfg, ok := s.requireManagedExecution(w, r)
+	if !ok {
 		return
 	}
-	s.generateManagedDraft(w, r, repo, job)
-}
-
-// generateManagedDraft keeps source, units and profile server-owned.
-func (s *Server) generateManagedDraft(w http.ResponseWriter, r *http.Request, repo *store.Repository, job *store.RemediationJob) {
 	var req ManagedRemediationGenerateRequest
 	if !decodeManaged(w, r, &req) {
 		return
 	}
 	var result remediation.ManagedResult
 	if json.Unmarshal(job.Result, &result) != nil {
-		api.JSONError(w, 409, "draft has no normalized modules")
+		api.JSONError(w, http.StatusConflict, "draft has no normalized modules")
 		return
 	}
 	units, err := selectManagedUnits(result, req.Units)
 	if err != nil {
-		api.JSONError(w, 400, err.Error())
+		api.JSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// Refuse a stale maintenance/default target before costly execution.
 	if job.SourceRef == job.TargetBranch {
 		ctx, provider, live, err := s.managedLiveTarget(r.Context(), repo)
 		if err != nil {
-			api.JSONError(w, 409, "repository identity unavailable")
+			api.JSONError(w, http.StatusConflict, "repository identity unavailable")
 			return
 		}
 		head, err := provider.GetBranch(ctx, live.Owner, live.Name, job.TargetBranch)
 		if err != nil || head == nil || head.SHA != job.BaseSHA {
-			api.JSONError(w, 409, "target head moved; prepare a new draft")
+			api.JSONError(w, http.StatusConflict, "target head moved; prepare a new draft")
 			return
 		}
 	}
-	profile, err := config.ManagedExecutionFromEnv()
-	if err != nil || !profile.Enabled {
-		api.JSONError(w, 503, "managed Kubernetes workload profile is unavailable")
-		return
-	}
 	var prepared remediation.ManagedInput
-	if json.Unmarshal(job.Request, &prepared) != nil || prepared.Profile != profile.Profile() {
-		api.JSONError(w, 409, "managed workload profile changed; prepare a new draft")
+	if json.Unmarshal(job.Request, &prepared) != nil || prepared.Profile != execCfg.Profile() {
+		api.JSONError(w, http.StatusConflict, "managed workload profile changed; prepare a new draft")
 		return
 	}
 	input := remediation.ManagedInput{Operation: "generate", Profile: prepared.Profile, BaseSHA: job.BaseSHA, Units: units}
 	data, _ := json.Marshal(input)
 	updated, err := s.queries.SelectRemediationUnits(r.Context(), repo.ID, job.ID, req.Revision, data)
 	if errors.Is(err, store.ErrRemediationConflict) {
-		api.JSONError(w, 409, "draft revision or phase changed; refresh")
+		api.JSONError(w, http.StatusConflict, "draft revision or phase changed; refresh")
 		return
 	}
 	if err != nil {
-		api.JSONError(w, 500, "unable to enqueue generation")
+		api.JSONError(w, http.StatusInternalServerError, "unable to enqueue generation")
 		return
 	}
-	_ = s.queries.RecordRemediationEvent(r.Context(), job.ID, "generate_requested", map[string]any{"revision": updated.Revision, "selected_units": len(units), "total_units": len(result.Modules)})
-	api.JSON(w, 202, updated)
+	_ = s.queries.RecordRemediationEvent(r.Context(), job.ID, "generate_requested", map[string]any{
+		"revision": updated.Revision, "selected_units": len(units), "total_units": len(result.Modules),
+	})
+	api.JSON(w, http.StatusAccepted, toManagedJobResponse(updated))
 }
 
 // handleRemediationCancel revokes a draft's claim and schedules private cleanup.
 // @Summary      Cancel a managed remediation draft
-// @Description  Requires write authorization and vulnerabilities:write. Revokes the job lease, fences active workloads and schedules private cleanup. The Kubernetes controller reconciles cleanup/expiry. Serialized publication finishes before cancellation takes effect; previously published branches/PRs are not deleted. No request body is required.
+// @Description  Revokes any active claim, cancels the draft, and deletes stored private artifacts.
 // @Tags         remediation
 // @Produce      json
 // @Security     BearerAuth
@@ -441,26 +621,40 @@ func (s *Server) generateManagedDraft(w http.ResponseWriter, r *http.Request, re
 // @Param        repoSlug path string true "Repository slug"
 // @Param        jobID path string true "Managed draft UUID"
 // @Success      200 {object} api.Response{data=ManagedRemediationCancelResponse}
-// @Failure      401,403,404,410,500 {object} api.Response
+// @Failure      401,403,404,409,410,500 {object} api.Response
 // @Router       /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/cancel [post]
 func (s *Server) handleRemediationCancel(w http.ResponseWriter, r *http.Request) {
 	_, repo, job, ok := s.managedLoadJob(w, r, true)
 	if !ok {
 		return
 	}
-	if _, err := s.queries.CancelRemediationJob(r.Context(), repo.ID, job.ID); err != nil {
-		api.JSONError(w, 500, "unable to cancel draft")
+	cancelled, artifactKey, err := s.queries.CancelRemediationJob(r.Context(), repo.ID, job.ID)
+	if errors.Is(err, store.ErrRemediationConflict) {
+		api.JSONError(w, http.StatusConflict, "draft publication is in progress; retry shortly")
 		return
 	}
-	if job.ArtifactKey != "" {
-		_ = s.queries.ScheduleRemediationArtifactCleanup(r.Context(), job.ArtifactKey)
-		_ = s.objStore.Delete(r.Context(), job.ArtifactKey)
+	if err != nil {
+		api.JSONError(w, http.StatusInternalServerError, "unable to cancel draft")
+		return
+	}
+	if !cancelled {
+		api.JSONError(w, http.StatusConflict, "draft is already closed")
+		return
+	}
+	if artifactKey != "" {
+		_ = s.queries.ScheduleRemediationArtifactCleanup(r.Context(), artifactKey)
+		if s.objStore != nil {
+			_ = s.objStore.Delete(r.Context(), artifactKey)
+		}
 	}
 	_ = s.queries.RecordRemediationEvent(r.Context(), job.ID, "cancelled", nil)
-	api.JSON(w, 200, map[string]string{"state": "cancelled"})
+	api.JSON(w, http.StatusOK, ManagedRemediationCancelResponse{State: "cancelled"})
 }
 
 func (s *Server) managedArtifact(ctx context.Context, job *store.RemediationJob) (*remediation.ManagedResult, error) {
+	if s.objStore == nil {
+		return nil, errors.New("artifact storage is unavailable")
+	}
 	if job.State != "ready" || job.ArtifactKey == "" || !job.ExpiresAt.After(time.Now()) {
 		return nil, errors.New("verified artifact is not ready")
 	}
@@ -468,7 +662,7 @@ func (s *Server) managedArtifact(ctx context.Context, job *store.RemediationJob)
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	data, err := io.ReadAll(io.LimitReader(reader, remediation.MaxInputBytes+1))
 	if err != nil || len(data) > remediation.MaxInputBytes {
 		return nil, errors.New("invalid artifact size")
@@ -492,7 +686,7 @@ func (s *Server) managedArtifact(ctx context.Context, job *store.RemediationJob)
 
 // handleRemediationPatch downloads the verified patch without a JSON envelope.
 // @Summary      Download a verified dependency patch
-// @Description  Returns raw UTF-8 unified diff bytes as an attachment, not a JSON/base64 envelope. Requires current repository read authorization and vulnerabilities:read, ready state, unexpired storage and complete verification/digest checks. Errors use the standard JSON error envelope.
+// @Description  Returns raw UTF-8 unified diff bytes for a verified ready remediation draft.
 // @Tags         remediation
 // @Produce      text/x-diff,json
 // @Security     BearerAuth
@@ -512,7 +706,7 @@ func (s *Server) handleRemediationPatch(w http.ResponseWriter, r *http.Request) 
 	}
 	result, err := s.managedArtifact(r.Context(), job)
 	if err != nil {
-		api.JSONError(w, 409, "verified patch is not available")
+		api.JSONError(w, http.StatusConflict, "verified patch is not available")
 		return
 	}
 	w.Header().Set("Content-Type", "text/x-diff; charset=utf-8")
@@ -533,29 +727,30 @@ func managedOrgConsent(org *store.Organization) bool {
 
 // handleRemediationConsent updates explicit organization branch/PR consent.
 // @Summary      Set organization managed remediation consent
-// @Description  Organization-wide admin authorization and admin:write are required; a token restricted to one repository cannot grant organization consent. This consent alone does not grant caller/App write permissions or bypass operator maintenance allowlists.
+// @Description  Updates explicit organization-wide consent required before publishing remediation pull requests or maintenance branches.
 // @Tags         remediation
 // @Accept       json
 // @Produce      json
 // @Security     BearerAuth
 // @Param        provider path string true "Forge provider"
 // @Param        slug path string true "Organization slug"
-// @Param        repoSlug path string true "Repository authorization context"
 // @Param        payload body ManagedRemediationConsent true "Explicit consent state"
 // @Success      200 {object} api.Response{data=ManagedRemediationConsent}
 // @Failure      400,401,403,404,500 {object} api.Response
-// @Router       /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/consent [put]
+// @Router       /orgs/{provider}/{slug}/remediation/consent [put]
 func (s *Server) handleRemediationConsent(w http.ResponseWriter, r *http.Request) {
-	org, _, user, ok := s.loadAuthorizedRepoWithUser(w, r, true)
+	org, role, ok := s.loadOrgMembership(r, w)
 	if !ok {
 		return
 	}
-	if !s.enforceOrgWideCapability(w, r, apitoken.CapAdmin, apitoken.AccessWrite, org.Slug) {
+	if !s.requireOrgWideAccess(w, r, org.ID, role) {
 		return
 	}
-	access, err := s.principalRepoAccess(r, org.ID, "admin")
-	if err != nil || access.scoped {
+	if role != "admin" {
 		api.JSONError(w, http.StatusForbidden, "organization-wide admin authorization is required to consent")
+		return
+	}
+	if !s.enforceOrgWideCapability(w, r, apitoken.CapAdmin, apitoken.AccessWrite, org.Slug) {
 		return
 	}
 	var req ManagedRemediationConsent
@@ -563,17 +758,22 @@ func (s *Server) handleRemediationConsent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.queries.SetManagedRemediationConsent(r.Context(), org.ID, req.Enabled); err != nil {
-		api.JSONError(w, 500, "unable to save organization consent")
+		api.JSONError(w, http.StatusInternalServerError, "unable to save organization consent")
 		return
 	}
-	s.writeAuditLog(r, user, orgAuditID(org.ID), auditEntry{Action: audit.ActionConfigChange,
-		ResourceType: "organization", ResourceID: org.ID.String(), Context: map[string]any{"managed_remediation_pr_consent": req.Enabled}})
-	api.JSON(w, 200, map[string]bool{"enabled": req.Enabled})
+	user := UserFromContext(r.Context())
+	s.writeAuditLog(r, user, orgAuditID(org.ID), auditEntry{
+		Action:       audit.ActionConfigChange,
+		ResourceType: "organization",
+		ResourceID:   org.ID.String(),
+		Context:      map[string]any{"managed_remediation_pr_consent": req.Enabled},
+	})
+	api.JSON(w, http.StatusOK, ManagedRemediationConsent{Enabled: req.Enabled})
 }
 
 // handleRemediationPublish explicitly creates/reconciles a verified branch+PR.
 // @Summary      Publish a managed remediation pull request
-// @Description  Publishes only a ready, verified managed artifact at the reviewed revision; local-artifact upload is unsupported. Requires current admin authorization, vulnerabilities:write, organization consent, GitHub App propose tier and installation contents/PR write permissions. Rechecks immutable repository identity and pinned target head. Uses a complete Git tree/commit and deterministic hibou/ ref without force updates, then creates/reuses a PR with durable auditing. No merge, tag or release is performed.
+// @Description  Atomically commits verified dependency files to a deterministic hibou/ branch and opens or reconciles a pull request.
 // @Tags         remediation
 // @Accept       json
 // @Produce      json
@@ -587,24 +787,22 @@ func (s *Server) handleRemediationConsent(w http.ResponseWriter, r *http.Request
 // @Failure      400,401,403,404,409,410,500,503 {object} api.Response
 // @Router       /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/publish [post]
 func (s *Server) handleRemediationPublish(w http.ResponseWriter, r *http.Request) {
-	org, repo, _, ok := s.loadAuthorizedRepoWithUser(w, r, true)
+	org, repo, _, ok := s.managedAuthorized(w, r, true)
 	if !ok {
 		return
 	}
-	if !s.enforceTokenCapability(w, r, apitoken.CapVulnerabilities, apitoken.AccessWrite, org.Slug, repo.Slug) {
-		return
-	}
-	access, err := s.principalRepoAccess(r, org.ID, "admin")
-	if err != nil || access.repoRole("admin", repo.ID) != "admin" {
+	role, roleErr := s.principalOrgRole(r, org.ID)
+	access, accessErr := s.principalRepoAccess(r, org.ID, role)
+	if roleErr != nil || accessErr != nil || access.repoRole(role, repo.ID) != "admin" {
 		api.JSONError(w, http.StatusForbidden, "repository admin authorization is required to publish")
 		return
 	}
-	_, _, job, ok := s.managedLoadJob(w, r, true)
+	job, ok := s.loadManagedJobByID(w, r, repo.ID)
 	if !ok {
 		return
 	}
 	if !managedOrgConsent(org) {
-		api.JSONError(w, 403, "organization has not consented to managed remediation pull requests")
+		api.JSONError(w, http.StatusForbidden, "organization has not consented to managed remediation pull requests")
 		return
 	}
 	var req ManagedRemediationRevisionRequest
@@ -612,51 +810,208 @@ func (s *Server) handleRemediationPublish(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if req.Revision != job.Revision {
-		api.JSONError(w, 409, "draft revision changed")
+		api.JSONError(w, http.StatusConflict, "draft revision changed")
 		return
 	}
 	result, err := s.managedArtifact(r.Context(), job)
 	if err != nil {
-		api.JSONError(w, 409, "verified patch is not ready")
+		api.JSONError(w, http.StatusConflict, "verified patch is not ready")
 		return
 	}
 	ctx, provider, live, err := s.managedLiveTarget(r.Context(), repo)
 	if err != nil {
-		api.JSONError(w, 409, "repository forge identity unavailable")
+		api.JSONError(w, http.StatusConflict, "repository forge identity unavailable")
 		return
 	}
 	publisher, ok := provider.(forge.AtomicRemediationPublisher)
 	if !ok {
-		api.JSONError(w, 503, "atomic remediation publication is unavailable for this forge")
+		api.JSONError(w, http.StatusServiceUnavailable, "atomic remediation publication is unavailable for this forge")
 		return
 	}
 	branch, err := remediation.BranchName(job.TargetBranch, job.BaseSHA, result.Artifact.SHA256)
 	if err != nil {
-		api.JSONError(w, 409, "invalid target branch")
+		api.JSONError(w, http.StatusConflict, "invalid target branch")
 		return
 	}
+
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	var published *forge.PullRequest
-	err = s.queries.WithRemediationPublication(ctx, repo.ID, job.ID, req.Revision, func(locked *store.RemediationJob) error {
-		currentOrg, err := s.queries.GetOrganizationByID(ctx, org.ID)
-		if err != nil || currentOrg == nil || !managedOrgConsent(currentOrg) {
-			return errors.New("organization consent was revoked")
-		}
-		if locked.ArtifactKey != job.ArtifactKey {
-			return store.ErrRemediationConflict
-		}
-		published, err = publisher.PublishRemediation(ctx, live.Owner, live.Name, forge.AtomicRemediationRequest{
-			BaseSHA: job.BaseSHA, Target: job.TargetBranch, Branch: branch, ArtifactSHA: result.Artifact.SHA256, Files: result.Files,
-			Audit: func(action string, detail any) error {
-				return s.queries.RecordRemediationEvent(ctx, job.ID, action, detail)
-			},
-		})
-		return err
-	})
+	locked, leaseToken, err := s.queries.ClaimRemediationPublication(ctx, repo.ID, job.ID, req.Revision, 2*time.Minute)
 	if err != nil {
-		api.JSONError(w, 409, "publication refused or incomplete; retry reconciles without overwriting existing commits: "+err.Error())
+		if errors.Is(err, store.ErrRemediationConflict) {
+			api.JSONError(w, http.StatusConflict, "draft is unavailable or another publication is already in progress")
+			return
+		}
+		api.JSONError(w, http.StatusInternalServerError, "unable to acquire publication lease")
 		return
 	}
-	api.JSON(w, 200, published)
+	defer func() {
+		releaseCtx, releaseCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer releaseCancel()
+		if relErr := s.queries.ReleaseRemediationPublication(releaseCtx, job.ID, leaseToken); relErr != nil {
+			s.log.Error().Err(relErr).Str("job_id", job.ID.String()).Msg("release remediation publication lease")
+		}
+	}()
+
+	currentOrg, err := s.queries.GetOrganizationByID(ctx, org.ID)
+	if err != nil || currentOrg == nil || !managedOrgConsent(currentOrg) {
+		api.JSONError(w, http.StatusForbidden, "organization consent was revoked")
+		return
+	}
+	if locked.ArtifactKey != job.ArtifactKey {
+		api.JSONError(w, http.StatusConflict, "draft artifact changed; refresh")
+		return
+	}
+
+	published, err := publisher.PublishRemediation(ctx, live.Owner, live.Name, forge.AtomicRemediationRequest{
+		BaseSHA:           job.BaseSHA,
+		Target:            job.TargetBranch,
+		Branch:            branch,
+		ArtifactSHA:       result.Artifact.SHA256,
+		ExpectedCommitSHA: locked.PublishedCommitSHA,
+		Files:             result.Files,
+		Audit: func(action string, detail any) error {
+			return s.queries.RecordRemediationEvent(ctx, job.ID, action, detail)
+		},
+		RecordCommitSHA: func(cbCtx context.Context, commitSHA string) error {
+			return s.queries.RecordRemediationPublishedCommit(cbCtx, job.ID, leaseToken, commitSHA)
+		},
+	})
+	if err != nil {
+		s.log.Warn().Err(err).Str("job_id", job.ID.String()).Msg("remediation publication failed")
+		api.JSONError(w, http.StatusConflict, "publication refused or incomplete; retry reconciles without overwriting existing commits")
+		return
+	}
+	api.JSON(w, http.StatusOK, published)
+}
+
+// managedMatch uses stored advisories and cached package signals without
+// triggering live external package-policy lookups in mirror-only deployments.
+func (s *Server) managedMatch(repo *store.Repository) remediation.MatchPackages {
+	return func(ctx context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
+		if s.advisoryScanner == nil || s.queries == nil {
+			return nil, remediation.ErrAdvisoryEvidence
+		}
+		org, err := s.queries.GetOrganizationByID(ctx, repo.OrgID)
+		if err != nil || org == nil {
+			return nil, remediation.ErrAdvisoryEvidence
+		}
+		cfg, resolved, err := s.loadBoundRepoConfig(ctx, repo)
+		if err != nil || !resolved {
+			return nil, errors.New("bound repository policy unavailable")
+		}
+		policy := s.policyFor(org, cfg)
+		freshFor := s.cfg.DepsDev.Interval
+		if freshFor <= 0 {
+			freshFor = 24 * time.Hour
+		}
+		evaluator := packagepolicy.New(s.queries, packagepolicy.Options{
+			FreshFor:           freshFor,
+			InstanceNamespaces: s.cfg.DepsDev.PrivateNamespaces,
+		})
+		decisions, err := evaluator.Evaluate(ctx, packagepolicy.Request{OrgID: org.ID, RepoID: &repo.ID, Purls: purls, Policy: policy})
+		if err != nil {
+			return nil, err
+		}
+		byPurl := make(map[string]packagepolicy.Decision, len(decisions))
+		for _, decision := range decisions {
+			byPurl[decision.Purl] = decision
+		}
+		matches, err := s.advisoryScanner.MatchPurls(ctx, purls)
+		if err != nil {
+			return nil, err
+		}
+
+		var ids []uuid.UUID
+		seenIDs := map[uuid.UUID]struct{}{}
+		for _, match := range matches {
+			for _, advisory := range match.Advisories {
+				if _, seen := seenIDs[advisory.AdvisoryID]; !seen {
+					seenIDs[advisory.AdvisoryID] = struct{}{}
+					ids = append(ids, advisory.AdvisoryID)
+				}
+			}
+		}
+		ranges := map[uuid.UUID][]advisorydb.Range{}
+		if len(ids) > 0 {
+			rows, err := s.queries.ListAffectedRangesByAdvisoryIDs(ctx, ids)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range rows {
+				ranges[row.AdvisoryID] = append(ranges[row.AdvisoryID], exportedAffectedRange(row))
+			}
+		}
+		signals, err := s.queries.GetPackageSignalsByPurls(ctx, purls)
+		if err != nil {
+			return nil, err
+		}
+
+		hasVEX := false
+		if len(ids) > 0 {
+			statements, err := s.queries.ListVEXStatementsByOrg(ctx, dbgen.ListVEXStatementsByOrgParams{
+				OrgID: org.ID, Limit: 1, Offset: 0,
+			})
+			if err != nil {
+				return nil, err
+			}
+			hasVEX = len(statements) > 0
+		}
+		type vexCacheKey struct {
+			advisoryID uuid.UUID
+			purl       string
+		}
+		vexCache := map[vexCacheKey]string{}
+
+		namespaces := append(append([]string(nil), s.cfg.DepsDev.PrivateNamespaces...), policy.PrivateNamespaces...)
+		result := make([]remediation.AdvisoryMatch, 0, len(matches))
+		for _, match := range matches {
+			private := depsdev.IsPrivate(match.Purl, namespaces)
+			decision, exists := byPurl[match.Purl]
+			if !exists {
+				return nil, remediation.ErrAdvisoryEvidence
+			}
+			entry := remediation.AdvisoryMatch{
+				Purl:             match.Purl,
+				Supported:        match.Supported,
+				PrivateNamespace: &private,
+				Reason:           decision.Reason,
+				Advisories:       []remediation.MatchedAdvisory{},
+			}
+			if decision.Evaluated {
+				entry.Decision = decision.Decision
+			}
+			if row, ok := signals[match.Purl]; ok && time.Since(row.FetchedAt) >= 0 && time.Since(row.FetchedAt) <= freshFor {
+				entry.Signals = &remediation.MatchSignals{RecommendedVersion: row.RecommendedVersion, FetchedAt: row.FetchedAt}
+			}
+			for _, advisory := range match.Advisories {
+				var vexStatus string
+				if hasVEX {
+					k := vexCacheKey{advisoryID: advisory.AdvisoryID, purl: match.Purl}
+					if cached, ok := vexCache[k]; ok {
+						vexStatus = cached
+					} else {
+						vex, err := s.queries.GetEffectiveVEXStatus(ctx, dbgen.GetEffectiveVEXStatusParams{
+							OrgID:         org.ID,
+							RepoID:        uuid.NullUUID{UUID: repo.ID, Valid: true},
+							AdvisoryID:    advisory.AdvisoryID,
+							ComponentPurl: sql.NullString{String: match.Purl, Valid: true},
+						})
+						if err != nil && !errors.Is(err, sql.ErrNoRows) {
+							return nil, err
+						}
+						vexStatus = string(vex.Status)
+						vexCache[k] = vexStatus
+					}
+				}
+				entry.Advisories = append(entry.Advisories, remediation.MatchedAdvisory{
+					CanonicalID: advisory.CanonicalID,
+					VEXStatus:   vexStatus,
+					Ranges:      ranges[advisory.AdvisoryID],
+				})
+			}
+			result = append(result, entry)
+		}
+		return result, nil
+	}
 }

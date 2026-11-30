@@ -15,8 +15,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hibouhq/hibou/internal/remediation"
+	"github.com/hibouhq/hibou/internal/remediation/scalibrplan"
 	"github.com/hibouhq/hibou/internal/workload"
 )
+
+const workloadScratchDir = "/scratch"
 
 var workloadExecuteCmd = &cobra.Command{
 	Use: "workload-execute", Short: "Execute one fixed isolated remediation workload", Hidden: true,
@@ -26,10 +29,10 @@ var workloadExecuteCmd = &cobra.Command{
 		if os.Geteuid() == 0 {
 			return errors.New("workload execution requires a non-root identity")
 		}
-		if err := os.Setenv("TMPDIR", "/work"); err != nil {
+		if err := os.Setenv("TMPDIR", workloadScratchDir); err != nil {
 			return err
 		}
-		if err := os.Setenv("HOME", "/work"); err != nil {
+		if err := os.Setenv("HOME", workloadScratchDir); err != nil {
 			return err
 		}
 		transport, err := workload.NewWorkerTransport(
@@ -56,7 +59,7 @@ var workloadExecuteCmd = &cobra.Command{
 			return errors.New("invalid immutable workload input or operation")
 		}
 		sourceSHA := request.Input.BaseSHA
-		repository, syntheticSHA, cleanup, err := remediation.MaterializeManagedSnapshot(ctx, request.Snapshot, "/work")
+		repository, syntheticSHA, cleanup, err := remediation.MaterializeManagedSnapshot(ctx, request.Snapshot, workloadScratchDir)
 		if err != nil {
 			return err
 		}
@@ -85,11 +88,14 @@ var workloadExecuteCmd = &cobra.Command{
 			}
 			return matches, nil
 		}
-		registry := &http.Client{Transport: &workloadRegistryTransport{worker: transport}, Timeout: 45 * time.Second,
+		registry := &http.Client{
+			Transport: &workloadRegistryTransport{worker: transport},
+			Timeout:   45 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return errors.New("workload registry redirects are forbidden")
-			}}
-		result, err := remediation.ExecuteManaged(ctx, request.Input, repository, "/work", match, registry)
+			},
+		}
+		result, err := remediation.ExecuteManaged(ctx, request.Input, repository, workloadScratchDir, match, registry, scalibrplan.PlanNPMManifest)
 		if err != nil {
 			return err
 		}
@@ -120,6 +126,10 @@ func (t *workloadRegistryTransport) RoundTrip(req *http.Request) (*http.Response
 	if err != nil {
 		return nil, err
 	}
-	clone.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	if accept := req.Header.Get("Accept"); accept != "" {
+		clone.Header.Set("Accept", accept)
+	} else {
+		clone.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	}
 	return t.worker.RoundTrip(clone)
 }

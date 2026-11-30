@@ -5798,6 +5798,283 @@ const docTemplate = `{
                 }
             }
         },
+        "/orgs/{provider}/{slug}/remediation/consent": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Updates explicit organization-wide consent required before publishing remediation pull requests or maintenance branches.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remediation"
+                ],
+                "summary": "Set organization managed remediation consent",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Forge provider",
+                        "name": "provider",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Organization slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Explicit consent state",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.ManagedRemediationConsent"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/server.ManagedRemediationConsent"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/orgs/{provider}/{slug}/remediation/maintenance-settings": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Reads organization release-tag to maintenance-branch mappings and current creation readiness.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remediation"
+                ],
+                "summary": "Get explicit release-line maintenance mappings",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Forge provider",
+                        "name": "provider",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Organization slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/server.ManagedMaintenanceSettingsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Saves up to 50 explicit tag glob patterns and safe branch templates for organization maintenance branches.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remediation"
+                ],
+                "summary": "Configure explicit release-line maintenance mappings",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Forge provider",
+                        "name": "provider",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Organization slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Organization maintenance policy, separate from dependencies.branches",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.managedMaintenanceSettings"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/server.ManagedMaintenanceSettingsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/orgs/{provider}/{slug}/repos": {
             "get": {
                 "security": [
@@ -7968,7 +8245,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Reports opt-in Kubernetes execution readiness for the exact approved toolchain catalog/mirror and caller permissions. Repository constraints select a pinned profile per module. Historical single-profile controller heartbeats cannot enable it. No dependency tools run in the API process.",
+                "description": "Reports Kubernetes workload readiness, profile constraints, and caller permissions for dependency remediation and PR publication.",
                 "produces": [
                     "application/json"
                 ],
@@ -8045,304 +8322,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/orgs/{provider}/{slug}/repos/{repoSlug}/remediation/consent": {
-            "put": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Organization-wide admin authorization and admin:write are required; a token restricted to one repository cannot grant organization consent. This consent alone does not grant caller/App write permissions or bypass operator maintenance allowlists.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "remediation"
-                ],
-                "summary": "Set organization managed remediation consent",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Forge provider",
-                        "name": "provider",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Organization slug",
-                        "name": "slug",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Repository authorization context",
-                        "name": "repoSlug",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Explicit consent state",
-                        "name": "payload",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/server.ManagedRemediationConsent"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/api.Response"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/server.ManagedRemediationConsent"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    }
-                }
-            }
-        },
-        "/orgs/{provider}/{slug}/repos/{repoSlug}/remediation/maintenance-settings": {
-            "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Returns organization-owned tag patterns/target templates, current configuration authority, branch/PR consent and creation availability/reason. Requires repository visibility and vulnerabilities:read or admin:read. These mappings are distinct from dependency branch-inventory policy.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "remediation"
-                ],
-                "summary": "Get maintenance-target mapping settings",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Forge provider",
-                        "name": "provider",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Organization slug",
-                        "name": "slug",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Repository authorization context",
-                        "name": "repoSlug",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/api.Response"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/server.ManagedMaintenanceSettingsResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "503": {
-                        "description": "Service Unavailable",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    }
-                }
-            },
-            "put": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Requires organization-wide admin authorization and admin:write; repository-scoped admin tokens are insufficient. Saves at most 50 explicit tag globs and safe target templates using major/minor/patch/tag placeholders. allow_creation requires separate organization branch/PR consent, an operator allowlist and caller/App permissions; saving settings never creates a branch. Response contains settings, can_configure and branch_pr_consent.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "remediation"
-                ],
-                "summary": "Configure explicit release-line maintenance mappings",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Forge provider",
-                        "name": "provider",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Organization slug",
-                        "name": "slug",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Repository authorization context",
-                        "name": "repoSlug",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Organization maintenance policy, separate from dependencies.branches",
-                        "name": "payload",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/server.managedMaintenanceSettings"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/api.Response"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/server.ManagedMaintenanceSettingsResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    },
-                    "503": {
-                        "description": "Service Unavailable",
-                        "schema": {
-                            "$ref": "#/definitions/api.Response"
-                        }
-                    }
-                }
-            }
-        },
         "/orgs/{provider}/{slug}/repos/{repoSlug}/remediation/maintenance-targets": {
             "get": {
                 "security": [
@@ -8350,14 +8329,14 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Matches explicit organization tag patterns against the exact release snapshot/tag binding. Suggestions include live tag confirmation, existing branch head and tag-to-target ancestry evidence, with creation availability/reasons. Does not guess writes or create branches. Arbitrary manual existing-branch selection remains available.",
+                "description": "Evaluates declared organization mappings against live release tag and branch ancestry evidence.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "remediation"
                 ],
-                "summary": "Suggest mapped maintenance targets for a shipped release",
+                "summary": "List maintenance branch suggestions for a release",
                 "parameters": [
                     {
                         "type": "string",
@@ -8457,7 +8436,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Requires admin authorization, vulnerabilities:write, both organization consents, GitHub App propose/contents-write permission, and an operator creation allowlist (empty disables creation). Confirms the current mapping, release/snapshot/source tag/full SHA and live immutable repository/tag. Creates only a missing ref at the exact confirmed SHA; never updates, deletes, force-pushes or repoints an existing branch. Audited retries reconcile only the same source SHA with a prior durable intent. Does not generate a patch or publish a PR.",
+                "description": "Creates a missing maintenance branch at a confirmed release tag and source SHA after verifying consent, mappings, and operator allowlists.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8554,6 +8533,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/api.Response"
                         }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
                     }
                 }
             }
@@ -8565,7 +8550,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Requires an enabled matching Kubernetes controller, repository write authorization and vulnerabilities:write. Returns 503 without enqueue when execution is unavailable. Pins the workload profile and target branch or exact shipped snapshot. maintenance_target=true requires an explicit existing branch. Optional expected_head_sha must be a full 40- or 64-character hexadecimal branch-source SHA; it is not supported for exact shipped-release sources. No local patch/artifact upload is supported.",
+                "description": "Enqueues module discovery pinned to an existing target branch head or exact shipped release snapshot.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8679,7 +8664,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Poll for preparation/generation phases, normalized modules, unavailable reasons and verified artifact summaries. Only state=ready permits download/publication; artifact presence alone is insufficient. Patch bytes, complete publication files, storage keys and leases are not exposed. Expired drafts return 410.",
+                "description": "Returns preparation/generation status, discovered units, and verified artifact summaries.",
                 "produces": [
                     "application/json"
                 ],
@@ -8776,7 +8761,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Requires write authorization and vulnerabilities:write. Revokes the job lease, fences active workloads and schedules private cleanup. The Kubernetes controller reconciles cleanup/expiry. Serialized publication finishes before cancellation takes effect; previously published branches/PRs are not deleted. No request body is required.",
+                "description": "Revokes any active claim, cancels the draft, and deletes stored private artifacts.",
                 "produces": [
                     "application/json"
                 ],
@@ -8851,6 +8836,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/api.Response"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
                     "410": {
                         "description": "Gone",
                         "schema": {
@@ -8873,7 +8864,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Requires an enabled matching Kubernetes controller, write authorization and vulnerabilities:write. Returns 503 without enqueue when execution is unavailable. Select server-discovered unit IDs, patch/minor/major ceilings and optional exact/cached-Gossip targets. Paths, hashes, source identity and profile remain server-owned; changed profiles require new preparation. Verification/relock failure never produces a ready artifact.",
+                "description": "Selects server-discovered unit IDs and upgrade ceilings to run isolated candidate generation and verification.",
                 "consumes": [
                     "application/json"
                 ],
@@ -9000,7 +8991,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns raw UTF-8 unified diff bytes as an attachment, not a JSON/base64 envelope. Requires current repository read authorization and vulnerabilities:read, ready state, unexpired storage and complete verification/digest checks. Errors use the standard JSON error envelope.",
+                "description": "Returns raw UTF-8 unified diff bytes for a verified ready remediation draft.",
                 "produces": [
                     "text/x-diff",
                     "application/json"
@@ -9102,7 +9093,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Publishes only a ready, verified managed artifact at the reviewed revision; local-artifact upload is unsupported. Requires current admin authorization, vulnerabilities:write, organization consent, GitHub App propose tier and installation contents/PR write permissions. Rechecks immutable repository identity and pinned target head. Uses a complete Git tree/commit and deterministic hibou/ ref without force updates, then creates/reuses a PR with durable auditing. No merge, tag or release is performed.",
+                "description": "Atomically commits verified dependency files to a deterministic hibou/ branch and opens or reconciles a pull request.",
                 "consumes": [
                     "application/json"
                 ],
@@ -14333,7 +14324,6 @@ const docTemplate = `{
                     }
                 },
                 "patch": {
-                    "description": "Patch is always null in a job response. Download the raw UTF-8 unified\ndiff from GET /remediation/{jobID}/patch; it is not a JSON envelope.",
                     "type": "string",
                     "x-nullable": true
                 },
@@ -14484,11 +14474,9 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "expected_head_sha": {
-                    "description": "ExpectedHeadSHA is optional for branch-source drafts, must be a full\n40- or 64-character hexadecimal SHA, and returns 409 on a stale head.\nIt is rejected for exact shipped-release sources.",
                     "type": "string"
                 },
                 "maintenance_target": {
-                    "description": "MaintenanceTarget requires an explicit existing TargetBranch when true.",
                     "type": "boolean"
                 },
                 "release_id": {
@@ -16876,13 +16864,13 @@ const docTemplate = `{
                 "release_id": {
                     "type": "string"
                 },
-                "release_version": {
-                    "type": "string"
-                },
                 "sha": {
                     "type": "string"
                 },
                 "tag": {
+                    "type": "string"
+                },
+                "version": {
                     "type": "string"
                 }
             }

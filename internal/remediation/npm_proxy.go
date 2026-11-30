@@ -1,31 +1,324 @@
 package remediation
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"deps.dev/util/resolve"
+	"github.com/google/osv-scalibr/clients/datasource"
+	"github.com/google/osv-scalibr/clients/resolution"
+	purl "github.com/package-url/packageurl-go"
+	"github.com/tidwall/sjson"
 )
+
+var npmPackageName = regexp.MustCompile(`^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func validNPMName(name string) bool { return len(name) <= 214 && npmPackageName.MatchString(name) }
+
+var sjsonKeyEscaper = strings.NewReplacer(
+	"\\", "\\\\",
+	".", "\\.",
+	":", "\\:",
+	"*", "\\*",
+	"?", "\\?",
+	"@", "\\@",
+	"|", "\\|",
+	"#", "\\#",
+)
+
+func escapeSJSONKey(key string) string { return sjsonKeyEscaper.Replace(key) }
+
+// checkedNPMMetadata validates tarball origins in npm packument/version JSON
+// and rewrites dist.tarball URLs onto the local registry proxy (preserving
+// path) so native npm never bypasses the proxy to fetch tarballs directly.
+func checkedNPMMetadata(data []byte, proxyBaseURL string) ([]byte, error) {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, err
+	}
+	if versions, ok := document["versions"]; ok {
+		var entries map[string]json.RawMessage
+		if err := json.Unmarshal(versions, &entries); err != nil {
+			return nil, err
+		}
+		for version, entry := range entries {
+			checked, err := checkedNPMVersion(entry, proxyBaseURL)
+			if err != nil {
+				return nil, err
+			}
+			entries[version] = checked
+		}
+		encoded, err := json.Marshal(entries)
+		if err != nil {
+			return nil, err
+		}
+		document["versions"] = encoded
+		return json.Marshal(document)
+	}
+	return checkedNPMVersion(data, proxyBaseURL)
+}
+
+func checkedNPMVersion(data []byte, proxyBaseURL string) ([]byte, error) {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, err
+	}
+	if raw, ok := document["dist"]; ok {
+		var dist map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &dist); err != nil {
+			return nil, err
+		}
+		if encoded, ok := dist["tarball"]; ok {
+			var location string
+			if err := json.Unmarshal(encoded, &location); err != nil {
+				return nil, err
+			}
+			u, err := url.Parse(location)
+			if err != nil || u.Host != "registry.npmjs.org" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+				return nil, errors.New("registry tarball redirects outside the approved profile")
+			}
+			if proxyBaseURL != "" {
+				tarPath := strings.TrimPrefix(u.EscapedPath(), "/")
+				dist["tarball"], err = json.Marshal(strings.TrimSuffix(proxyBaseURL, "/") + "/" + tarPath)
+			} else {
+				u.Scheme = "https"
+				dist["tarball"], err = json.Marshal(u.String())
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		encoded, err := json.Marshal(dist)
+		if err != nil {
+			return nil, err
+		}
+		document["dist"] = encoded
+	}
+	return json.Marshal(document)
+}
+
+type namespaceGuardResolver struct {
+	resolve.Client
+	match   MatchPackages
+	mu      sync.Mutex
+	checked map[string]bool
+}
+
+func (c *namespaceGuardResolver) check(ctx context.Context, key resolve.PackageKey) error {
+	if key.System != resolve.NPM || !validNPMName(key.Name) {
+		return errors.New("unsupported registry ecosystem")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.checked[key.Name] {
+		return nil
+	}
+	p, err := purl.FromString("pkg:npm/" + key.Name + "@0.0.0")
+	if err != nil {
+		return err
+	}
+	if _, err := checkedMatches(ctx, c.match, []string{p.ToString()}); err != nil {
+		return fmt.Errorf("registry namespace approval: %w", err)
+	}
+	c.checked[key.Name] = true
+	return nil
+}
+
+func (c *namespaceGuardResolver) Version(ctx context.Context, k resolve.VersionKey) (resolve.Version, error) {
+	if err := c.check(ctx, k.PackageKey); err != nil {
+		return resolve.Version{}, err
+	}
+	return c.Client.Version(ctx, k)
+}
+func (c *namespaceGuardResolver) Versions(ctx context.Context, k resolve.PackageKey) ([]resolve.Version, error) {
+	if err := c.check(ctx, k); err != nil {
+		return nil, err
+	}
+	return c.Client.Versions(ctx, k)
+}
+func (c *namespaceGuardResolver) Requirements(ctx context.Context, k resolve.VersionKey) ([]resolve.RequirementVersion, error) {
+	if err := c.check(ctx, k.PackageKey); err != nil {
+		return nil, err
+	}
+	return c.Client.Requirements(ctx, k)
+}
+func (c *namespaceGuardResolver) MatchingVersions(ctx context.Context, k resolve.VersionKey) ([]resolve.Version, error) {
+	if err := c.check(ctx, k.PackageKey); err != nil {
+		return nil, err
+	}
+	return c.Client.MatchingVersions(ctx, k)
+}
 
 // npmRegistryProxy is job-scoped, not a persistent IDE daemon. It applies the
 // same namespace gate to native npm requests as to SCALIBR metadata lookups.
 type npmRegistryProxy struct {
 	URL     string
+	prefix  string
+	handler http.Handler
 	server  *http.Server
+	cleanup func()
 	mu      sync.Mutex
 	failure error
 }
 
-func startNPMProxy(ctx context.Context, match MatchPackages) (*npmRegistryProxy, error) {
-	return startNPMProxyWithClient(ctx, match, nil)
+func newNPMProxyHandler(ctx context.Context, prefix, proxyBaseURL string, match MatchPackages, upstream *http.Client) (*npmRegistryProxy, error) {
+	p := &npmRegistryProxy{URL: proxyBaseURL, prefix: prefix}
+	guard := &namespaceGuardResolver{match: match, checked: map[string]bool{}}
+	client := upstream
+	var transport *http.Transport
+	if client == nil {
+		transport = &http.Transport{
+			Proxy:             http.ProxyFromEnvironment,
+			DialContext:       (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout: 10 * time.Second, MaxIdleConnsPerHost: 4,
+		}
+		client = &http.Client{
+			Transport: transport, Timeout: 2 * time.Minute,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("registry redirects are not approved") },
+		}
+	}
+	p.cleanup = func() {
+		if transport != nil {
+			transport.CloseIdleConnections()
+		}
+	}
+	recordFailure := func(err error) {
+		if err == nil {
+			return
+		}
+		p.mu.Lock()
+		if p.failure == nil {
+			p.failure = err
+		}
+		p.mu.Unlock()
+	}
+	p.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, prefix) {
+			http.NotFound(w, r)
+			return
+		}
+		requestPath := "/" + strings.TrimPrefix(r.URL.Path, prefix)
+		escapedPath := "/" + strings.TrimPrefix(r.URL.EscapedPath(), prefix)
+		fail := func(err error, code int, fatal bool) {
+			if fatal {
+				recordFailure(err)
+			}
+			http.Error(w, "registry request could not be approved", code)
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			fail(errors.New("unexpected registry method"), http.StatusMethodNotAllowed, true)
+			return
+		}
+		if r.URL.IsAbs() || len(r.URL.Path) > 4096 || len(r.URL.RawQuery) > 4096 {
+			fail(errors.New("invalid registry request"), http.StatusBadRequest, true)
+			return
+		}
+		segments := strings.Split(strings.Trim(requestPath, "/"), "/")
+		if len(segments) == 0 || segments[0] == "" || strings.HasPrefix(segments[0], "-") {
+			fail(errors.New("unsupported registry request"), http.StatusBadRequest, true)
+			return
+		}
+		for _, s := range segments {
+			if s == "." || s == ".." || strings.ContainsAny(s, "\\\x00\r\n") {
+				fail(errors.New("invalid registry path"), http.StatusBadRequest, true)
+				return
+			}
+		}
+		name := segments[0]
+		if strings.HasPrefix(name, "@") {
+			if len(segments) < 2 {
+				fail(errors.New("incomplete scoped package"), http.StatusBadRequest, true)
+				return
+			}
+			name += "/" + segments[1]
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		stop := context.AfterFunc(r.Context(), cancel)
+		defer stop()
+		defer cancel()
+		if err := guard.check(requestCtx, resolve.PackageKey{System: resolve.NPM, Name: name}); err != nil {
+			fail(err, http.StatusForbidden, true)
+			return
+		}
+		target := &url.URL{Scheme: "https", Host: "registry.npmjs.org", Path: requestPath, RawPath: escapedPath, RawQuery: r.URL.RawQuery}
+		req, err := http.NewRequestWithContext(requestCtx, r.Method, target.String(), nil)
+		if err != nil {
+			fail(err, http.StatusBadRequest, true)
+			return
+		}
+		if !strings.Contains(requestPath, "/-/") {
+			req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+		}
+		// #nosec G704 -- fixed HTTPS registry origin, no redirects or forwarded credentials; only the approved package path varies.
+		resp, err := client.Do(req)
+		if err != nil {
+			fail(err, http.StatusBadGateway, true)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			http.NotFound(w, r)
+			return
+		}
+		if resp.StatusCode != http.StatusOK {
+			http.Error(w, "registry metadata or package unavailable", http.StatusBadGateway)
+			return
+		}
+		if r.Method == http.MethodHead {
+			if ct := resp.Header.Get("Content-Type"); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if !strings.Contains(requestPath, "/-/") {
+			data, err := io.ReadAll(io.LimitReader(resp.Body, MaxInputBytes+1))
+			if err != nil || len(data) > MaxInputBytes {
+				fail(errors.New("registry metadata exceeds the profile limit"), http.StatusBadGateway, true)
+				return
+			}
+			data, err = checkedNPMMetadata(data, p.URL)
+			if err != nil {
+				fail(err, http.StatusBadGateway, true)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := w.Write(data); err != nil {
+				recordFailure(err)
+			}
+			return
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.WriteHeader(http.StatusOK)
+		const tarballLimit = int64(128 << 20)
+		n, err := io.Copy(w, io.LimitReader(resp.Body, tarballLimit+1))
+		if err != nil {
+			recordFailure(err)
+		} else if n > tarballLimit {
+			recordFailure(errors.New("registry response exceeds the profile limit"))
+		}
+	})
+	return p, nil
 }
 
 func startNPMProxyWithClient(ctx context.Context, match MatchPackages, upstream *http.Client) (*npmRegistryProxy, error) {
@@ -34,147 +327,399 @@ func startNPMProxyWithClient(ctx context.Context, match MatchPackages, upstream 
 		return nil, err
 	}
 	prefix := "/" + rand.Text() + "/"
-	p := &npmRegistryProxy{URL: "http://" + listener.Addr().String() + prefix}
-	guard := &namespaceGuardResolver{match: match, checked: map[string]bool{}}
-	transport := &http.Transport{
-		Proxy:             http.ProxyFromEnvironment,
-		DialContext:       (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second,
-		IdleConnTimeout: time.Second, MaxIdleConnsPerHost: 4,
+	proxyURL := "http://" + listener.Addr().String() + prefix
+	p, err := newNPMProxyHandler(ctx, prefix, proxyURL, match, upstream)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
 	}
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("registry redirects are not approved") }}
-	if upstream != nil {
-		client = upstream
+	p.server = &http.Server{
+		Handler: p.handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
+		WriteTimeout: 5 * time.Minute, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, prefix) {
-			http.NotFound(w, r)
-			return
-		}
-		requestPath := "/" + strings.TrimPrefix(r.URL.Path, prefix)
-		fail := func(err error, code int) {
+	go func() {
+		if err := p.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			p.mu.Lock()
 			if p.failure == nil {
 				p.failure = err
 			}
 			p.mu.Unlock()
-			http.Error(w, "registry request could not be approved", code)
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			fail(errors.New("unexpected registry method"), http.StatusMethodNotAllowed)
-			return
-		}
-		if r.URL.IsAbs() || len(r.URL.Path) > 4096 || len(r.URL.RawQuery) > 4096 {
-			fail(errors.New("invalid registry request"), http.StatusBadRequest)
-			return
-		}
-		segments := strings.Split(strings.Trim(requestPath, "/"), "/")
-		if len(segments) == 0 || segments[0] == "" || strings.HasPrefix(segments[0], "-") {
-			fail(errors.New("unsupported registry request"), http.StatusBadRequest)
-			return
-		}
-		for _, s := range segments {
-			if s == "." || s == ".." || strings.ContainsAny(s, "\\\x00\r\n") {
-				fail(errors.New("invalid registry path"), http.StatusBadRequest)
-				return
-			}
-		}
-		name := segments[0]
-		if strings.HasPrefix(name, "@") {
-			if len(segments) < 2 {
-				fail(errors.New("incomplete scoped package"), http.StatusBadRequest)
-				return
-			}
-			name += "/" + segments[1]
-		}
-		requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		stop := context.AfterFunc(r.Context(), cancel)
-		defer stop()
-		defer cancel()
-		if err := guard.check(requestCtx, resolve.PackageKey{System: resolve.NPM, Name: name}); err != nil {
-			fail(err, http.StatusForbidden)
-			return
-		}
-		target := &url.URL{Scheme: "https", Host: "registry.npmjs.org", Path: requestPath, RawQuery: r.URL.RawQuery}
-		req, err := http.NewRequestWithContext(requestCtx, r.Method, target.String(), nil)
-		if err != nil {
-			fail(err, http.StatusBadRequest)
-			return
-		}
-		req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
-		// #nosec G704 -- fixed HTTPS registry origin, no redirects or forwarded credentials; only the approved package path varies.
-		resp, err := client.Do(req)
-		if err != nil {
-			fail(err, http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			fail(errors.New("registry metadata or package unavailable"), http.StatusBadGateway)
-			return
-		}
-		if r.Method == http.MethodHead {
-			w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		if !strings.Contains(requestPath, "/-/") {
-			data, err := io.ReadAll(io.LimitReader(resp.Body, MaxFileBytes+1))
-			if err != nil || len(data) > MaxFileBytes {
-				fail(errors.New("registry metadata exceeds the profile limit"), http.StatusBadGateway)
-				return
-			}
-			data, err = checkedNPMMetadata(data)
-			if err != nil {
-				fail(err, http.StatusBadGateway)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(data); err != nil {
-				p.mu.Lock()
-				if p.failure == nil {
-					p.failure = err
-				}
-				p.mu.Unlock()
-			}
-			return
-		}
-		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
-		w.WriteHeader(http.StatusOK)
-		limit := int64(MaxFileBytes)
-		if strings.Contains(requestPath, "/-/") {
-			limit = 128 << 20
-		}
-		n, err := io.Copy(w, io.LimitReader(resp.Body, limit))
-		if err != nil || n >= limit {
-			p.mu.Lock()
-			if p.failure == nil {
-				if err != nil {
-					p.failure = err
-				} else {
-					p.failure = errors.New("registry response exceeds the profile limit")
-				}
-			}
-			p.mu.Unlock()
-		}
-
-	})
-	p.server = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 16 << 10}
-	go func() {
-		if err := p.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			p.mu.Lock()
-			p.failure = err
-			p.mu.Unlock()
-		}
-		transport.CloseIdleConnections()
+		p.cleanup()
 	}()
 	return p, nil
 }
 
 func (p *npmRegistryProxy) close() error {
-	err := p.server.Close()
+	var err error
+	if p.server != nil {
+		err = p.server.Close()
+	} else if p.cleanup != nil {
+		p.cleanup()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return errors.Join(err, p.failure)
+}
+
+type NPMMirrorConfig struct {
+	URL       string
+	CAFile    string
+	TokenFile string
+}
+
+// NewNPMMirrorClient preserves npm identities while acquiring metadata/archives
+// only from one operator-approved HTTPS mirror. It has no public fallback.
+func NewNPMMirrorClient(cfg NPMMirrorConfig) (*http.Client, error) {
+	base, err := url.Parse(cfg.URL)
+	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil ||
+		base.RawQuery != "" || base.Fragment != "" || base.Hostname() == "registry.npmjs.org" ||
+		path.Clean(base.Path) != strings.TrimSuffix(base.Path, "/") && base.Path != "" && base.Path != "/" {
+		return nil, errors.New("an approved HTTPS npm mirror origin/path is required")
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.CAFile != "" {
+		ca, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		if !roots.AppendCertsFromPEM(ca) {
+			return nil, errors.New("npm mirror CA bundle contains no certificates")
+		}
+	}
+	transport := &http.Transport{
+		Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		ResponseHeaderTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 4,
+	}
+	return &http.Client{
+		Transport: &npmMirrorTransport{base: base, tokenFile: cfg.TokenFile, transport: transport},
+		Timeout:   2 * time.Minute, CheckRedirect: refuseJobRedirect,
+	}, nil
+}
+
+type npmMirrorTransport struct {
+	base      *url.URL
+	tokenFile string
+	transport http.RoundTripper
+}
+
+func (t *npmMirrorTransport) CloseIdleConnections() {
+	if transport, ok := t.transport.(interface{ CloseIdleConnections() }); ok {
+		transport.CloseIdleConnections()
+	}
+}
+
+func (t *npmMirrorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" || req.URL.Host != "registry.npmjs.org" || req.URL.User != nil ||
+		(req.Method != http.MethodGet && req.Method != http.MethodHead) {
+		return nil, errors.New("only canonical read-only npm identities may use the mirror")
+	}
+	clone := req.Clone(req.Context())
+	target := *t.base
+	target.Path = strings.TrimSuffix(target.Path, "/") + req.URL.Path
+	if escaped := req.URL.EscapedPath(); escaped != "" && escaped != req.URL.Path {
+		target.RawPath = strings.TrimSuffix(t.base.EscapedPath(), "/") + escaped
+	} else {
+		target.RawPath = ""
+	}
+	target.RawQuery = req.URL.RawQuery
+	clone.URL, clone.Host = &target, target.Host
+	clone.Header = make(http.Header)
+	if !strings.Contains(req.URL.Path, "/-/") {
+		clone.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	}
+	if t.tokenFile != "" {
+		token, err := os.ReadFile(t.tokenFile)
+		if err != nil {
+			return nil, err
+		}
+		value := strings.TrimSpace(string(token))
+		if value == "" || len(value) > 4096 || strings.ContainsAny(value, "\r\n\x00") {
+			return nil, errors.New("invalid npm mirror bearer credential")
+		}
+		clone.Header.Set("Authorization", "Bearer "+value)
+	}
+	resp, err := t.transport.RoundTrip(clone)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK || req.Method == http.MethodHead || strings.Contains(req.URL.Path, "/-/") {
+		return resp, nil
+	}
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxInputBytes+1))
+	closeErr := resp.Body.Close()
+	if readErr != nil || closeErr != nil {
+		return nil, errors.Join(readErr, closeErr)
+	}
+	if len(data) > MaxInputBytes {
+		return nil, errors.New("npm mirror metadata exceeds the profile limit")
+	}
+	data, err = normalizeMirrorMetadata(data, t.base)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	resp.ContentLength = int64(len(data))
+	resp.Header.Del("Content-Length")
+	resp.Header.Del("Content-Encoding")
+	return resp, nil
+}
+
+func normalizeMirrorMetadata(data []byte, base *url.URL) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if raw, ok := doc["versions"]; ok {
+		var versions map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &versions); err != nil {
+			return nil, err
+		}
+		for version, entry := range versions {
+			normalized, err := normalizeMirrorMetadata(entry, base)
+			if err != nil {
+				return nil, err
+			}
+			versions[version] = normalized
+		}
+		encoded, err := json.Marshal(versions)
+		if err != nil {
+			return nil, err
+		}
+		doc["versions"] = encoded
+	}
+	if raw, ok := doc["dist"]; ok {
+		var dist map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &dist); err != nil {
+			return nil, err
+		}
+		if encoded, ok := dist["tarball"]; ok {
+			var location string
+			if err := json.Unmarshal(encoded, &location); err != nil {
+				return nil, err
+			}
+			u, err := url.Parse(location)
+			if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+				return nil, errors.New("invalid npm mirror archive location")
+			}
+			prefix := strings.TrimSuffix(base.Path, "/") + "/"
+			switch {
+			case u.Scheme == "https" && u.Host == base.Host && strings.HasPrefix(u.Path, prefix):
+				rawTail := strings.TrimPrefix(u.EscapedPath(), strings.TrimSuffix(base.EscapedPath(), "/")+"/")
+				u.Scheme, u.Host = "https", "registry.npmjs.org"
+				u.Path = "/" + strings.TrimPrefix(u.Path, prefix)
+				if rawTail != "" && "/"+rawTail != u.Path {
+					u.RawPath = "/" + rawTail
+				} else {
+					u.RawPath = ""
+				}
+			case u.Host == "registry.npmjs.org" && (u.Scheme == "http" || u.Scheme == "https"):
+				u.Scheme = "https"
+			default:
+				return nil, errors.New("npm mirror returned an archive outside the approved origin/path")
+			}
+			dist["tarball"], err = json.Marshal(u.String())
+			if err != nil {
+				return nil, err
+			}
+		}
+		encoded, err := json.Marshal(dist)
+		if err != nil {
+			return nil, err
+		}
+		doc["dist"] = encoded
+	}
+	return json.Marshal(doc)
+}
+
+func publicNPMConfigAllowed(directory string) error {
+	for _, name := range []string{"npm_config_registry", "NPM_CONFIG_REGISTRY"} {
+		if os.Getenv(name) != "" {
+			return errors.New("registry environment override needs an approved profile")
+		}
+	}
+	config, err := datasource.LoadNPMRegistryConfig(directory)
+	if err != nil {
+		return err
+	}
+	if len(config.ScopeURLs) != 1 || strings.TrimRight(config.ScopeURLs[""], "/") != "https://registry.npmjs.org" {
+		return errors.New("custom registries require a separately approved profile; no public fallback was attempted")
+	}
+	return nil
+}
+
+var npmEnvMu sync.Mutex
+
+func publicNPMResolver(ctx context.Context, match MatchPackages, registryClient *http.Client) (resolve.Client, func() error, error) {
+	dir, err := os.MkdirTemp("", "hibou-npm-registry-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	if registryClient == nil {
+		if err := publicNPMConfigAllowed(dir); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+	}
+	proxy, err := startNPMProxyWithClient(ctx, match, registryClient)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".npmrc"), []byte("registry="+proxy.URL+"\n"), 0o600); err != nil {
+		_ = proxy.close()
+		cleanup()
+		return nil, nil, err
+	}
+	client, err := loadIsolatedNPMRegistryClient(dir, proxy.URL)
+	if err != nil {
+		_ = proxy.close()
+		cleanup()
+		return nil, nil, err
+	}
+	return client, func() error { err := proxy.close(); cleanup(); return err }, nil
+}
+
+func loadIsolatedNPMRegistryClient(dir, registryURL string) (resolve.Client, error) {
+	npmEnvMu.Lock()
+	defer npmEnvMu.Unlock()
+	restore := make(map[string]*string)
+	save := func(k string) {
+		if v, ok := os.LookupEnv(k); ok {
+			copyVal := v
+			restore[k] = &copyVal
+		} else {
+			restore[k] = nil
+		}
+	}
+	for _, k := range []string{"HOME", "NPM_CONFIG_USERCONFIG", "NPM_CONFIG_GLOBALCONFIG", "NPM_CONFIG_REGISTRY", "npm_config_registry"} {
+		save(k)
+	}
+	defer func() {
+		for k, v := range restore {
+			if v == nil {
+				_ = os.Unsetenv(k)
+			} else {
+				_ = os.Setenv(k, *v)
+			}
+		}
+	}()
+	_ = os.Setenv("HOME", dir)
+	_ = os.Setenv("NPM_CONFIG_USERCONFIG", filepath.Join(dir, ".npmrc"))
+	_ = os.Setenv("NPM_CONFIG_GLOBALCONFIG", os.DevNull)
+	_ = os.Setenv("NPM_CONFIG_REGISTRY", registryURL)
+	_ = os.Unsetenv("npm_config_registry")
+	return resolution.NewNPMRegistryClient(dir)
+}
+
+func approvedNPMLocation(location *url.URL, mirror string) bool {
+	if location == nil || location.Scheme != "https" || location.User != nil || location.RawQuery != "" || location.Fragment != "" {
+		return false
+	}
+	if location.Host == "registry.npmjs.org" {
+		return true
+	}
+	base, err := url.Parse(mirror)
+	return err == nil && base.Scheme == "https" && base.Host != "" && location.Host == base.Host &&
+		strings.HasPrefix(location.Path, strings.TrimSuffix(base.Path, "/")+"/")
+}
+
+func canonicalizeProxyLocations(root string, u Unit, registry, origin string) error {
+	sources := []string{registry}
+	if origin == "" {
+		origin = "https://registry.npmjs.org/"
+	} else {
+		sources = append(sources, "https://registry.npmjs.org/")
+	}
+	return rewriteNPMLocations(root, u.Lockfile, sources, origin)
+}
+
+func rewriteNPMLocations(root, lockfile string, sources []string, destination string) error {
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer fsRoot.Close()
+	data, err := fsRoot.ReadFile(lockfile)
+	if err != nil {
+		return err
+	}
+	var lock npmLock
+	if err := json.Unmarshal(data, &lock); err != nil {
+		return err
+	}
+	for location, p := range lock.Packages {
+		if location == "" {
+			continue
+		}
+		for _, source := range sources {
+			if source == "" {
+				continue
+			}
+			prefix := strings.TrimSuffix(source, "/") + "/"
+			if strings.HasPrefix(p.Resolved, prefix) {
+				updated, err := sjson.SetBytes(data, "packages."+escapeSJSONKey(location)+".resolved", strings.TrimSuffix(destination, "/")+"/"+strings.TrimPrefix(p.Resolved, prefix))
+				if err != nil {
+					return err
+				}
+				data = updated
+				break
+			}
+		}
+	}
+	return fsRoot.WriteFile(lockfile, data, 0o600)
+}
+
+// ManagedBrokerHandler is mounted behind a shared workload broker's per-attempt
+// authentication, UID binding, lease fencing and request budgets. It dispatches
+// directly to the in-process proxy handler without opening a localhost TCP port.
+func ManagedBrokerHandler(ctx context.Context, match MatchPackages, upstream *http.Client) (http.Handler, func() error, error) {
+	if match == nil || upstream == nil {
+		return nil, nil, errors.New("managed matching and approved mirror transport are required")
+	}
+	const prefix = "/registry/"
+	proxy, err := newNPMProxyHandler(ctx, prefix, "", match, upstream)
+	if err != nil {
+		return nil, nil, err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/match", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Purls []string `json:"purls"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&req) != nil || len(req.Purls) == 0 || len(req.Purls) > 5000 {
+			http.Error(w, "invalid identities", http.StatusBadRequest)
+			return
+		}
+		for _, identity := range req.Purls {
+			if len(identity) > 2048 || !strings.HasPrefix(identity, "pkg:npm/") {
+				http.Error(w, "npm identities required", http.StatusBadRequest)
+				return
+			}
+		}
+		result, err := match(r.Context(), req.Purls)
+		if err != nil {
+			http.Error(w, "authoritative matching unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(result)
+	})
+	mux.Handle(prefix, proxy.handler)
+	return mux, proxy.close, nil
+}
+
+func refuseJobRedirect(*http.Request, []*http.Request) error {
+	return errors.New("job broker redirects are forbidden")
 }

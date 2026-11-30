@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 
@@ -19,6 +21,77 @@ import (
 	"github.com/hibouhq/hibou/internal/store"
 	"github.com/hibouhq/hibou/internal/workload"
 )
+
+type tlsCertReloader struct {
+	certFile, keyFile string
+	log               zerolog.Logger
+	mu                sync.RWMutex
+	cert              *tls.Certificate
+	certMod, keyMod   time.Time
+}
+
+func newTLSCertReloader(certFile, keyFile string, log zerolog.Logger) (*tlsCertReloader, error) {
+	r := &tlsCertReloader{certFile: certFile, keyFile: keyFile, log: log}
+	if _, err := r.reload(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (r *tlsCertReloader) reload() (*tls.Certificate, error) {
+	cStat, err := os.Stat(r.certFile)
+	if err != nil {
+		return nil, err
+	}
+	kStat, err := os.Stat(r.keyFile)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := tls.LoadX509KeyPair(r.certFile, r.keyFile)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.cert = &pair
+	r.certMod = cStat.ModTime()
+	r.keyMod = kStat.ModTime()
+	r.mu.Unlock()
+	return &pair, nil
+}
+
+func (r *tlsCertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	cStat, cErr := os.Stat(r.certFile)
+	kStat, kErr := os.Stat(r.keyFile)
+	r.mu.RLock()
+	current, cMod, kMod := r.cert, r.certMod, r.keyMod
+	r.mu.RUnlock()
+	if cErr == nil && kErr == nil && current != nil && cStat.ModTime().Equal(cMod) && kStat.ModTime().Equal(kMod) {
+		return current, nil
+	}
+	if reloaded, err := r.reload(); err == nil {
+		return reloaded, nil
+	} else if current != nil {
+		r.log.Warn().Err(err).Msg("reload workload broker TLS certificate failed; retaining current certificate")
+		return current, nil
+	} else {
+		return nil, err
+	}
+}
+
+func newControllerBrokerHandler(broker http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.Handle("/v1/workloads/", broker)
+	return mux
+}
 
 var workloadControllerCmd = &cobra.Command{
 	Use: "workload-controller", Short: "Run the installation-managed Kubernetes workload controller", Hidden: true,
@@ -30,7 +103,7 @@ var workloadControllerCmd = &cobra.Command{
 			return err
 		}
 		log := newLogger(cfg)
-		if err := cfg.ValidateStartup(log); err != nil {
+		if err := cfg.ValidateController(log); err != nil {
 			return err
 		}
 		managed, err := config.ManagedExecutionFromEnv()
@@ -46,18 +119,6 @@ var workloadControllerCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		images := make(map[string]bool, len(managed.Profiles))
-		for _, profile := range managed.Profiles {
-			images[profile.Image] = true
-		}
-		if len(images) != len(workloadConfig.Images) {
-			return errors.New("workload image allowlist differs from the approved toolchain catalog")
-		}
-		for _, image := range workloadConfig.Images {
-			if !images[image] {
-				return errors.New("workload image allowlist differs from the approved toolchain catalog")
-			}
-		}
 		runner, err := workload.NewRunner(workloadConfig, client, broker)
 		if err != nil {
 			return err
@@ -71,7 +132,7 @@ var workloadControllerCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		srv, err := server.New(cfg, log, db, nil, nil, forges, nil)
+		srv, err := server.NewManagedControllerServer(cfg, log, db, forges)
 		if err != nil {
 			return err
 		}
@@ -86,16 +147,28 @@ var workloadControllerCmd = &cobra.Command{
 		if certFile == "" || keyFile == "" {
 			return errors.New("workload broker requires TLS certificate and private key files")
 		}
+		reloader, err := newTLSCertReloader(certFile, keyFile, log)
+		if err != nil {
+			return fmt.Errorf("load workload broker TLS keypair: %w", err)
+		}
 		brokerHTTP := &http.Server{
-			Addr: ":8443", Handler: broker, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute,
-			WriteTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
+			Addr:    ":8443",
+			Handler: newControllerBrokerHandler(broker),
+			TLSConfig: &tls.Config{
+				MinVersion:     tls.VersionTLS12,
+				GetCertificate: reloader.GetCertificate,
+			},
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       2 * time.Minute,
+			WriteTimeout:      2 * time.Minute,
+			IdleTimeout:       30 * time.Second,
+			MaxHeaderBytes:    16 << 10,
 		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		group, runCtx := errgroup.WithContext(ctx)
 		group.Go(func() error {
-			err := brokerHTTP.ListenAndServeTLS(certFile, keyFile)
+			err := brokerHTTP.ListenAndServeTLS("", "")
 			if errors.Is(err, http.ErrServerClosed) {
 				return nil
 			}

@@ -226,11 +226,13 @@ func (s *Server) handleMatchAdvisories(w http.ResponseWriter, r *http.Request) {
 
 	response := advisoryMatchResponse{Matches: make([]purlMatchResponse, 0, len(matches))}
 	response.Summary.Purls = len(matches)
+	var namespaces []string
+	if req.IncludeRanges {
+		namespaces = append(append([]string(nil), s.cfg.DepsDev.PrivateNamespaces...), s.policyFor(org, cfg).PrivateNamespaces...)
+	}
 	for _, match := range matches {
 		entry := purlMatchResponse{Purl: match.Purl, Supported: match.Supported, Advisories: []matchedAdvisoryResponse{}}
 		if req.IncludeRanges {
-			namespaces := append([]string(nil), s.cfg.DepsDev.PrivateNamespaces...)
-			namespaces = append(namespaces, s.policyFor(org, cfg).PrivateNamespaces...)
 			private := depsdev.IsPrivate(match.Purl, namespaces)
 			entry.PrivateNamespace = &private
 		}

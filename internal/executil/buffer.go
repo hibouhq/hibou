@@ -10,7 +10,9 @@ import (
 var ErrOutputLimit = errors.New("command output exceeds the configured limit")
 
 // Buffer does not embed bytes.Buffer: promoted ReadFrom/WriteString methods
-// would let io.Copy bypass the output limit.
+// would let io.Copy bypass the output limit. It is not concurrency-safe;
+// sharing it as both cmd.Stdout and cmd.Stderr relies on os/exec deduplicating
+// identical io.Writer values.
 type Buffer struct {
 	data    bytes.Buffer
 	limit   int

@@ -4,7 +4,8 @@
 # remain extensible. Runtime, image, CA and fixed tool versions are required
 # when enabling execution, with no raw security-context/environment overrides.
 workload:
-  enabled: false
+  admission:
+    create: true
   # Fixed single controller with Recreate rollout: broker sessions are in memory.
   # Replicas/autoscaling are intentionally not configurable; no shared-broker HA.
   namespace:
@@ -78,20 +79,18 @@ managedRemediation:
     caEnabled: false
   # Operator-approved offline images and exact preinstalled tools. Repository
   # requirements only select a catalog entry; they never supply images or paths.
-  # Required when both switches are enabled; no bootstrap/download or defaults.
+  # Required when managedRemediation.enabled=true; no bootstrap/download or defaults.
   profiles: []
   # - id: node22-npm11
   #   image: mirror.internal/workload@sha256:<64 lowercase hexadecimal characters>
   #   npmPath: /usr/local/bin/npm
   #   npmVersion: "11.0.0"
   #   nodePath: /usr/local/bin/node
-  #   nodeVersion: "22.0.0"
+  #   nodeVersion: "v22.0.0"
   #   toolPath: /usr/local/bin:/usr/bin:/bin
   # Create-only exception for explicit organization release mappings. Empty
   # disables maintenance creation. Standard path globs; never permits updates.
   maintenanceBranchAllowlist: []
-  # Managed execution is disabled pending approval/implementation of ADR-056.
-  # This is not an execution-enablement setting.
 
 hibou:
   image:

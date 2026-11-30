@@ -23,10 +23,28 @@ import (
 	"github.com/hibouhq/hibou/internal/workload"
 )
 
+// ManagedWorkloadRunner executes isolated remediation prepare/generate/verify jobs.
 type ManagedWorkloadRunner interface {
 	Ready(context.Context) error
 	Run(context.Context, workload.Request) (workload.Result, error)
 	Cleanup(context.Context) error
+}
+
+type permanentManagedError struct{ err error }
+
+func (e permanentManagedError) Error() string { return e.err.Error() }
+func (e permanentManagedError) Unwrap() error { return e.err }
+
+func permanentManaged(err error) error {
+	if err == nil {
+		return nil
+	}
+	return permanentManagedError{err: err}
+}
+
+func isPermanentManagedError(err error) bool {
+	var perm permanentManagedError
+	return errors.As(err, &perm)
 }
 
 // RunManagedController belongs to the separately deployed controller, never
@@ -48,6 +66,7 @@ func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloa
 		return err
 	}
 	defer registry.CloseIdleConnections()
+
 	id := uuid.New()
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -56,20 +75,32 @@ func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloa
 			s.log.Error().Err(err).Msg("remove Kubernetes remediation controller heartbeat")
 		}
 	}()
+
 	group, runCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
+		readyCheckTick := 0
 		for {
-			if err := runner.Ready(runCtx); err != nil {
-				return fmt.Errorf("kubernetes workload readiness: %w", err)
+			// Probe Kubernetes workload readiness every ~30s (and on tick 0) so
+			// routine heartbeats avoid hammering the API server while still
+			// withholding heartbeats whenever readiness drops.
+			ready := true
+			if readyCheckTick%3 == 0 {
+				if err := runner.Ready(runCtx); err != nil {
+					ready = false
+					s.log.Warn().Err(err).Msg("kubernetes workload readiness check failed")
+				}
 			}
-			if err := s.queries.HeartbeatRemediationController(runCtx, id, cfg.Profile()); err != nil {
-				return err
+			readyCheckTick++
+			if ready {
+				if err := s.queries.HeartbeatRemediationController(runCtx, id, cfg.Profile()); err != nil && runCtx.Err() == nil {
+					s.log.Warn().Err(err).Msg("remediation controller heartbeat failed")
+				}
 			}
 			select {
 			case <-runCtx.Done():
-				return runCtx.Err()
+				return nil
 			case <-ticker.C:
 			}
 		}
@@ -78,15 +109,15 @@ func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloa
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
-			if err := s.cleanupManagedArtifacts(runCtx); err != nil {
-				return err
+			if err := s.cleanupManagedArtifacts(runCtx); err != nil && runCtx.Err() == nil {
+				s.log.Warn().Err(err).Msg("managed remediation artifact cleanup failed")
 			}
-			if err := runner.Cleanup(runCtx); err != nil {
-				return err
+			if err := runner.Cleanup(runCtx); err != nil && runCtx.Err() == nil {
+				s.log.Warn().Err(err).Msg("managed workload runner cleanup failed")
 			}
 			select {
 			case <-runCtx.Done():
-				return runCtx.Err()
+				return nil
 			case <-ticker.C:
 			}
 		}
@@ -95,9 +126,11 @@ func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloa
 		for {
 			job, err := s.queries.ClaimRemediationJob(runCtx, uuid.New())
 			if err != nil {
-				return err
-			}
-			if job != nil {
+				if runCtx.Err() != nil {
+					return nil
+				}
+				s.log.Warn().Err(err).Msg("claim remediation job failed")
+			} else if job != nil {
 				if err := s.runManagedClaim(runCtx, runner, cfg, job, registry, jobTimeout); err != nil {
 					s.log.Error().Err(err).Str("job_id", job.ID.String()).Msg("managed Kubernetes remediation failed")
 				}
@@ -107,16 +140,12 @@ func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloa
 			select {
 			case <-runCtx.Done():
 				timer.Stop()
-				return runCtx.Err()
+				return nil
 			case <-timer.C:
 			}
 		}
 	})
-	err = group.Wait()
-	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-		return nil
-	}
-	return err
+	return group.Wait()
 }
 
 func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, registry *http.Client, jobTimeout time.Duration) (returnErr error) {
@@ -127,6 +156,7 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 	}
 	workCtx, cancel := context.WithTimeout(ctx, min(jobTimeout, time.Until(job.ExpiresAt)))
 	defer cancel()
+
 	renewDone := make(chan struct{})
 	go func() {
 		defer close(renewDone)
@@ -150,13 +180,23 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 	}()
 	defer func() { cancel(); <-renewDone }()
 	defer func() {
-		if returnErr != nil && ctx.Err() == nil {
-			finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer finishCancel()
-			_, finishErr := s.queries.FinishRemediationJob(finishCtx, job.ID, job.LeaseToken.UUID, "failed", json.RawMessage(`{}`), "", "Kubernetes remediation failed; inspect the controller audit/logs and prepare a new draft.")
-			returnErr = errors.Join(returnErr, finishErr)
+		if returnErr == nil || ctx.Err() != nil {
+			return
 		}
+		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer finishCancel()
+		if !isPermanentManagedError(returnErr) && job.Attempts < 3 {
+			requeued, requeueErr := s.queries.RequeueRemediationJob(finishCtx, job.ID, job.LeaseToken.UUID, "transient remediation failure; retrying")
+			if requeueErr == nil && requeued {
+				_ = s.queries.RecordRemediationEvent(finishCtx, job.ID, "requeued", map[string]any{"attempts": job.Attempts})
+				return
+			}
+			returnErr = errors.Join(returnErr, requeueErr)
+		}
+		_, finishErr := s.queries.FinishRemediationJob(finishCtx, job.ID, job.LeaseToken.UUID, "failed", json.RawMessage(`{}`), "", "Kubernetes remediation failed; inspect the controller audit/logs and prepare a new draft.")
+		returnErr = errors.Join(returnErr, finishErr)
 	}()
+
 	result, err := s.executeManagedClaim(workCtx, runner, cfg, job, registry)
 	if workCtx.Err() != nil {
 		return workCtx.Err()
@@ -164,12 +204,19 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 	if err != nil {
 		return err
 	}
+	if result == nil {
+		return permanentManaged(errors.New("managed remediation returned no result"))
+	}
+
 	state, key := "awaiting_selection", ""
 	if job.State == "generating" {
+		if result.Artifact == nil {
+			return permanentManaged(errors.New("verified generation returned no artifact"))
+		}
 		state = "ready"
 		payload, err := json.Marshal(result)
 		if err != nil || len(payload) > remediation.MaxInputBytes {
-			return errors.New("verified private artifact exceeds storage limits")
+			return permanentManaged(errors.New("verified private artifact exceeds storage limits"))
 		}
 		key = "remediation/" + job.RepoID.String() + "/" + job.ID.String() + "/" + job.LeaseToken.UUID.String() + ".json"
 		if err := s.queries.RegisterRemediationArtifact(workCtx, key, job.ID, job.ExpiresAt); err != nil {
@@ -181,9 +228,10 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 		result.Files = nil
 		result.Artifact.Patch = nil
 	}
+
 	data, err := json.Marshal(result)
 	if err != nil {
-		return err
+		return permanentManaged(err)
 	}
 	ok, err := s.queries.FinishRemediationJob(workCtx, job.ID, job.LeaseToken.UUID, state, data, key, "")
 	if err != nil || !ok {
@@ -202,27 +250,30 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, registry *http.Client) (*remediation.ManagedResult, error) {
 	var input remediation.ManagedInput
 	if err := json.Unmarshal(job.Request, &input); err != nil {
-		return nil, err
+		return nil, permanentManaged(err)
 	}
 	if input.BaseSHA != job.BaseSHA || input.Profile != cfg.Profile() {
-		return nil, errors.New("managed source/profile changed; prepare a new draft")
+		return nil, permanentManaged(errors.New("managed source/profile changed; prepare a new draft"))
 	}
 	input.Profiles = cfg.Profiles
 	input.Tool.RegistryOrigin = cfg.RegistryURL
+
 	repo, err := s.queries.GetRepositoryByID(ctx, job.RepoID)
 	if err != nil || repo == nil {
-		return nil, errors.New("managed repository unavailable")
+		return nil, permanentManaged(errors.New("managed repository unavailable"))
 	}
 	scratch, err := os.MkdirTemp("", "hibou-controller-")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
+
 	checkout, err := s.managedCheckout(ctx, repo, job, scratch)
 	if err != nil {
 		return nil, err
 	}
 	defer checkout.Close()
+
 	snapshot, err := remediation.CaptureManagedSnapshot(ctx, checkout.Dir, job.BaseSHA)
 	if err != nil {
 		return nil, err
@@ -232,16 +283,16 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 		return remediation.PrepareManagedModules(ctx, checkout.Dir, input, snapshot, match)
 	}
 	if job.State != "generating" || input.Operation != "generate" {
-		return nil, errors.New("managed job is not an executable generation claim")
+		return nil, permanentManaged(errors.New("managed job is not an executable generation claim"))
 	}
 	if len(input.Units) == 0 || len(input.Units) > remediation.MaxUnits {
-		return nil, errors.New("managed generation requires bounded selected units")
+		return nil, permanentManaged(errors.New("managed generation requires bounded selected units"))
 	}
 	profiles := make([]toolchain.Profile, len(input.Units))
 	for i, unit := range input.Units {
 		profiles[i], err = remediation.ValidateUnitToolchain(snapshot, unit, cfg.Profiles)
 		if err != nil {
-			return nil, err
+			return nil, permanentManaged(err)
 		}
 	}
 	parts := make([]*remediation.ManagedResult, 0, len(input.Units))
@@ -256,15 +307,7 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 		parts = append(parts, part)
 	}
 	if _, _, _, err := s.managedLiveTarget(ctx, repo); err != nil {
-		return nil, err
-	}
-	for i, unit := range input.Units {
-		single := input
-		single.Units = []remediation.Unit{unit}
-		backend := remediation.NPMBackend{Tool: remediation.ProfileTool(profiles[i], cfg.RegistryURL), Match: match}
-		if err := remediation.VerifyManagedCandidate(ctx, checkout.Dir, single, parts[i], backend, false); err != nil {
-			return nil, err
-		}
+		return nil, permanentManaged(err)
 	}
 	return remediation.MergeManagedResults(ctx, checkout.Dir, input, parts)
 }
@@ -274,7 +317,7 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 	var err error
 	snapshot, err = remediation.SelectManagedSnapshot(snapshot, input.Units)
 	if err != nil {
-		return nil, err
+		return nil, permanentManaged(err)
 	}
 	handler, closeBroker, err := remediation.ManagedBrokerHandler(ctx, match, registry)
 	if err != nil {
@@ -285,10 +328,11 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 			s.log.Error().Err(err).Str("job_id", job.ID.String()).Msg("close managed registry broker")
 		}
 	}()
+
 	request := remediation.ManagedWorkload{Input: input, Snapshot: snapshot}
 	payload, err := json.Marshal(request)
 	if err != nil {
-		return nil, err
+		return nil, permanentManaged(err)
 	}
 	run := workload.Request{
 		ID: fmt.Sprintf("%s-%d", job.ID, index), Fence: job.LeaseToken.UUID.String(), Class: workload.ClassRemediation, Image: profile.Image, Input: payload, Handler: handler,
@@ -304,20 +348,20 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 	if err := json.Unmarshal(completed.Output, &result); err != nil {
 		return nil, err
 	}
-	backend := remediation.NPMBackend{Tool: input.Tool, Match: match}
-	if err := remediation.VerifyManagedCandidate(ctx, repository, input, &result, backend, false); err != nil {
-		return nil, err
+	if result.Artifact == nil {
+		return nil, permanentManaged(errors.New("managed generator returned no candidate artifact"))
 	}
 	if err := s.queries.RecordRemediationEvent(ctx, job.ID, "candidate_checked", map[string]string{
 		"job_uid": completed.JobUID, "pod_uid": completed.PodUID, "catalog": cfg.Profile(), "toolchain": profile.Fingerprint(),
 	}); err != nil {
 		return nil, err
 	}
+
 	request.Input.Operation, request.Input.Candidate = "verify", &result
 	run.ID += "-verify"
 	run.Input, err = json.Marshal(request)
 	if err != nil {
-		return nil, err
+		return nil, permanentManaged(err)
 	}
 	verified, err := runner.Run(ctx, run)
 	if err != nil {
@@ -326,19 +370,14 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 	var verification remediation.ManagedResult
 	if err := json.Unmarshal(verified.Output, &verification); err != nil || verification.Artifact == nil ||
 		verification.Artifact.SHA256 != result.Artifact.SHA256 || verification.Error != "" {
-		return nil, errors.New("independent Kubernetes verifier did not confirm the reviewed candidate")
+		return nil, permanentManaged(errors.New("independent Kubernetes verifier did not confirm the reviewed candidate"))
 	}
 	if err := remediation.ValidateManagedArtifact(input, verification.Artifact); err != nil {
-		return nil, err
+		return nil, permanentManaged(err)
 	}
-	if _, _, _, err := s.managedLiveTarget(ctx, repo); err != nil {
-		return nil, err
-	}
+	backend := remediation.NPMBackend{Tool: input.Tool, Match: match}
 	if err := remediation.VerifyManagedCandidate(ctx, repository, input, &result, backend, false); err != nil {
-		return nil, err
-	}
-	if err := closeBroker(); err != nil {
-		return nil, err
+		return nil, permanentManaged(err)
 	}
 	if err := s.queries.RecordRemediationEvent(ctx, job.ID, "verified", map[string]string{
 		"job_uid": verified.JobUID, "pod_uid": verified.PodUID, "catalog": cfg.Profile(), "toolchain": profile.Fingerprint(),
@@ -351,7 +390,7 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 func (s *Server) managedCheckout(ctx context.Context, repo *store.Repository, job *store.RemediationJob, scratch string) (*secretscan.ManifestCheckout, error) {
 	ctx, provider, live, err := s.managedLiveTarget(ctx, repo)
 	if err != nil || live.CloneURL == "" {
-		return nil, errors.New("managed immutable source unavailable")
+		return nil, permanentManaged(errors.New("managed immutable source unavailable"))
 	}
 	var token string
 	if auth, ok := provider.(forge.CloneAuthProvider); ok {
@@ -366,7 +405,7 @@ func (s *Server) managedCheckout(ctx context.Context, repo *store.Repository, jo
 	}
 	if checkout.TreeTruncated || !strings.EqualFold(checkout.Commit, job.BaseSHA) {
 		checkout.Close()
-		return nil, errors.New("managed source checkout is incomplete or differs from pinned SHA")
+		return nil, permanentManaged(errors.New("managed source checkout is incomplete or differs from pinned SHA"))
 	}
 	return checkout, nil
 }
@@ -390,9 +429,6 @@ func (s *Server) cleanupManagedArtifacts(ctx context.Context) error {
 			return err
 		}
 		if err := s.queries.ClearExpiredRemediationArtifact(ctx, key); err != nil {
-			return err
-		}
-		if err := s.queries.ClearRemediationArtifactExpiry(ctx, key); err != nil {
 			return err
 		}
 	}

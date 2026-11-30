@@ -11,23 +11,30 @@ import (
 	"time"
 )
 
+const (
+	podCacheTTL     = 5 * time.Second
+	maxCleanupPages = 10
+)
+
+// Identity binds an execution attempt to the created Kubernetes Job and live Pod UID.
 type Identity struct{ Attempt, JobUID, PodUID string }
+
+// Request specifies an isolated Kubernetes remediation execution attempt.
 type Request struct {
 	ID, Fence, Class string
-	// Image must explicitly select an entry in Config.Images; there is no fallback.
-	Image   string
-	Input   []byte
-	Handler http.Handler
-	// OnIdentity persists resource UIDs with the durable fenced attempt before
-	// input/output or delegated operations are accepted. It must reject lost
-	// claims. It is called for the Job, every authenticated live-Pod request and
-	// final result acceptance; persistence must therefore be idempotent.
-	OnIdentity func(context.Context, Identity) error
+	Image            string
+	Input            []byte
+	Handler          http.Handler
+	OnIdentity       func(context.Context, Identity) error
 }
+
+// Result contains the serialized output and verified Kubernetes resource identities.
 type Result struct {
 	Output                  []byte
 	Attempt, JobUID, PodUID string
 }
+
+// Runner creates, authenticates, monitors, and cleans up single-attempt Kubernetes Jobs.
 type Runner struct {
 	config Config
 	client *Client
@@ -36,6 +43,7 @@ type Runner struct {
 	active map[string]bool
 }
 
+// NewRunner creates a Runner for a normalized workload Config, Kubernetes Client, and Broker.
 func NewRunner(config Config, c *Client, b *Broker) (*Runner, error) {
 	cfg, err := config.normalized()
 	if err != nil {
@@ -47,25 +55,26 @@ func NewRunner(config Config, c *Client, b *Broker) (*Runner, error) {
 	return &Runner{config: cfg, client: c, broker: b, active: make(map[string]bool)}, nil
 }
 
-// Ready checks the explicit supported version matrix and asks admission to
-// validate the exact Job template (without creating a resource). Runtime/node
-// user namespace support remains a required operator qualification.
+// Ready checks minimum Kubernetes version requirements and dry-runs admission for each approved image.
 func (r *Runner) Ready(ctx context.Context) error {
 	if err := r.client.version(ctx); err != nil {
 		return err
 	}
 	for _, image := range r.config.Images {
 		var response Job
-		if err := r.client.request(ctx, "POST", r.client.jobs(r.config.Namespace)+"?dryRun=All&fieldValidation=Strict", r.config.job(randomID(), randomToken(), "preflight", image), &response); err != nil {
+		if err := r.client.request(ctx, http.MethodPost, r.client.jobs(r.config.Namespace)+"?dryRun=All&fieldValidation=Strict", r.config.job(randomID(), randomToken(), "preflight", image), &response); err != nil {
 			return err
 		}
 		p := response.Spec.Template.Spec
-		if !p.hostUsersPresent || p.HostUsers || !r.config.approvedPodImage(p) || p.Containers[0].Image != image || p.RuntimeClassName != r.config.RuntimeClass || p.ServiceAccountName != r.config.ServiceAccount || p.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p) {
+		if !p.hostUsersPresent || p.HostUsers || !r.config.approvedPodImage(p) || p.Containers[0].Image != image ||
+			p.RuntimeClassName != r.config.RuntimeClass || p.ServiceAccountName != r.config.ServiceAccount ||
+			p.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p) {
 			return errors.New("admission did not preserve required image/user namespace/runtime/identity fields")
 		}
 	}
 	return nil
 }
+
 func randomID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -73,6 +82,7 @@ func randomID() string {
 	}
 	return hex.EncodeToString(b[:])
 }
+
 func randomToken() string {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -81,6 +91,7 @@ func randomToken() string {
 	return hex.EncodeToString(b[:])
 }
 
+// Run executes one remediation workload Job and enforces live Pod identity and fencing.
 func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error) {
 	if !r.config.approvedImage(req.Image) {
 		return result, errors.New("workload request must select an approved digest image")
@@ -91,8 +102,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 	if int64(len(req.Input)) > r.config.MaxInputBytes {
 		return result, errors.New("workload input exceeds limit")
 	}
-	// A new fence revokes the old capability; same-process concurrent attempts
-	// for one durable intent must be reconciled by its caller rather than raced.
+
 	r.mu.Lock()
 	if r.active[req.ID] {
 		r.mu.Unlock()
@@ -105,14 +115,21 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 	r.active[req.ID] = true
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(r.active, req.ID); r.mu.Unlock() }()
+
 	ctx, cancel := context.WithTimeout(ctx, r.config.Deadline)
 	defer cancel()
 	result.Attempt = randomID()
-	a := &attempt{token: randomToken(), fence: req.Fence, input: append([]byte(nil), req.Input...), handler: req.Handler, maxInput: r.config.MaxInputBytes, maxOutput: r.config.MaxOutputBytes, sem: make(chan struct{}, 2)}
+	a := &attempt{
+		token: randomToken(), fence: req.Fence,
+		input: append([]byte(nil), req.Input...), handler: req.Handler,
+		maxInput: r.config.MaxInputBytes, maxOutput: r.config.MaxOutputBytes,
+		sem: make(chan struct{}, 2),
+	}
 	a.ctx, a.cancel = context.WithCancel(ctx)
 	job := r.config.job(result.Attempt, a.token, req.Fence, req.Image)
+
 	var created Job
-	err = r.client.request(ctx, "POST", r.client.jobs(r.config.Namespace)+"?fieldValidation=Strict", job, &created)
+	err = r.client.request(ctx, http.MethodPost, r.client.jobs(r.config.Namespace)+"?fieldValidation=Strict", job, &created)
 	if err == nil && (created.Metadata.UID == "" || created.Metadata.Name != job.Metadata.Name) {
 		err = errors.New("invalid Job identity returned by Kubernetes")
 	}
@@ -120,17 +137,16 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 		err = errors.New("admission changed selected workload image")
 	}
 	if err != nil {
-		// A lost CREATE response may still have created the Job. Reconcile only
-		// the unguessable name plus this attempt's owner/fence before deleting.
 		reconcile, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer stop()
 		var orphan Job
-		if getErr := r.client.request(reconcile, "GET", r.client.jobs(r.config.Namespace)+"/"+job.Metadata.Name, nil, &orphan); getErr == nil && orphan.Metadata.UID != "" && r.owned(orphan, orphan.Metadata.UID, result.Attempt, req.Fence) {
+		if getErr := r.client.request(reconcile, http.MethodGet, r.client.jobs(r.config.Namespace)+"/"+job.Metadata.Name, nil, &orphan); getErr == nil && orphan.Metadata.UID != "" && r.owned(orphan, orphan.Metadata.UID, result.Attempt, req.Fence) {
 			result.JobUID = orphan.Metadata.UID
 			err = errors.Join(err, r.client.delete(reconcile, r.config.Namespace, job.Metadata.Name, orphan.Metadata.UID))
 		}
 		return result, err
 	}
+
 	result.JobUID = created.Metadata.UID
 	a.jobUID = result.JobUID
 	defer func() {
@@ -138,23 +154,32 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 		result.PodUID = a.podUID
 		a.mu.Unlock()
 		r.broker.revoke(result.Attempt)
-		// Cleanup is independent of cancellation but strictly bounded.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		err = errors.Join(err, r.client.delete(cleanup, r.config.Namespace, job.Metadata.Name, result.JobUID))
+		if delErr := r.client.delete(cleanup, r.config.Namespace, job.Metadata.Name, result.JobUID); delErr != nil && err != nil {
+			err = errors.Join(err, delErr)
+		}
 	}()
+
 	if err = req.OnIdentity(ctx, Identity{Attempt: result.Attempt, JobUID: result.JobUID}); err != nil {
 		return result, err
 	}
+
 	var identityMu sync.Mutex
-	a.validate = func(callCtx context.Context, podUID string) error {
+	var lastValidatedUID string
+	var lastValidatedAt time.Time
+	a.validate = func(callCtx context.Context, podUID string, fresh bool) error {
 		identityMu.Lock()
 		defer identityMu.Unlock()
 		if !boundedString(podUID, 128) || ctx.Err() != nil {
 			return errors.New("expired workload")
 		}
+		if !fresh && lastValidatedUID == podUID && time.Since(lastValidatedAt) < podCacheTTL {
+			return nil
+		}
 		pod, err := r.livePod(callCtx, job.Metadata.Name, result.JobUID, podUID, result.Attempt, req.Fence)
 		if err != nil {
+			lastValidatedUID = ""
 			return err
 		}
 		if pod.Spec.Containers[0].Image != req.Image {
@@ -172,8 +197,11 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 			a.podUID = pod.Metadata.UID
 			a.mu.Unlock()
 		}
+		lastValidatedUID = pod.Metadata.UID
+		lastValidatedAt = time.Now()
 		return nil
 	}
+
 	r.broker.add(result.Attempt, a)
 	ticker := time.NewTicker(r.config.PollInterval)
 	defer ticker.Stop()
@@ -189,7 +217,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 		case <-ticker.C:
 		}
 		var current Job
-		if err = r.client.request(ctx, "GET", r.client.jobs(r.config.Namespace)+"/"+job.Metadata.Name, nil, &current); err != nil {
+		if err = r.client.request(ctx, http.MethodGet, r.client.jobs(r.config.Namespace)+"/"+job.Metadata.Name, nil, &current); err != nil {
 			return result, err
 		}
 		if !r.owned(current, result.JobUID, result.Attempt, req.Fence) || current.Spec.Template.Spec.Containers[0].Image != req.Image {
@@ -212,7 +240,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 			if !submitted || podUID == "" {
 				return result, errors.New("successful Job did not submit authenticated output")
 			}
-			if err = a.validate(ctx, podUID); err != nil {
+			if err = a.validate(ctx, podUID, true); err != nil {
 				return result, err
 			}
 			if ctx.Err() != nil {
@@ -224,6 +252,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 		}
 	}
 }
+
 func (r *Runner) owned(j Job, uid, attempt, fence string) bool {
 	return j.Metadata.UID == uid && j.Metadata.DeletionTimestamp == nil &&
 		j.Metadata.Labels[ownerLabel] == r.config.owner() && j.Metadata.Labels[attemptLabel] == attempt &&
@@ -232,9 +261,10 @@ func (r *Runner) owned(j Job, uid, attempt, fence string) bool {
 		r.config.approvedPodImage(j.Spec.Template.Spec) &&
 		j.Spec.Template.Spec.RuntimeClassName == r.config.RuntimeClass
 }
+
 func (r *Runner) livePod(ctx context.Context, name, jobUID, podUID, attempt, fence string) (Pod, error) {
 	var j Job
-	if err := r.client.request(ctx, "GET", r.client.jobs(r.config.Namespace)+"/"+name, nil, &j); err != nil {
+	if err := r.client.request(ctx, http.MethodGet, r.client.jobs(r.config.Namespace)+"/"+name, nil, &j); err != nil {
 		return Pod{}, err
 	}
 	if !r.owned(j, jobUID, attempt, fence) {
@@ -255,7 +285,7 @@ func (r *Runner) livePod(ctx context.Context, name, jobUID, podUID, attempt, fen
 		} `json:"metadata"`
 	}
 	query := "?limit=3&labelSelector=" + url.QueryEscape("batch.kubernetes.io/job-name="+name)
-	if err := r.client.request(ctx, "GET", r.client.pods(r.config.Namespace)+query, nil, &list); err != nil {
+	if err := r.client.request(ctx, http.MethodGet, r.client.pods(r.config.Namespace)+query, nil, &list); err != nil {
 		return Pod{}, err
 	}
 	if len(list.Items) != 1 || list.Metadata.Continue != "" {
@@ -265,16 +295,16 @@ func (r *Runner) livePod(ctx context.Context, name, jobUID, podUID, attempt, fen
 	if p.Metadata.UID != podUID || p.Metadata.Name == "" {
 		return Pod{}, errors.New("Pod UID mismatch")
 	}
-	// Read the Pod by immutable owner and check the returned UID again, so a
-	// forged label or a name replacement cannot authorize broker operations.
-	if err := r.client.request(ctx, "GET", r.client.pods(r.config.Namespace)+"/"+url.PathEscape(p.Metadata.Name), nil, &p); err != nil {
+	if err := r.client.request(ctx, http.MethodGet, r.client.pods(r.config.Namespace)+"/"+url.PathEscape(p.Metadata.Name), nil, &p); err != nil {
 		return Pod{}, err
 	}
-	if p.Metadata.UID != podUID || p.Metadata.DeletionTimestamp != nil || p.Spec.ServiceAccountName != r.config.ServiceAccount || p.Spec.RuntimeClassName != r.config.RuntimeClass || !p.Spec.hostUsersPresent || p.Spec.HostUsers ||
-		!r.config.approvedPodImage(p.Spec) || p.Spec.Containers[0].Image != j.Spec.Template.Spec.Containers[0].Image || p.Spec.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p.Spec) {
+	if p.Metadata.UID != podUID || p.Metadata.DeletionTimestamp != nil || p.Spec.ServiceAccountName != r.config.ServiceAccount ||
+		p.Spec.RuntimeClassName != r.config.RuntimeClass || !p.Spec.hostUsersPresent || p.Spec.HostUsers ||
+		!r.config.approvedPodImage(p.Spec) || p.Spec.Containers[0].Image != j.Spec.Template.Spec.Containers[0].Image ||
+		p.Spec.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p.Spec) {
 		return Pod{}, errors.New("invalid live Pod identity")
 	}
-	if p.Status.Phase != "Running" && p.Status.Phase != "Succeeded" {
+	if p.Status.Phase != "Running" && p.Status.Phase != "Succeeded" && p.Status.Phase != "Pending" {
 		return Pod{}, errors.New("Pod is not active")
 	}
 	if len(p.Metadata.OwnerReferences) != 1 {
@@ -287,38 +317,46 @@ func (r *Runner) livePod(ctx context.Context, name, jobUID, podUID, attempt, fen
 	return p, nil
 }
 
-// Cleanup reconciles only this release's owned Jobs whose server creation time
-// plus enforced active deadline and a clock-skew grace have expired. Fresh Jobs
-// may belong to another live controller and must survive startup reconciliation.
-// Pagination/size errors fail closed, never expand deletion scope.
+// Cleanup reconciles this release's expired owned Jobs across bounded pages.
 func (r *Runner) Cleanup(ctx context.Context) error {
-	var list struct {
-		Items    []Job `json:"items"`
-		Metadata struct {
-			Continue string `json:"continue"`
-		} `json:"metadata"`
-	}
-	path := r.client.jobs(r.config.Namespace) + "?limit=100&labelSelector=" + url.QueryEscape(ownerLabel+"="+r.config.owner())
-	if err := r.client.request(ctx, "GET", path, nil, &list); err != nil {
-		return err
-	}
-	if list.Metadata.Continue != "" {
-		return errors.New("orphan cleanup exceeds bounded page")
-	}
-	for _, j := range list.Items {
-		if j.Metadata.Labels[ownerLabel] != r.config.owner() || j.Metadata.Labels[classLabel] != ClassRemediation ||
-			!r.config.approvedPodImage(j.Spec.Template.Spec) ||
-			j.Spec.Template.Spec.ServiceAccountName != r.config.ServiceAccount || j.Spec.Template.Spec.RuntimeClassName != r.config.RuntimeClass ||
-			j.Metadata.Name != "hibou-"+j.Metadata.Labels[attemptLabel] || j.Metadata.UID == "" {
-			return errors.New("unrecognized owned orphan; operator reconciliation required")
+	continueToken := ""
+	var errs []error
+	for page := 0; page < maxCleanupPages; page++ {
+		var list struct {
+			Items    []Job `json:"items"`
+			Metadata struct {
+				Continue string `json:"continue"`
+			} `json:"metadata"`
 		}
-		if j.Metadata.CreationTimestamp == nil || j.Metadata.CreationTimestamp.IsZero() || j.Spec.ActiveDeadlineSeconds < 1 || j.Spec.ActiveDeadlineSeconds > 1800 ||
-			time.Now().Before(j.Metadata.CreationTimestamp.Add(time.Duration(j.Spec.ActiveDeadlineSeconds)*time.Second+30*time.Second)) {
-			continue
+		path := r.client.jobs(r.config.Namespace) + "?limit=100&labelSelector=" + url.QueryEscape(ownerLabel+"="+r.config.owner())
+		if continueToken != "" {
+			path += "&continue=" + url.QueryEscape(continueToken)
 		}
-		if err := r.client.delete(ctx, r.config.Namespace, j.Metadata.Name, j.Metadata.UID); err != nil {
-			return err
+		if err := r.client.request(ctx, http.MethodGet, path, nil, &list); err != nil {
+			errs = append(errs, err)
+			break
 		}
+		for _, j := range list.Items {
+			if j.Metadata.Labels[ownerLabel] != r.config.owner() || j.Metadata.Labels[classLabel] != ClassRemediation ||
+				!r.config.approvedPodImage(j.Spec.Template.Spec) ||
+				j.Spec.Template.Spec.ServiceAccountName != r.config.ServiceAccount || j.Spec.Template.Spec.RuntimeClassName != r.config.RuntimeClass ||
+				j.Metadata.Name != "hibou-"+j.Metadata.Labels[attemptLabel] || j.Metadata.UID == "" {
+				errs = append(errs, errors.New("unrecognized owned orphan; operator reconciliation required"))
+				continue
+			}
+			if j.Metadata.CreationTimestamp == nil || j.Metadata.CreationTimestamp.IsZero() || j.Spec.ActiveDeadlineSeconds < 1 || j.Spec.ActiveDeadlineSeconds > 1800 ||
+				time.Now().Before(j.Metadata.CreationTimestamp.Add(time.Duration(j.Spec.ActiveDeadlineSeconds)*time.Second+30*time.Second)) {
+				continue
+			}
+			if err := r.client.delete(ctx, r.config.Namespace, j.Metadata.Name, j.Metadata.UID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if list.Metadata.Continue == "" {
+			return errors.Join(errs...)
+		}
+		continueToken = list.Metadata.Continue
 	}
-	return nil
+	errs = append(errs, errors.New("orphan cleanup exceeds bounded page limit"))
+	return errors.Join(errs...)
 }

@@ -23,9 +23,11 @@ Remaining-work classification (verified 2026-11-09):
   Forge access page and App manifest flow (rollout step 5).
 - **Deferred/dependent:** release branch patterns and remediation-write audit
   depend on ADR-050; patch mode and `hibou fix apply` are rollout step 6.
-  ADR-050's 2026-11-11 revision proposes the shared batch-patch API for
+  ADR-050's 2026-11-11 revision specifies the shared batch-patch API for
   releases and IDE/CLI branches, independently of Propose-tier publication.
-  Existing onboarding-write audit is implemented; patch mode is not.
+  Existing onboarding-write audit and opt-in dependency remediation patches
+  (`managedRemediation.enabled`) are implemented; CLI `hibou fix apply` onboarding
+  patch mode remains deferred.
 - **Optional/deferred:** the external key signer (rollout step 7), not a
   missing requirement of the implemented in-process signer.
 - **Rejected alternatives, not backlog:** granting Hibou Administration
@@ -275,8 +277,8 @@ For dependency remediation, ADR-050 specifies the shared SCALIBR-backed
 prepare/choose/generate API, immutable base commit, automatic/Gossip/exact
 version choices, preview, authorized patch download and shared CLI/LSP
 application checks. Generation/download never requires Propose;
-publication is a separate authorized action. This remains proposed, not
-implemented behavior.
+publication is a separate authorized action (implemented behind opt-in
+`managedRemediation.enabled`).
 
 #### 3.5 Rotate the private key: 2 steps
 

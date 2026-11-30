@@ -11,6 +11,8 @@ import (
 	"sync"
 )
 
+const streamPrebufferLimit = 1 << 20 // Buffer small responses up to 1 MiB to allow 502 on overflow, then stream directly.
+
 type attempt struct {
 	mu                           sync.Mutex
 	ctx                          context.Context
@@ -20,20 +22,22 @@ type attempt struct {
 	submitted                    bool
 	handler                      http.Handler
 	maxInput, maxOutput          int64
-	validate                     func(context.Context, string) error
+	validate                     func(context.Context, string, bool) error
 	sem                          chan struct{}
 }
 
 // Broker must be mounted only on the controller's authenticated TLS listener.
 // Each capability is ephemeral, attempt/fence scoped and revoked before cleanup.
-// The delegated Handler is trusted domain code, never a generic reverse proxy.
 type Broker struct {
 	mu       sync.RWMutex
 	attempts map[string]*attempt
 }
 
-func NewBroker() *Broker                    { return &Broker{attempts: make(map[string]*attempt)} }
+// NewBroker constructs a workload attempt broker.
+func NewBroker() *Broker { return &Broker{attempts: make(map[string]*attempt)} }
+
 func (b *Broker) add(id string, a *attempt) { b.mu.Lock(); b.attempts[id] = a; b.mu.Unlock() }
+
 func (b *Broker) revoke(id string) {
 	b.mu.Lock()
 	a := b.attempts[id]
@@ -47,15 +51,21 @@ func (b *Broker) revoke(id string) {
 		a.mu.Unlock()
 	}
 }
+
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.TLS == nil || r.URL.RawQuery != "" || len(r.URL.Path) > 2048 {
+	if r.TLS == nil || len(r.URL.Path) > 2048 || len(r.URL.RawQuery) > 512 || strings.ContainsAny(r.URL.RawQuery, "\x00\r\n\t ") {
 		http.Error(w, "invalid transport", http.StatusBadRequest)
 		return
 	}
 	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/v1/workloads/"), "/", 2)
 	if !strings.HasPrefix(r.URL.Path, "/v1/workloads/") || len(parts) != 2 {
 		http.NotFound(w, r)
+		return
+	}
+	isProxy := strings.HasPrefix(parts[1], "proxy/")
+	if !isProxy && r.URL.RawQuery != "" {
+		http.Error(w, "invalid query on workload endpoint", http.StatusBadRequest)
 		return
 	}
 	if r.URL.RawPath != "" && (!strings.HasPrefix(parts[1], "proxy/registry/") ||
@@ -91,11 +101,12 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(a.ctx, cancel)
 	defer stop()
-	// UID validation is a live API lookup, not an assertion based on pod labels.
-	if err := a.validate(ctx, r.Header.Get("X-Hibou-Pod-UID")); err != nil {
+
+	if err := a.validate(ctx, r.Header.Get("X-Hibou-Pod-UID"), parts[1] == "output"); err != nil {
 		http.Error(w, "identity unavailable", http.StatusForbidden)
 		return
 	}
+
 	switch {
 	case parts[1] == "input" && r.Method == http.MethodGet:
 		a.mu.Lock()
@@ -127,7 +138,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.output = data
 		a.submitted = true
 		w.WriteHeader(http.StatusNoContent)
-	case strings.HasPrefix(parts[1], "proxy/") && a.handler != nil:
+	case isProxy && a.handler != nil:
 		data, err := readBounded(r.Body, a.maxInput)
 		if err != nil {
 			http.Error(w, "request exceeds bounds", http.StatusRequestEntityTooLarge)
@@ -141,39 +152,33 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			u.RawPath = strings.TrimPrefix(r.URL.RawPath, "/v1/workloads/"+parts[0]+"/proxy")
 		}
 		proxy.URL = &u
-		proxy.RequestURI = u.Path
+		proxy.RequestURI = u.RequestURI()
 		proxy.Body = io.NopCloser(bytes.NewReader(data))
 		proxy.ContentLength = int64(len(data))
-		// Capability and caller-controlled forwarding/auth headers never reach
-		// domain handlers, which resolve credentials from their own bound scope.
 		proxy.Header = make(http.Header)
 		for _, k := range []string{"Content-Type", "Accept"} {
 			if v := r.Header.Get(k); len(v) <= 256 {
 				proxy.Header.Set(k, v)
 			}
 		}
-		out := &boundedResponse{header: make(http.Header), max: a.maxOutput}
+		out := &boundedStreamResponse{dst: w, header: make(http.Header), max: a.maxOutput}
 		a.handler.ServeHTTP(out, proxy)
 		if ctx.Err() != nil {
-			http.Error(w, "expired", http.StatusGone)
+			if !out.headersSent {
+				http.Error(w, "expired", http.StatusGone)
+			}
 			return
 		}
-		if out.overflow {
+		if out.overflow && !out.headersSent {
 			http.Error(w, "response exceeds bounds", http.StatusBadGateway)
 			return
 		}
-		if v := out.header.Get("Content-Type"); v != "" {
-			w.Header().Set("Content-Type", v)
-		}
-		if out.code == 0 {
-			out.code = 200
-		}
-		w.WriteHeader(out.code)
-		_, _ = w.Write(out.body.Bytes())
+		out.finish()
 	default:
 		http.NotFound(w, r)
 	}
 }
+
 func readBounded(r io.Reader, n int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, n+1))
 	if err != nil {
@@ -185,27 +190,71 @@ func readBounded(r io.Reader, n int64) ([]byte, error) {
 	return b, nil
 }
 
-type boundedResponse struct {
-	header   http.Header
-	body     bytes.Buffer
-	code     int
-	max      int64
-	overflow bool
+type boundedStreamResponse struct {
+	dst         http.ResponseWriter
+	header      http.Header
+	buf         bytes.Buffer
+	written     int64
+	code        int
+	max         int64
+	headersSent bool
+	overflow    bool
 }
 
-func (w *boundedResponse) Header() http.Header { return w.header }
-func (w *boundedResponse) WriteHeader(code int) {
+func (w *boundedStreamResponse) Header() http.Header { return w.header }
+
+func (w *boundedStreamResponse) WriteHeader(code int) {
 	if w.code == 0 {
 		w.code = code
 	}
 }
-func (w *boundedResponse) Write(p []byte) (int, error) {
-	if w.code == 0 {
-		w.code = 200
+
+func (w *boundedStreamResponse) flushHeaders() {
+	if w.headersSent {
+		return
 	}
-	if int64(w.body.Len()+len(p)) > w.max {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	if v := w.header.Get("Content-Type"); v != "" {
+		w.dst.Header().Set("Content-Type", v)
+	}
+	w.dst.WriteHeader(w.code)
+	w.headersSent = true
+}
+
+func (w *boundedStreamResponse) Write(p []byte) (int, error) {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	if w.written+int64(len(p)) > w.max {
 		w.overflow = true
 		return 0, errors.New("response exceeds limit")
 	}
-	return w.body.Write(p)
+	w.written += int64(len(p))
+	if w.headersSent {
+		return w.dst.Write(p)
+	}
+	if int64(w.buf.Len()+len(p)) <= streamPrebufferLimit {
+		return w.buf.Write(p)
+	}
+	w.flushHeaders()
+	if w.buf.Len() > 0 {
+		if _, err := w.dst.Write(w.buf.Bytes()); err != nil {
+			return 0, err
+		}
+		w.buf.Reset()
+	}
+	return w.dst.Write(p)
+}
+
+func (w *boundedStreamResponse) finish() {
+	if w.headersSent || w.overflow {
+		return
+	}
+	w.flushHeaders()
+	if w.buf.Len() > 0 {
+		_, _ = w.dst.Write(w.buf.Bytes())
+		w.buf.Reset()
+	}
 }

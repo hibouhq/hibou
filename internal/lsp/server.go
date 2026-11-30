@@ -34,7 +34,7 @@ var hibouRequests = []string{
 	"hibou/presets", "hibou/cweSets", "hibou/cweSearch",
 	"hibou/remediationApply",
 	"hibou/remediationPrepare", "hibou/remediationGenerate", "hibou/remediationRevise",
-	"hibou/remediationManagedGenerate", "hibou/remediationManagedPublish",
+	"hibou/remediationManagedGenerate", "hibou/remediationManagedPublish", "hibou/remediationCancel",
 }
 
 // Commands the server executes itself (advertised in executeCommandProvider).
@@ -326,6 +326,12 @@ func (s *Server) handle(ctx, sessionCtx context.Context, stop context.CancelFunc
 			return nil, err
 		}
 		return s.remediationManagedPublish(ctx, p)
+	case "hibou/remediationCancel":
+		var p managedRemediationParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return s.remediationManagedCancel(ctx, p)
 	case "hibou/coverage":
 		var p struct {
 			URI string `json:"uri"`

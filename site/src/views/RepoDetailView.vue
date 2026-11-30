@@ -300,6 +300,7 @@ import {
   Settings,
   ShieldAlert,
   Siren,
+  Wrench,
 } from 'lucide-vue-next'
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
@@ -587,6 +588,7 @@ const tabs = computed(() => {
     // Insights and Settings are repo-level like Releases: fencing them drops
     // the ref/snapshot selector strip, which does not apply to them.
     { label: 'Insights', name: 'repo-insights', icon: LineChart, fenced: true, to: { name: 'repo-insights', params: route.params } },
+    { label: 'Remediation', name: 'repo-remediation', icon: Wrench, fenced: true, to: { name: 'repo-remediation', params: route.params } },
     { label: 'Settings', name: 'repo-settings', icon: Settings, fenced: true, to: { name: 'repo-settings', params: route.params } },
   ]
 })
@@ -652,6 +654,7 @@ const isFencedTabActive = computed(() => {
     || route.name === 'repo-incidents'
     || route.name === 'repo-deployments'
     || route.name === 'repo-insights'
+    || route.name === 'repo-remediation'
     || route.name.startsWith('repo-settings')
   )
 })

@@ -26,14 +26,3 @@ func superviseProcess(cmd *exec.Cmd) error {
 	}
 	return nil
 }
-
-func sandboxCredential(cmd *exec.Cmd, uid, gid uint32) error {
-	if uid == 0 {
-		return nil
-	}
-	if os.Geteuid() != 0 || gid == 0 {
-		return errors.New("sandbox identity requires a privileged container supervisor and non-root tool identity")
-	}
-	cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: gid, NoSetGroups: true}
-	return nil
-}

@@ -30,10 +30,8 @@ func TestToolDoesNotInheritServerSecrets(t *testing.T) {
 	tool := testTool(t, `test -z "$HIBOU_DATABASE_URL" || exit 7
 test "$NPM_CONFIG_IGNORE_SCRIPTS" = true || exit 8
 test "$HOME" != "$PWD" || exit 9
-test "$*" = "install --package-lock-only --ignore-scripts --no-audit --no-fund" || exit 10`)
-	root := t.TempDir()
-	relocker := NativeRelocker{Manager: "npm", Tool: tool}
-	if err := relocker.Relock(t.Context(), root, testUnit()); err != nil {
+test "$*" = "ci --ignore-scripts" || exit 10`)
+	if err := tool.Run(t.Context(), t.TempDir(), t.TempDir(), "ci", "--ignore-scripts"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -48,6 +46,16 @@ func TestToolFailsOnExitVersionAndCancellation(t *testing.T) {
 	tool.VersionOutput = "different-version"
 	if err := tool.Run(t.Context(), root, home, "lock"); err == nil || !strings.Contains(err.Error(), "version") {
 		t.Fatalf("version mismatch not rejected: %v", err)
+	}
+	tool.VersionOutput = "fixture-1"
+	tool.RuntimePath = tool.Path
+	tool.RuntimeVersionOutput = "v22.0.0"
+	// Check v-prefix normalization on runtime version output:
+	rt := testTool(t, "")
+	_ = os.WriteFile(rt.Path, []byte("#!/bin/sh\necho 22.0.0\n"), 0o700)
+	tool.RuntimePath = rt.Path
+	if err := tool.Run(t.Context(), root, home, "exit", "0"); err != nil && strings.Contains(err.Error(), "version") {
+		t.Fatalf("expected v-prefix runtime version normalization to pass: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -67,44 +75,39 @@ func TestToolCancellationTerminatesProcessGroup(t *testing.T) {
 	}
 }
 
-func TestRelockerRejectsOtherManagers(t *testing.T) {
-	r := NativeRelocker{Manager: "npm", Tool: testTool(t, "exit 0")}
+func TestToolFailureExtractsSafeNPMErrorCodeOnly(t *testing.T) {
+	err := (&toolFailure{
+		cause:       errors.New("exit status 1"),
+		diagnostics: []byte("https://user:secret@mirror.internal/npm\nnpm error code ERESOLVE\n"),
+	}).Error()
+	if !strings.Contains(err, "(ERESOLVE)") || strings.Contains(err, "secret") {
+		t.Fatalf("unexpected toolFailure message: %q", err)
+	}
+}
+
+func TestNPMBackendRejectsUnsupportedManagersAndLockfiles(t *testing.T) {
+	b := NPMBackend{Tool: testTool(t, "exit 0"), Match: npmMatchFixture}
 	u := testUnit()
 	u.Manager, u.Lockfile = "pnpm", "pnpm-lock.yaml"
-	if err := r.Validate(u); err == nil {
+	if err := b.Validate(u); err == nil {
 		t.Fatal("pnpm silently converted to npm")
 	}
 	u = testUnit()
 	u.Lockfile = "npm-shrinkwrap.json"
-	if err := r.Validate(u); err == nil {
+	if err := b.Validate(u); err == nil {
 		t.Fatal("untested lockfile accepted")
-	}
-}
-
-type testRelocker struct{ err error }
-
-func (testRelocker) Validate(Unit) error                          { return nil }
-func (r testRelocker) Relock(context.Context, string, Unit) error { return r.err }
-
-func TestSCALIBRRelockErrorCannotReturnArtifact(t *testing.T) {
-	original := `{"name":"app","version":"1.0.0","dependencies":{"fixture-dependency":"1.0.0"}}`
-	lock := "{}\n"
-	root, sha := repository(t, map[string]string{"package.json": original, "package-lock.json": lock})
-	u := testUnit()
-	u.InputSHA256["package.json"] = digest([]byte(original))
-	s := fixtureSCALIBR(t)
-	s.Relocker = testRelocker{errors.New("native manager exited 1")}
-	a, err := (Engine{Backend: s}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{u}})
-	if err == nil || a != nil || !strings.Contains(err.Error(), "relock failed") {
-		t.Fatalf("relock failure swallowed: %v, %v", a, err)
 	}
 }
 
 func TestOmittedLockfileCannotBeHidden(t *testing.T) {
 	original := `{"name":"app","version":"1.0.0","dependencies":{"fixture-dependency":"1.0.0"}}`
 	root, sha := repository(t, map[string]string{"package.json": original, "poetry.lock": "{}"})
-	u := Unit{ID: "root", Manager: "npm", Manifest: "package.json", RequiredFiles: []string{"package.json"}, WritableFiles: []string{"package.json"}, Vulns: []string{"TEST-1"}, InputSHA256: map[string]string{"package.json": digest([]byte(original))}}
-	a, err := (Engine{Backend: fixtureSCALIBR(t)}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{u}})
+	u := Unit{
+		ID: ".", Manager: "npm", Manifest: "package.json",
+		RequiredFiles: []string{"package.json"}, WritableFiles: []string{"package.json"},
+		Vulns: []string{"TEST-1"}, InputSHA256: map[string]string{"package.json": digest([]byte(original))},
+	}
+	a, err := (Engine{Backend: testBackend{}}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{u}})
 	if err == nil || a != nil || !strings.Contains(err.Error(), "omitted") {
 		t.Fatalf("omitted lockfile not rejected: %v, %v", a, err)
 	}

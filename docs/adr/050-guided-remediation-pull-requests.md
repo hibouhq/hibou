@@ -121,9 +121,12 @@ language server), [ADR-052](052-forge-write-access-least-privilege.md)
 (patch mode without forge writes), [ADR-048](048-depsdev-gossip-signals.md)
 (GOSSIP recommendations and the shared package-policy evaluator).
 
-[ADR-055](055-headless-library-boundaries-and-dependency-footprint.md) records
-the deferred headless-SCALIBR/dependency-footprint follow-up. Importing the
-existing module's remediation package is not a zero-cost dependency change.
+Dependency-footprint and boundary policy: `internal/remediation/scalibrplan`
+isolates the OSV-SCALIBR `guidedremediation` import (which pulls Bubble Tea /
+Lip Gloss TUI packages) from `internal/server` and headless consumers, while
+reusable process and Git primitives live in `internal/gitexec` and
+`internal/executil`. Separating SCALIBR's interactive UI upstream remains a
+deferred follow-up.
 
 **Proposed direction:** Hibou owns vulnerability selection, target resolution,
 upgrade policy, validation and the patch API. Use SCALIBR `guidedremediation`

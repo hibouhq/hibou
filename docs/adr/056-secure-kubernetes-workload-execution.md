@@ -26,8 +26,7 @@ Related: [ADR-015](015-stateless-processing-and-worker-scaling.md),
 [ADR-042](042-ide-extensions.md),
 [ADR-045](045-built-in-dependency-inventory.md),
 [ADR-050](050-guided-remediation-pull-requests.md),
-[ADR-052](052-forge-write-access-least-privilege.md),
-[ADR-055](055-headless-library-boundaries-and-dependency-footprint.md).
+[ADR-052](052-forge-write-access-least-privilege.md).
 
 ## Context and goals
 

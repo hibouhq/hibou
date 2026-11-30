@@ -21,9 +21,9 @@ import (
 const MaxProfiles = 32
 
 var (
-	profileID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	imageRef  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$`)
-	version   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+	profileID    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	imageRef     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$`)
+	ExactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 )
 
 type Profile struct {
@@ -79,12 +79,16 @@ func ValidateCatalog(profiles []Profile) error {
 				return fmt.Errorf("profile %s requires clean absolute executable paths", profile.ID)
 			}
 		}
-		if !version.MatchString(profile.NPMVersion) || !version.MatchString(strings.TrimPrefix(profile.NodeVersion, "v")) {
+		if !ExactVersion.MatchString(profile.NPMVersion) || !ExactVersion.MatchString(strings.TrimPrefix(profile.NodeVersion, "v")) {
 			return fmt.Errorf("profile %s requires exact npm/node versions", profile.ID)
 		}
 		for _, v := range []string{profile.NPMVersion, strings.TrimPrefix(profile.NodeVersion, "v")} {
-			if _, err := semver.NPM.Parse(v); err != nil {
+			parsed, err := semver.NPM.Parse(v)
+			if err != nil {
 				return fmt.Errorf("profile %s has an invalid version: %w", profile.ID, err)
+			}
+			if parsed.IsPrerelease() {
+				return fmt.Errorf("profile %s cannot approve a prerelease toolchain", profile.ID)
 			}
 		}
 		if profile.ToolPath == "" {
@@ -100,7 +104,10 @@ func ValidateCatalog(profiles []Profile) error {
 }
 
 func (p Profile) Fingerprint() string {
-	data, _ := json.Marshal(p)
+	data, err := json.Marshal(p)
+	if err != nil {
+		return ""
+	}
 	return Hash(data)
 }
 
@@ -150,8 +157,7 @@ func Select(profiles []Profile, files map[string][]byte, manifest string) (Profi
 
 func Resolve(profiles []Profile, selected Selection) (Profile, error) {
 	for _, profile := range profiles {
-		if profile.ID == selected.ID && profile.Fingerprint() == selected.Fingerprint &&
-			profile.NodeVersion == selected.NodeVersion && profile.NPMVersion == selected.NPMVersion {
+		if profile.ID == selected.ID && profile.Fingerprint() == selected.Fingerprint {
 			return profile, nil
 		}
 	}

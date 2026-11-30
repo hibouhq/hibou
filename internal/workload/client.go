@@ -15,12 +15,16 @@ import (
 	"strings"
 )
 
+// APIConfig configures the minimal Kubernetes API REST client.
 type APIConfig struct{ URL, TokenFile, CAFile string }
+
+// Client calls a fixed, bounded Kubernetes batch/core API subset.
 type Client struct {
 	base, tokenFile string
 	http            *http.Client
 }
 
+// NewClient initializes a Kubernetes REST client pinned to a single CA bundle.
 func NewClient(c APIConfig) (*Client, error) {
 	u, err := secureURL(c.URL)
 	if err != nil || u.Path != "" || c.TokenFile == "" {
@@ -37,24 +41,31 @@ func NewClient(c APIConfig) (*Client, error) {
 	return &Client{c.URL, c.TokenFile, h}, nil
 }
 
+// InClusterClient constructs a Client from Kubernetes service env vars and mounted credentials.
 func InClusterClient() (*Client, error) {
-	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT_HTTPS")
+	host := os.Getenv("KUBERNETES_SERVICE_HOST")
+	port := os.Getenv("KUBERNETES_SERVICE_PORT_HTTPS")
+	if port == "" {
+		port = os.Getenv("KUBERNETES_SERVICE_PORT")
+	}
 	if host == "" || port == "" {
 		return nil, errors.New("in-cluster Kubernetes HTTPS endpoint absent")
 	}
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	return NewClient(APIConfig{"https://" + host + ":" + port, "/var/run/secrets/kubernetes.io/serviceaccount/token", "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"})
+	return NewClient(APIConfig{ //nolint:gosec // standard Kubernetes in-cluster service account token path, not an embedded credential
+		URL:       "https://" + host + ":" + port,
+		TokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
+		CAFile:    "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+	})
 }
 
+// APIError reports an HTTP error status from Kubernetes without response bodies.
 type APIError struct{ Code int }
 
 func (e *APIError) Error() string { return fmt.Sprintf("Kubernetes API returned HTTP %d", e.Code) }
 
-// request deliberately reopens the projected token for each call so kubelet
-// rotation is honored. Error response bodies are never surfaced (may contain
-// credentials or repository-controlled strings).
 func (c *Client) request(ctx context.Context, method, path string, body, out any) error {
 	var data []byte
 	var err error
@@ -83,15 +94,15 @@ func (c *Client) request(ctx context.Context, method, path string, body, out any
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("request to Kubernetes API failed: %w", err)
+		return errors.New("kubernetes API request failed")
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return &APIError{res.StatusCode}
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, 2<<20+1))
 	if err != nil {
-		return err
+		return errors.New("read Kubernetes API response failed")
 	}
 	if len(b) > 2<<20 {
 		return errors.New("response from Kubernetes exceeds limit")
@@ -129,29 +140,35 @@ func (c *Client) request(ctx context.Context, method, path string, body, out any
 
 func (c *Client) version(ctx context.Context) error {
 	var v struct{ Major, Minor string }
-	if err := c.request(ctx, "GET", "/version", nil, &v); err != nil {
+	if err := c.request(ctx, http.MethodGet, "/version", nil, &v); err != nil {
 		return err
 	}
 	major, e1 := strconv.Atoi(v.Major)
 	minor, e2 := strconv.Atoi(strings.TrimSuffix(v.Minor, "+"))
-	if e1 != nil || e2 != nil || major != 1 || minor < 33 || minor > 36 {
-		return errors.New("supported Kubernetes matrix is 1.33 through 1.36; user namespaces must be enabled")
+	if e1 != nil || e2 != nil || major < 1 || (major == 1 && minor < 33) {
+		return errors.New("minimum supported Kubernetes version is 1.33 with user namespaces enabled")
 	}
 	return nil
 }
+
 func (c *Client) jobs(ns string) string {
 	return "/apis/batch/v1/namespaces/" + url.PathEscape(ns) + "/jobs"
 }
+
 func (c *Client) pods(ns string) string { return "/api/v1/namespaces/" + url.PathEscape(ns) + "/pods" }
+
 func (c *Client) delete(ctx context.Context, ns, name, uid string) error {
 	if uid == "" {
 		return errors.New("refusing delete without Job UID")
 	}
-	err := c.request(ctx, "DELETE", c.jobs(ns)+"/"+url.PathEscape(name), map[string]any{
-		"apiVersion": "v1", "kind": "DeleteOptions", "propagationPolicy": "Foreground", "preconditions": map[string]string{"uid": uid},
+	err := c.request(ctx, http.MethodDelete, c.jobs(ns)+"/"+url.PathEscape(name), map[string]any{
+		"apiVersion":        "v1",
+		"kind":              "DeleteOptions",
+		"propagationPolicy": "Foreground",
+		"preconditions":     map[string]string{"uid": uid},
 	}, nil)
 	var ae *APIError
-	if errors.As(err, &ae) && ae.Code == 404 {
+	if errors.As(err, &ae) && ae.Code == http.StatusNotFound {
 		return nil
 	}
 	return err

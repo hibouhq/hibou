@@ -1,5 +1,5 @@
 {{- include "hibou.validateWorkload" . -}}
-{{- if .Values.workload.enabled }}
+{{- if .Values.managedRemediation.enabled }}
 {{- if .Values.workload.namespace.create }}
 apiVersion: v1
 kind: Namespace
@@ -26,10 +26,10 @@ spec:
   hard:
     count/jobs.batch: {{ .Values.workload.quota.jobs | quote }}
     pods: {{ .Values.workload.quota.pods | quote }}
-    requests.cpu: {{ mul (int .Values.workload.quota.pods) 64 | quote }}
-    limits.cpu: {{ mul (int .Values.workload.quota.pods) 64 | quote }}
-    requests.memory: {{ printf "%dGi" (mul (int .Values.workload.quota.pods) 64) | quote }}
-    limits.memory: {{ printf "%dGi" (mul (int .Values.workload.quota.pods) 64) | quote }}
-    requests.ephemeral-storage: {{ printf "%dGi" (mul (int .Values.workload.quota.pods) 64) | quote }}
-    limits.ephemeral-storage: {{ printf "%dGi" (mul (int .Values.workload.quota.pods) 64) | quote }}
+    requests.cpu: {{ include "hibou.multiplyQty" (dict "qty" .Values.workload.job.resources.requests.cpu "factor" .Values.workload.quota.pods) | quote }}
+    limits.cpu: {{ include "hibou.multiplyQty" (dict "qty" .Values.workload.job.resources.limits.cpu "factor" .Values.workload.quota.pods) | quote }}
+    requests.memory: {{ include "hibou.multiplyQty" (dict "qty" .Values.workload.job.resources.requests.memory "factor" .Values.workload.quota.pods) | quote }}
+    limits.memory: {{ include "hibou.multiplyQty" (dict "qty" .Values.workload.job.resources.limits.memory "factor" .Values.workload.quota.pods) | quote }}
+    requests.ephemeral-storage: {{ include "hibou.multiplyQty" (dict "qty" (index .Values.workload.job.resources.requests "ephemeral-storage") "factor" .Values.workload.quota.pods) | quote }}
+    limits.ephemeral-storage: {{ include "hibou.multiplyQty" (dict "qty" (index .Values.workload.job.resources.limits "ephemeral-storage") "factor" .Values.workload.quota.pods) | quote }}
 {{- end }}

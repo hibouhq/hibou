@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hibouhq/hibou/internal/gitexec"
 )
 
 func TestRecordPath(t *testing.T) {
@@ -424,7 +426,7 @@ func TestGitEnvIsMinimal(t *testing.T) {
 	t.Setenv("HIBOU_DATABASE_URL", "postgres://secret")
 	t.Setenv("GIT_SSH_COMMAND", "touch /tmp/pwned")
 	t.Setenv("HTTPS_PROXY", "http://proxy.internal:3128")
-	env := strings.Join(gitEnv("/tmp/home"), "\n")
+	env := strings.Join(gitexec.Environment("/tmp/home", false), "\n")
 	for _, absent := range []string{"HIBOU_DATABASE_URL", "GIT_SSH_COMMAND"} {
 		if strings.Contains(env, absent) {
 			t.Errorf("%s leaked into git's environment", absent)

@@ -40,7 +40,7 @@
     </p>
     <template v-if="suggestions">
       <p class="mt-4 break-all font-mono text-[11px] leading-5 text-gray-400">
-        {{ suggestions.source.release_version }} · tag {{ suggestions.source.tag }}<br>
+        {{ suggestions.source.version }} · tag {{ suggestions.source.tag }}<br>
         <span class="text-gray-500">{{ suggestions.source.sha }}</span>
       </p>
       <p
@@ -121,24 +121,14 @@
       <p class="mt-3 text-xs leading-5 text-gray-500">
         Standard tag globs, with target placeholders {major}, {minor}, {patch}, {tag}. Templates only suggest names; a separate confirmed action creates a branch. Settings apply to this organization’s repositories.
       </p>
-      <template v-if="!configuration.branch_pr_consent">
-        <label class="mt-3 flex items-start gap-2 text-xs leading-5 text-gray-400">
-          <input
-            v-model="grantBranchConsent"
-            type="checkbox"
-            class="mt-1 accent-accent"
-          >
-          <span>I authorize managed Hibou branch and pull-request creation for this organization, subject to caller permissions and operator limits.</span>
-        </label>
-        <button
-          type="button"
-          class="action mt-3"
-          :disabled="busy || !grantBranchConsent"
-          @click="saveBranchConsent"
-        >
-          Enable organization branch/PR consent
-        </button>
-      </template>
+      <RemediationConsentCard
+        v-if="!configuration.branch_pr_consent"
+        class="mt-3"
+        label="I authorize managed Hibou branch and pull-request creation for this organization, subject to caller permissions and operator limits."
+        button-label="Enable organization branch/PR consent"
+        :disabled="busy"
+        @submit="saveBranchConsent"
+      />
       <div
         v-for="(mapping, index) in settings.mappings"
         :key="index"
@@ -214,70 +204,106 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { maintenanceApi } from '@/api/maintenance'
-import { remediationApi } from '@/api/remediation'
-import type { MaintenanceSettings, MaintenanceSettingsResponse, MaintenanceSuggestion, MaintenanceSuggestions } from '@/api/maintenance'
+import { onMounted, ref, watch } from 'vue'
+import { maintenanceApi, remediationApi } from '@/api/remediation'
+import type { MaintenanceSettings, MaintenanceSettingsResponse, MaintenanceSuggestion, MaintenanceSuggestions } from '@/api/remediation'
+import RemediationConsentCard from '@/components/RemediationConsentCard.vue'
 
-const props = defineProps<{ base: string; releaseId: string; selectedBranch: string }>()
-const emit = defineEmits<{ choose: [selection: { branch: string; headSHA: string }] }>()
+const props = defineProps<{ orgBase: string; repoBase: string; releaseId: string; selectedBranch: string }>()
+const emit = defineEmits<{
+  choose: [selection: { branch: string; headSHA: string }]
+  'consent-updated': []
+}>()
+
 const busy = ref(false)
 const error = ref('')
 const configuration = ref<MaintenanceSettingsResponse>()
 const suggestions = ref<MaintenanceSuggestions>()
 const settings = ref<MaintenanceSettings>({ allow_creation: false, mappings: [] })
 const confirmed = ref<Record<string, boolean>>({})
-const grantBranchConsent = ref(false)
+
 async function perform(action: () => Promise<void>) {
-  busy.value = true; error.value = ''
-  try { await action() } catch (e) { error.value = e instanceof Error ? e.message : 'Maintenance target request failed.' } finally { busy.value = false }
+  busy.value = true
+  error.value = ''
+  try {
+    await action()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Maintenance target request failed.'
+  } finally {
+    busy.value = false
+  }
 }
+
 async function load() {
   await perform(async () => {
-    const [config, targets] = await Promise.all([maintenanceApi.settings(props.base), maintenanceApi.suggestions(props.base, props.releaseId)])
+    const [config, targets] = await Promise.all([
+      maintenanceApi.settings(props.orgBase),
+      maintenanceApi.suggestions(props.repoBase, props.releaseId),
+    ])
     configuration.value = config
     settings.value = structuredClone(config.settings)
     suggestions.value = targets
     confirmed.value = {}
   })
 }
+
 function choose(candidate: MaintenanceSuggestion) {
   if (candidate.target_branch && candidate.evidence?.exists && candidate.evidence.head_sha) {
     emit('choose', { branch: candidate.target_branch, headSHA: candidate.evidence.head_sha })
   }
 }
+
 function addMapping() {
-  settings.value.mappings.push({ id: `line-${Date.now()}`, tag_pattern: '', target_template: '' })
+  settings.value.mappings.push({ id: `line-${Date.now()}-${settings.value.mappings.length + 1}`, tag_pattern: '', target_template: '' })
 }
+
 function remember() {
   if (!suggestions.value || !props.selectedBranch) return
-  settings.value.mappings.push({ id: `tag-${Date.now()}`, tag_pattern: suggestions.value.source.tag, target_template: props.selectedBranch })
+  settings.value.mappings.push({
+    id: `tag-${Date.now()}-${settings.value.mappings.length + 1}`,
+    tag_pattern: suggestions.value.source.tag,
+    target_template: props.selectedBranch,
+  })
 }
+
 async function save() {
   await perform(async () => {
-    configuration.value = await maintenanceApi.save(props.base, settings.value)
-    suggestions.value = await maintenanceApi.suggestions(props.base, props.releaseId)
+    const ids = new Set<string>()
+    for (const mapping of settings.value.mappings) {
+      const id = mapping.id.trim()
+      if (!id) throw new Error('Every mapping requires a non-empty identifier.')
+      if (ids.has(id)) throw new Error(`Duplicate mapping identifier "${id}".`)
+      ids.add(id)
+    }
+    configuration.value = await maintenanceApi.save(props.orgBase, settings.value)
+    suggestions.value = await maintenanceApi.suggestions(props.repoBase, props.releaseId)
     confirmed.value = {}
   })
 }
+
 async function create(candidate: MaintenanceSuggestion) {
   if (!suggestions.value || !confirmed.value[candidate.mapping.id]) return
   await perform(async () => {
-    const result = await maintenanceApi.create(props.base, suggestions.value!.source, candidate)
+    const result = await maintenanceApi.create(props.repoBase, suggestions.value!.source, candidate)
     emit('choose', { branch: result.target_branch, headSHA: result.source_sha })
-    suggestions.value = await maintenanceApi.suggestions(props.base, props.releaseId)
+    suggestions.value = await maintenanceApi.suggestions(props.repoBase, props.releaseId)
     confirmed.value = {}
   })
 }
+
 async function saveBranchConsent() {
-  if (!grantBranchConsent.value) return
   await perform(async () => {
-    await remediationApi.consent(props.base, true)
-    configuration.value = await maintenanceApi.settings(props.base)
-    suggestions.value = await maintenanceApi.suggestions(props.base, props.releaseId)
-    grantBranchConsent.value = false
+    await remediationApi.consent(props.orgBase, true)
+    configuration.value = await maintenanceApi.settings(props.orgBase)
+    suggestions.value = await maintenanceApi.suggestions(props.repoBase, props.releaseId)
+    emit('consent-updated')
   })
 }
+
+watch(() => [props.orgBase, props.repoBase, props.releaseId], () => {
+  void load()
+})
+
 onMounted(load)
 </script>
 

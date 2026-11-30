@@ -35,7 +35,8 @@ type workspace struct {
 	root string
 	git  git
 
-	refreshMu sync.Mutex // serialises refreshes
+	refreshMu     sync.Mutex // serialises refreshes
+	remediationMu sync.Mutex // serialises per-workspace remediation mutations
 
 	mu        sync.Mutex
 	started   bool

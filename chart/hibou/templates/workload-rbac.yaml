@@ -1,4 +1,4 @@
-{{- if .Values.workload.enabled }}
+{{- if .Values.managedRemediation.enabled }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

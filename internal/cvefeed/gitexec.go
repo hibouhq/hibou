@@ -45,14 +45,6 @@ func redactRemote(parsed *url.URL) string {
 	return copied.String()
 }
 
-// gitEnv is the minimal environment git runs with. HOME is a throwaway
-// directory so no user or system config (credential helpers, url rewrites,
-// hooks paths) applies. The shared policy preserves network/CA settings,
-// excludes server secrets and disables credential prompts.
-func gitEnv(home string) []string {
-	return gitexec.Environment(home, false)
-}
-
 // gitCommand builds a git command with the minimal environment. cleanup
 // removes the temporary HOME; call it once the command has finished.
 func gitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, func(), error) {

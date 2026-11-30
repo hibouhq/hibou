@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,8 +25,6 @@ type Tool struct {
 	RuntimeVersionOutput string
 	RegistryURL          string
 	RegistryOrigin       string
-	SandboxUID           uint32
-	SandboxGID           uint32
 }
 
 func (t Tool) validate() error {
@@ -52,18 +51,13 @@ func (t Tool) Run(ctx context.Context, root, home string, args ...string) error 
 	if err := t.validate(); err != nil {
 		return err
 	}
-	if t.SandboxUID != 0 {
-		if err := prepareSandboxOwnership(root, home, t.SandboxUID, t.SandboxGID); err != nil {
-			return err
-		}
-	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	version, err := t.command(ctx, root, home, "--version")
 	if err != nil {
 		return fmt.Errorf("check tool identity: %w", err)
 	}
-	if strings.TrimSpace(string(version)) != t.VersionOutput {
+	if strings.TrimPrefix(strings.TrimSpace(string(version)), "v") != strings.TrimPrefix(t.VersionOutput, "v") {
 		return errors.New("installed tool version differs from the approved profile")
 	}
 	if t.RuntimePath != "" {
@@ -73,7 +67,7 @@ func (t Tool) Run(ctx context.Context, root, home string, args ...string) error 
 		if err != nil {
 			return fmt.Errorf("check runtime identity: %w", err)
 		}
-		if strings.TrimSpace(string(version)) != t.RuntimeVersionOutput {
+		if strings.TrimPrefix(strings.TrimSpace(string(version)), "v") != strings.TrimPrefix(t.RuntimeVersionOutput, "v") {
 			return errors.New("installed runtime differs from the approved profile")
 		}
 	}
@@ -124,13 +118,11 @@ func InspectLocalNPM(ctx context.Context) (Tool, error) {
 	tool.RuntimePath, tool.RuntimeVersionOutput = node, strings.TrimSpace(string(version))
 	return tool, nil
 }
+
 func (t Tool) command(ctx context.Context, root, home string, args ...string) ([]byte, error) {
 	// #nosec G204 -- executable belongs to the approved profile; arguments are adapter-owned, never shell commands.
 	cmd := exec.CommandContext(ctx, t.Path, args...)
 	if err := superviseProcess(cmd); err != nil {
-		return nil, err
-	}
-	if err := sandboxCredential(cmd, t.SandboxUID, t.SandboxGID); err != nil {
 		return nil, err
 	}
 	cmd.Dir = root
@@ -161,60 +153,22 @@ func (t Tool) command(ctx context.Context, root, home string, args ...string) ([
 	return output.Bytes(), nil
 }
 
-type Relocker interface {
-	Validate(Unit) error
-	Relock(context.Context, string, Unit) error
+type toolFailure struct {
+	cause       error
+	diagnostics []byte
 }
 
-// NativeRelocker owns the supported command lines. Tools must be provisioned
-// ahead of time; missing versions are errors, never bootstrap instructions.
-type NativeRelocker struct {
-	Manager string
-	Tool    Tool
+var npmErrorCode = regexp.MustCompile(`(?m)npm (?:error|ERR!) code ([A-Z0-9_]+)`)
+
+func (e *toolFailure) Error() string {
+	code := ""
+	if match := npmErrorCode.FindSubmatch(e.diagnostics); len(match) == 2 {
+		switch string(match[1]) {
+		case "EUSAGE", "ELOCKVERIFY", "EBADENGINE", "ETARGET", "EINTEGRITY", "E401", "E403", "E404", "ERESOLVE", "ENOTFOUND", "ECONNREFUSED", "ETIMEDOUT":
+			code = " (" + string(match[1]) + ")"
+		}
+	}
+	return fmt.Sprintf("process execution%s: %v", code, e.cause)
 }
 
-func (r NativeRelocker) Validate(u Unit) error {
-	if r.Manager != u.Manager {
-		return errors.New("tool profile does not match the project's package manager")
-	}
-	if err := r.Tool.validate(); err != nil {
-		return err
-	}
-	manifest, lock := filepath.Base(u.Manifest), filepath.Base(u.Lockfile)
-	if filepath.Dir(u.Manifest) != filepath.Dir(u.Lockfile) {
-		return errors.New("manifest and lockfile must share the supported project directory")
-	}
-	switch {
-	case u.Manager == "npm" && manifest == "package.json" && lock == "package-lock.json":
-	case u.Manager == "pip-tools" && manifest == "requirements.in" && lock == "requirements.txt":
-	case u.Manager == "poetry" && manifest == "pyproject.toml" && lock == "poetry.lock":
-	case u.Manager == "pipenv" && manifest == "Pipfile" && lock == "Pipfile.lock":
-	default:
-		return errors.New("unsupported manager/manifest/lockfile combination")
-	}
-	return nil
-}
-
-func (r NativeRelocker) Relock(ctx context.Context, root string, u Unit) error {
-	if err := r.Validate(u); err != nil {
-		return err
-	}
-	home, err := os.MkdirTemp("", "hibou-remediation-tool-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(home) }()
-	dir := filepath.Join(root, filepath.FromSlash(filepath.Dir(u.Manifest)))
-	var args []string
-	switch u.Manager {
-	case "npm":
-		args = []string{"install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"}
-	case "pip-tools":
-		args = []string{"--generate-hashes", "--output-file=requirements.txt", "requirements.in"}
-	case "poetry":
-		args = []string{"lock"}
-	case "pipenv":
-		args = []string{"lock"}
-	}
-	return r.Tool.Run(ctx, dir, home, args...)
-}
+func (e *toolFailure) Unwrap() error { return e.cause }

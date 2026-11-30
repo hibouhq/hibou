@@ -6,17 +6,18 @@ package workload
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hibouhq/hibou/internal/toolchain"
 )
 
 const (
@@ -27,25 +28,28 @@ const (
 
 var (
 	dnsName     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	secretName  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	digestImage = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$`)
+	qtyPattern  = regexp.MustCompile(`^[1-9][0-9]*(m|Ki|Mi|Gi)?$`)
 )
 
+// Resources holds Kubernetes compute and ephemeral-storage requests and limits.
 type Resources struct {
 	CPURequest, CPULimit, MemoryRequest, MemoryLimit, StorageRequest, StorageLimit string
 }
 
+// DefaultResources returns the default bounded compute and scratch limits for workload pods.
 func DefaultResources() Resources {
 	return Resources{"250m", "2", "256Mi", "2Gi", "1Gi", "2Gi"}
 }
 
+// Config configures the out-of-band Kubernetes remediation Job runner and broker.
 type Config struct {
 	Namespace, ControllerNamespace, RuntimeClass, ServiceAccount string
-	// Images is the operator-approved digest allowlist, not repository input.
-	Images              []string
-	BrokerURL, CABundle string
-	ImagePullSecrets    []string
-	// RuntimeValidated attests operator qualification of user namespaces and the
-	// chosen sandbox runtime on every eligible node; API version alone cannot.
+	// Images is derived from the approved toolchain catalog, never repository input.
+	Images                        []string
+	BrokerURL, CABundle           string
+	ImagePullSecrets              []string
 	RuntimeValidated              bool
 	Deadline, PollInterval        time.Duration
 	MaxInputBytes, MaxOutputBytes int64
@@ -61,18 +65,18 @@ func (c Config) normalized() (Config, error) {
 	if c.Namespace == c.ControllerNamespace {
 		return c, errors.New("execution namespace must differ from controller/API namespace")
 	}
-	seen := map[string]bool{}
-	secretName := regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	if len(c.ImagePullSecrets) > 8 {
 		return c, errors.New("at most eight approved image pull secrets are supported")
 	}
+	seen := make(map[string]bool, len(c.ImagePullSecrets))
 	for _, name := range c.ImagePullSecrets {
 		if len(name) > 253 || !secretName.MatchString(name) || seen[name] {
 			return c, errors.New("invalid or duplicate execution-namespace image pull secret name")
 		}
 		seen[name] = true
 	}
-	c.ImagePullSecrets = append([]string(nil), c.ImagePullSecrets...)
+	c.ImagePullSecrets = slices.Clone(c.ImagePullSecrets)
+
 	if len(c.Images) == 0 || len(c.Images) > 32 {
 		return c, errors.New("workload requires one to 32 approved digest images")
 	}
@@ -83,8 +87,9 @@ func (c Config) normalized() (Config, error) {
 		}
 		images[image] = true
 	}
-	c.Images = append([]string(nil), c.Images...)
-	sort.Strings(c.Images)
+	c.Images = slices.Clone(c.Images)
+	slices.Sort(c.Images)
+
 	if !c.RuntimeValidated {
 		return c, errors.New("operator must validate sandbox runtime and user namespace support")
 	}
@@ -116,34 +121,46 @@ func (c Config) normalized() (Config, error) {
 	if c.Resources == (Resources{}) {
 		c.Resources = DefaultResources()
 	}
-	quantity := regexp.MustCompile(`^[1-9][0-9]*(m|Ki|Mi|Gi)?$`)
 	for _, v := range []string{c.Resources.CPURequest, c.Resources.CPULimit, c.Resources.MemoryRequest, c.Resources.MemoryLimit, c.Resources.StorageRequest, c.Resources.StorageLimit} {
-		if !quantity.MatchString(v) {
+		if !qtyPattern.MatchString(v) {
 			return c, errors.New("invalid workload resource quantity")
 		}
 	}
 	return c, nil
 }
 
-// ConfigFromEnv is shared by the dedicated controller, not the API process.
+// ConfigFromEnv loads workload runner settings and derives allowed worker images
+// directly from HIBOU_REMEDIATION_PROFILES.
 func ConfigFromEnv() (Config, error) {
 	c := Config{
-		Namespace: os.Getenv("HIBOU_WORKLOAD_NAMESPACE"), ControllerNamespace: os.Getenv("HIBOU_WORKLOAD_CONTROLLER_NAMESPACE"),
-		RuntimeClass:   os.Getenv("HIBOU_WORKLOAD_RUNTIME_CLASS"),
-		ServiceAccount: os.Getenv("HIBOU_WORKLOAD_SERVICE_ACCOUNT"), BrokerURL: os.Getenv("HIBOU_WORKLOAD_BROKER_URL"),
-		CABundle: os.Getenv("HIBOU_WORKLOAD_CA"), RuntimeValidated: os.Getenv("HIBOU_WORKLOAD_RUNTIME_VALIDATED") == "true",
-		Resources: DefaultResources(),
+		Namespace:           os.Getenv("HIBOU_WORKLOAD_NAMESPACE"),
+		ControllerNamespace: os.Getenv("HIBOU_WORKLOAD_CONTROLLER_NAMESPACE"),
+		RuntimeClass:        os.Getenv("HIBOU_WORKLOAD_RUNTIME_CLASS"),
+		ServiceAccount:      os.Getenv("HIBOU_WORKLOAD_SERVICE_ACCOUNT"),
+		BrokerURL:           os.Getenv("HIBOU_WORKLOAD_BROKER_URL"),
+		CABundle:            os.Getenv("HIBOU_WORKLOAD_CA"),
+		RuntimeValidated:    os.Getenv("HIBOU_WORKLOAD_RUNTIME_VALIDATED") == "true",
+		Resources:           DefaultResources(),
 	}
 	if os.Getenv("HIBOU_WORKLOAD_IMAGE") != "" {
-		return c, errors.New("HIBOU_WORKLOAD_IMAGE is retired; configure HIBOU_WORKLOAD_IMAGES")
+		return c, errors.New("HIBOU_WORKLOAD_IMAGE is retired; configure HIBOU_REMEDIATION_PROFILES")
 	}
-	if err := json.Unmarshal([]byte(os.Getenv("HIBOU_WORKLOAD_IMAGES")), &c.Images); err != nil {
-		return c, errors.New("HIBOU_WORKLOAD_IMAGES must be a JSON array of approved digest images")
+	profiles, err := toolchain.ParseCatalog([]byte(os.Getenv("HIBOU_REMEDIATION_PROFILES")))
+	if err != nil {
+		return c, err
+	}
+	seenImages := make(map[string]bool, len(profiles))
+	for _, profile := range profiles {
+		if !seenImages[profile.Image] {
+			seenImages[profile.Image] = true
+			c.Images = append(c.Images, profile.Image)
+		}
 	}
 	if names := os.Getenv("HIBOU_WORKLOAD_IMAGE_PULL_SECRETS"); names != "" {
-		c.ImagePullSecrets = strings.Split(names, ",")
-		for i := range c.ImagePullSecrets {
-			c.ImagePullSecrets[i] = strings.TrimSpace(c.ImagePullSecrets[i])
+		for _, entry := range strings.Split(names, ",") {
+			if trimmed := strings.TrimSpace(entry); trimmed != "" {
+				c.ImagePullSecrets = append(c.ImagePullSecrets, trimmed)
+			}
 		}
 	}
 	for _, p := range []struct {
@@ -169,12 +186,7 @@ func ConfigFromEnv() (Config, error) {
 }
 
 func (c Config) approvedImage(image string) bool {
-	for _, approved := range c.Images {
-		if image == approved {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(c.Images, image)
 }
 
 func (c Config) approvedPodImage(p PodSpec) bool {
@@ -195,13 +207,19 @@ func tlsClient(ca string) (*http.Client, error) {
 		return nil, errors.New("valid public CA PEM required")
 	}
 	return &http.Client{
-		Timeout:       30 * time.Second,
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, MaxIdleConnsPerHost: 8, ResponseHeaderTimeout: 10 * time.Second, MaxResponseHeaderBytes: 32 << 10},
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig:        &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			MaxIdleConnsPerHost:    8,
+			ResponseHeaderTimeout:  10 * time.Second,
+			MaxResponseHeaderBytes: 32 << 10,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirects forbidden") },
 	}, nil
 }
 
 func invalidStatus(code int) error { return fmt.Errorf("workload endpoint returned HTTP %d", code) }
-func boundedString(s string, max int) bool {
-	return s != "" && len(s) <= max && !strings.ContainsAny(s, "\x00\r\n")
+
+func boundedString(s string, maxLen int) bool {
+	return s != "" && len(s) <= maxLen && !strings.ContainsAny(s, "\x00\r\n")
 }

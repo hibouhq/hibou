@@ -257,6 +257,37 @@ func New(cfg config.Config, log zerolog.Logger, db *sql.DB, enforcer *rbac.Enfor
 	return s, nil
 }
 
+// NewManagedControllerServer constructs a slim Server holding only the
+// dependencies required by the out-of-band Kubernetes remediation controller.
+func NewManagedControllerServer(cfg config.Config, log zerolog.Logger, db *sql.DB, forges map[string]forge.Provider) (*Server, error) {
+	lifecycleCtx, shutdownCancel := context.WithCancel(context.Background())
+	limits := effectiveLimits(cfg.Limits)
+	if db != nil {
+		store.ConfigurePool(db, store.PoolConfig{
+			MaxOpenConns:    limits.DB.MaxOpenConns,
+			MaxIdleConns:    limits.DB.MaxIdleConns,
+			ConnMaxLifetime: limits.DB.ConnMaxLifetime,
+			ConnMaxIdleTime: limits.DB.ConnMaxIdleTime,
+		})
+	}
+	s := &Server{
+		cfg:            cfg,
+		db:             db,
+		forges:         forges,
+		log:            log,
+		lifecycleCtx:   lifecycleCtx,
+		shutdownCancel: shutdownCancel,
+		queries:        store.NewQueries(db),
+		bus:            events.New(log),
+		limits:         limits,
+	}
+	if err := initializeControllerServices(s, cfg, log, forges); err != nil {
+		shutdownCancel()
+		return nil, err
+	}
+	return s, nil
+}
+
 // configureRouter installs the base middleware for one trusted proxy hop.
 func configureRouter(r chi.Router, log zerolog.Logger, clientIP ...func(http.Handler) http.Handler) {
 	configureRouterWithHops(r, log, 1, clientIP...)
@@ -282,6 +313,26 @@ func configureRouterWithHops(r chi.Router, log zerolog.Logger, forwardedHops int
 	r.Use(middleware.Recoverer)
 }
 
+func initializeControllerServices(s *Server, cfg config.Config, log zerolog.Logger, forges map[string]forge.Provider) error {
+	backend := normalizeArtifactBackend(cfg.ArtifactBackend)
+	artifactStore, err := newArtifactStore(cfg, backend)
+	if err != nil {
+		return fmt.Errorf("initialize artifact backend %q: %w", backend, err)
+	}
+	s.objStore = artifactStore
+	s.repoConfigLoader = repoconfig.NewLoader(forges, log)
+	providers := buildAdvisoryProviders(cfg, log, s.queries)
+	advisoryCache := cache.New(s.queries, cache.Config{DefaultTTL: cfg.CacheTTL}, log)
+	advisoryIngester := advisory.NewIngester(s.queries, log)
+	// Triage authors advisory data through the same ingester every provider
+	// uses, which is what makes an authored mapping indistinguishable
+	// downstream from one that arrived from OSV.
+	s.advisoryIngester = advisoryIngester
+	s.advisoryScanner = scanner.New(s.queries, advisoryCache, advisoryIngester, s.bus, providers, log)
+	s.advisoryProviders = configuredAdvisoryProviderNames(cfg.AdvisoryScan.Providers, providers)
+	return nil
+}
+
 func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, forges map[string]forge.Provider) error {
 	success := false
 	defer func() {
@@ -295,12 +346,9 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 	}()
 
 	initializeWebsocketFanout(s, cfg, log)
-	backend := normalizeArtifactBackend(cfg.ArtifactBackend)
-	artifactStore, err := newArtifactStore(cfg, backend)
-	if err != nil {
-		return fmt.Errorf("initialize artifact backend %q: %w", backend, err)
+	if err := initializeControllerServices(s, cfg, log, forges); err != nil {
+		return err
 	}
-	s.objStore = artifactStore
 	s.notifySvc = notify.NewService(s.queries, s.wsFanout, s.bus, log)
 	deltaStore := delta.NewStoreAdapter(s.queries)
 	s.deltaSvc = delta.NewService(deltaStore, log, deltaStore)
@@ -313,7 +361,6 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 		}
 		return s.presenceOptions(ctx, s.queries, snapshot)
 	})
-	s.repoConfigLoader = repoconfig.NewLoader(s.forges, log)
 	s.onboardingSvc = repoconfig.NewOnboardingService(s.forges, log)
 	s.inventorySvc = repoinventory.NewService(s.queries, s.forges, log)
 	s.orgProvisionSvc = orgprovision.NewService(orgprovision.NewStoreAdapter(s.queries), s.enforcer, s.forges, cfg.AutoProvisionOrgs, log)
@@ -334,15 +381,6 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 		return err
 	}
 	s.scanCatalog = scanCatalog
-	providers := buildAdvisoryProviders(cfg, log, s.queries)
-	advisoryCache := cache.New(s.queries, cache.Config{DefaultTTL: cfg.CacheTTL}, log)
-	advisoryIngester := advisory.NewIngester(s.queries, log)
-	// Triage authors advisory data through the same ingester every provider
-	// uses, which is what makes an authored mapping indistinguishable
-	// downstream from one that arrived from OSV.
-	s.advisoryIngester = advisoryIngester
-	s.advisoryScanner = scanner.New(s.queries, advisoryCache, advisoryIngester, s.bus, providers, log)
-	s.advisoryProviders = configuredAdvisoryProviderNames(cfg.AdvisoryScan.Providers, providers)
 	s.advisoryScanSlots = make(chan struct{}, max(1, cfg.AdvisoryScan.MaxConcurrency))
 	if len(s.advisoryProviders) == 0 {
 		log.Info().Strs("configured_providers", append([]string(nil), cfg.AdvisoryScan.Providers...)).Msg("advisory scanning disabled: no supported providers are configured")
@@ -894,6 +932,9 @@ func (s *Server) routes(siteFS fs.FS) {
 						})
 					})
 					r.With(limitScans).Post("/sca/enable", s.handleEnableSCA)
+					r.Put("/remediation/consent", s.handleRemediationConsent)
+					r.Get("/remediation/maintenance-settings", s.handleManagedMaintenanceSettings)
+					r.Put("/remediation/maintenance-settings", s.handleManagedMaintenanceSettingsUpdate)
 					r.Route("/repos", func(r chi.Router) {
 						r.Post("/", s.handleEnrollRepo)
 						r.With(limitScans).Post("/sync", s.handleSyncRepos)
@@ -1253,18 +1294,22 @@ func newArtifactWorkerID() string {
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.beginDrain()
 
-	httpErrCh := make(chan error, 1)
-	go func() {
-		httpErrCh <- s.http.Shutdown(ctx)
-	}()
-
-	artifactErr := s.waitForActiveArtifacts(ctx)
-	httpErr := <-httpErrCh
+	var httpErr error
+	if s.http != nil {
+		httpErrCh := make(chan error, 1)
+		go func() {
+			httpErrCh <- s.http.Shutdown(ctx)
+		}()
+		artifactErr := s.waitForActiveArtifacts(ctx)
+		httpErr = errors.Join(<-httpErrCh, artifactErr)
+	} else {
+		httpErr = s.waitForActiveArtifacts(ctx)
+	}
 
 	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), s.claimReleaseTimeout())
 	defer releaseCancel()
 	releaseErr := errors.Join(s.releaseArtifactClaims(releaseCtx), s.releaseSecretScanClaims(releaseCtx), s.releaseDepExtractionClaims(releaseCtx))
-	if s.queries != nil {
+	if s.queries != nil && s.artifactWorkerID != "" {
 		if err := s.queries.MarkWorkerStopped(releaseCtx, s.artifactWorkerID); err != nil {
 			s.log.Warn().Err(err).Msg("marking worker stopped failed")
 		}
@@ -1301,7 +1346,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		scansErr = fmt.Errorf("wait for advisory scan cleanup: %w", scanCleanupCtx.Err())
 	}
 
-	return errors.Join(httpErr, artifactErr, releaseErr, wsErr, listenerErr, scansErr)
+	return errors.Join(httpErr, releaseErr, wsErr, listenerErr, scansErr)
 }
 
 func (s *Server) shutdownTimeout() time.Duration {

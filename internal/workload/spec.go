@@ -7,6 +7,13 @@ import (
 	"time"
 )
 
+const (
+	ownerLabel   = "workload.hibou.dev/controller"
+	attemptLabel = "workload.hibou.dev/attempt"
+	fenceLabel   = "workload.hibou.dev/fence"
+	classLabel   = "workload.hibou.dev/class"
+)
+
 type Metadata struct {
 	Name              string            `json:"name,omitempty"`
 	UID               string            `json:"uid,omitempty"`
@@ -15,6 +22,7 @@ type Metadata struct {
 	DeletionTimestamp *string           `json:"deletionTimestamp,omitempty"`
 	CreationTimestamp *time.Time        `json:"creationTimestamp,omitempty"`
 }
+
 type OwnerReference struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
@@ -22,6 +30,7 @@ type OwnerReference struct {
 	UID        string `json:"uid"`
 	Controller bool   `json:"controller"`
 }
+
 type Job struct {
 	APIVersion string   `json:"apiVersion"`
 	Kind       string   `json:"kind"`
@@ -36,6 +45,7 @@ type Job struct {
 		} `json:"conditions,omitempty"`
 	} `json:"status,omitempty"`
 }
+
 type JobSpec struct {
 	BackoffLimit            int   `json:"backoffLimit"`
 	ActiveDeadlineSeconds   int64 `json:"activeDeadlineSeconds"`
@@ -47,6 +57,7 @@ type JobSpec struct {
 		Spec     PodSpec  `json:"spec"`
 	} `json:"template"`
 }
+
 type Pod struct {
 	Metadata Metadata `json:"metadata"`
 	Spec     PodSpec  `json:"spec"`
@@ -54,6 +65,7 @@ type Pod struct {
 		Phase string `json:"phase"`
 	} `json:"status"`
 }
+
 type PodSpec struct {
 	hostUsersPresent              bool
 	HostUsers                     bool                   `json:"hostUsers"`
@@ -72,6 +84,7 @@ type PodSpec struct {
 	Containers                    []Container            `json:"containers"`
 	Volumes                       []Volume               `json:"volumes"`
 }
+
 type LocalObjectReference struct {
 	Name string `json:"name"`
 }
@@ -113,6 +126,7 @@ type PodSecurity struct {
 		Type string `json:"type"`
 	} `json:"seccompProfile"`
 }
+
 type Container struct {
 	Name            string   `json:"name"`
 	Image           string   `json:"image"`
@@ -134,6 +148,7 @@ type Container struct {
 	VolumeMounts []VolumeMount `json:"volumeMounts"`
 	WorkingDir   string        `json:"workingDir"`
 }
+
 type Env struct {
 	Name      string `json:"name"`
 	Value     string `json:"value,omitempty"`
@@ -143,10 +158,12 @@ type Env struct {
 		} `json:"fieldRef"`
 	} `json:"valueFrom,omitempty"`
 }
+
 type VolumeMount struct {
 	Name      string `json:"name"`
 	MountPath string `json:"mountPath"`
 }
+
 type Volume struct {
 	Name     string `json:"name"`
 	EmptyDir struct {
@@ -154,17 +171,22 @@ type Volume struct {
 	} `json:"emptyDir"`
 }
 
-const ownerLabel = "workload.hibou.dev/controller"
-const attemptLabel = "workload.hibou.dev/attempt"
-const fenceLabel = "workload.hibou.dev/fence"
-const classLabel = "workload.hibou.dev/class"
+func hash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])[:40]
+}
 
-func hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:])[:40] }
 func (c Config) owner() string {
 	return hash(c.ControllerNamespace + "/" + c.Namespace + "/" + c.ServiceAccount)
 }
+
 func (c Config) job(attempt, token, fence, image string) Job {
-	labels := map[string]string{ownerLabel: c.owner(), attemptLabel: attempt, fenceLabel: hash(fence), classLabel: ClassRemediation}
+	labels := map[string]string{
+		ownerLabel:   c.owner(),
+		attemptLabel: attempt,
+		fenceLabel:   hash(fence),
+		classLabel:   ClassRemediation,
+	}
 	j := Job{APIVersion: "batch/v1", Kind: "Job", Metadata: Metadata{Name: "hibou-" + attempt, Labels: labels}}
 	j.Spec.BackoffLimit = 0
 	j.Spec.Completions = 1
@@ -172,20 +194,48 @@ func (c Config) job(attempt, token, fence, image string) Job {
 	j.Spec.ActiveDeadlineSeconds = int64(c.Deadline.Seconds())
 	j.Spec.TTLSecondsAfterFinished = 300
 	j.Spec.Template.Metadata = Metadata{Labels: labels}
-	p := PodSpec{HostUsers: false, ServiceAccountName: c.ServiceAccount, RuntimeClassName: c.RuntimeClass, RestartPolicy: "Never", ActiveDeadlineSeconds: int64(c.Deadline.Seconds()), TerminationGracePeriodSeconds: 10}
+
+	p := PodSpec{
+		HostUsers:                     false,
+		ServiceAccountName:            c.ServiceAccount,
+		RuntimeClassName:              c.RuntimeClass,
+		RestartPolicy:                 "Never",
+		ActiveDeadlineSeconds:         int64(c.Deadline.Seconds()),
+		TerminationGracePeriodSeconds: 10,
+	}
 	for _, name := range c.ImagePullSecrets {
 		p.ImagePullSecrets = append(p.ImagePullSecrets, LocalObjectReference{Name: name})
 	}
 	p.SecurityContext = PodSecurity{RunAsNonRoot: true, RunAsUser: UID, RunAsGroup: UID, FSGroup: UID}
 	p.SecurityContext.SeccompProfile.Type = "RuntimeDefault"
-	w := Container{Name: "workload", Image: image, ImagePullPolicy: "IfNotPresent", Command: []string{"/usr/local/bin/hibou", "workload-execute"}, WorkingDir: "/scratch"}
+
+	w := Container{
+		Name:            "workload",
+		Image:           image,
+		ImagePullPolicy: "IfNotPresent",
+		Command:         []string{"/usr/local/bin/hibou", "workload-execute"},
+		WorkingDir:      "/scratch",
+	}
 	w.SecurityContext.ReadOnlyRootFilesystem = true
 	w.SecurityContext.Capabilities.Drop = []string{"ALL"}
-	w.Resources.Requests = map[string]string{"cpu": c.Resources.CPURequest, "memory": c.Resources.MemoryRequest, "ephemeral-storage": c.Resources.StorageRequest}
-	w.Resources.Limits = map[string]string{"cpu": c.Resources.CPULimit, "memory": c.Resources.MemoryLimit, "ephemeral-storage": c.Resources.StorageLimit}
-	w.Env = []Env{{Name: "HIBOU_WORKLOAD_URL", Value: c.BrokerURL + "/v1/workloads/" + attempt}, {Name: "HIBOU_WORKLOAD_TOKEN", Value: token}, {Name: "HIBOU_WORKLOAD_CA", Value: c.CABundle}, {Name: "HIBOU_WORKLOAD_POD_UID"}}
+	w.Resources.Requests = map[string]string{
+		"cpu":               c.Resources.CPURequest,
+		"memory":            c.Resources.MemoryRequest,
+		"ephemeral-storage": c.Resources.StorageRequest,
+	}
+	w.Resources.Limits = map[string]string{
+		"cpu":               c.Resources.CPULimit,
+		"memory":            c.Resources.MemoryLimit,
+		"ephemeral-storage": c.Resources.StorageLimit,
+	}
+	w.Env = []Env{
+		{Name: "HIBOU_WORKLOAD_URL", Value: c.BrokerURL + "/v1/workloads/" + attempt},
+		{Name: "HIBOU_WORKLOAD_TOKEN", Value: token},
+		{Name: "HIBOU_WORKLOAD_CA", Value: c.CABundle},
+		{Name: "HIBOU_WORKLOAD_POD_UID"},
+	}
 	_ = json.Unmarshal([]byte(`{"fieldRef":{"fieldPath":"metadata.uid"}}`), &w.Env[3].ValueFrom)
-	w.VolumeMounts = []VolumeMount{{"scratch", "/scratch"}}
+	w.VolumeMounts = []VolumeMount{{Name: "scratch", MountPath: "/scratch"}}
 	p.Containers = []Container{w}
 	p.Volumes = []Volume{{Name: "scratch"}}
 	p.Volumes[0].EmptyDir.SizeLimit = c.Resources.StorageRequest

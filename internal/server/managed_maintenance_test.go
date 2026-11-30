@@ -25,9 +25,14 @@ type managedMaintenanceTestForge struct {
 func (f *managedMaintenanceTestForge) CheckMaintenanceCreation(context.Context, string, string) error {
 	return nil
 }
+
 func (f *managedMaintenanceTestForge) InspectMaintenanceTarget(_ context.Context, _, _, tag, sha, target string) (*forge.MaintenanceEvidence, error) {
-	return &forge.MaintenanceEvidence{SourceTag: tag, SourceSHA: sha, TagSHA: sha, TagConfirmed: true, TargetBranch: target, Exists: f.exists, HeadSHA: sha, SourceAncestor: f.exists}, nil
+	return &forge.MaintenanceEvidence{
+		SourceTag: tag, SourceSHA: sha, TagSHA: sha, TagConfirmed: true,
+		TargetBranch: target, Exists: f.exists, HeadSHA: sha, SourceAncestor: f.exists,
+	}, nil
 }
+
 func (f *managedMaintenanceTestForge) CreateApprovedMaintenanceTarget(_ context.Context, _, _ string, r forge.MaintenanceCreation) (*forge.MaintenanceCreated, error) {
 	if err := forge.CheckMaintenanceBranch(r.TargetBranch, r.ApprovedPatterns); err != nil {
 		return nil, err
@@ -38,15 +43,46 @@ func (f *managedMaintenanceTestForge) CreateApprovedMaintenanceTarget(_ context.
 			return nil, forge.ErrMaintenanceTargetCollision
 		}
 		result.Reconciled = true
-		return result, r.Audit("reconciled", result)
+		return result, nil
 	}
-	if err := r.Audit("ref_intent", result); err != nil {
-		return nil, err
+	if r.Audit != nil {
+		if err := r.Audit("ref_intent", nil); err != nil {
+			return nil, err
+		}
 	}
 	f.exists = true
 	f.writes++
 	result.Created = true
-	return result, r.Audit("created", result)
+	return result, nil
+}
+
+func TestManagedMaintenanceMappingUsesExplicitTagPattern(t *testing.T) {
+	settings := managedMaintenanceSettings{Mappings: []managedMaintenanceMapping{{ID: "line-1", TagPattern: "v1.2.*", TargetTemplate: "release/{major}.{minor}"}}}
+	if err := settings.validate(); err != nil {
+		t.Fatal(err)
+	}
+	mapping := settings.Mappings[0]
+	target, matched, err := mapping.target("v1.2.3")
+	if err != nil || !matched || target != "release/1.2" {
+		t.Fatalf("explicit mapping: %q %v %v", target, matched, err)
+	}
+	if _, matched, err := mapping.target("v2.0.0"); err != nil || matched {
+		t.Fatalf("unmapped line was guessed: %v %v", matched, err)
+	}
+	for _, template := range []string{"release/{unknown}", "../main", "release/.hidden", "release/main.lock"} {
+		bad := managedMaintenanceSettings{Mappings: []managedMaintenanceMapping{{ID: "bad", TagPattern: "*", TargetTemplate: template}}}
+		if bad.validate() == nil {
+			t.Fatalf("unsafe template accepted: %s", template)
+		}
+	}
+}
+
+func TestManagedMaintenanceMappingDoesNotUseDependencyInventoryBranches(t *testing.T) {
+	org := &store.Organization{Settings: json.RawMessage(`{"dependencies":{"branches":["release/*"]},"dependency_branches":["main","release/*"]}`)}
+	settings, err := parseManagedMaintenanceSettings(org)
+	if err != nil || settings.AllowCreation || len(settings.Mappings) != 0 {
+		t.Fatalf("inventory policy became maintenance mapping: %v %v", settings, err)
+	}
 }
 
 func TestManagedMaintenanceCreationRequiresMappingConsentAndOperatorPolicy(t *testing.T) {
@@ -92,12 +128,14 @@ func TestManagedMaintenanceCreationRequiresMappingConsentAndOperatorPolicy(t *te
 	payload := func() map[string]any {
 		return map[string]any{"release_id": release.ID, "mapping_id": "line-1-2", "target_branch": "release/1.2", "source_tag": "v1.2.3", "source_sha": source}
 	}
+
 	t.Setenv("HIBOU_REMEDIATION_MAINTENANCE_BRANCH_ALLOWLIST", "")
 	w := httptest.NewRecorder()
 	s.handleManagedMaintenanceCreate(w, request(admin, payload()))
 	if w.Code != http.StatusConflict || remote.writes != 0 {
 		t.Fatalf("default policy allowed creation: %d %s", w.Code, w.Body.String())
 	}
+
 	t.Setenv("HIBOU_REMEDIATION_MAINTENANCE_BRANCH_ALLOWLIST", "release/*")
 	for _, tt := range []struct {
 		name   string
@@ -120,6 +158,7 @@ func TestManagedMaintenanceCreationRequiresMappingConsentAndOperatorPolicy(t *te
 			}
 		})
 	}
+
 	for attempt := 0; attempt < 2; attempt++ {
 		w := httptest.NewRecorder()
 		s.handleManagedMaintenanceCreate(w, request(admin, payload()))
@@ -140,21 +179,52 @@ func TestManagedMaintenanceCreationRequiresMappingConsentAndOperatorPolicy(t *te
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs WHERE org_id=$1 AND action='remediation.maintenance.intent'`, org.ID).Scan(&intents); err != nil || intents != 1 {
 		t.Fatalf("durable creation intent missing/duplicated: %d %v", intents, err)
 	}
-	configurationRequest := request(admin, map[string]any{"allow_creation": true, "mappings": settings.Mappings})
-	configurationRequest = configurationRequest.WithContext(auth.WithTokenAuth(configurationRequest.Context(), &auth.TokenAuth{Scoped: true, Scope: apitoken.Scope{
-		Org: org.Slug, Repos: apitoken.RepoSelector{Mode: apitoken.RepoList, Slugs: []string{repo.Slug}},
-		Permissions: map[apitoken.Capability]apitoken.AccessLevel{apitoken.CapAdmin: apitoken.AccessWrite},
-	}}))
+
+	// Org-level maintenance settings GET and PUT.
+	getReq := newEnrollRequest(t, viewer, org.Provider, org.Slug, nil)
+	w = httptest.NewRecorder()
+	s.handleManagedMaintenanceSettings(w, getReq)
+	if w.Code != http.StatusOK {
+		t.Fatalf("org maintenance GET failed: %d %s", w.Code, w.Body.String())
+	}
+
+	configurationRequest := newEnrollRequest(t, admin, org.Provider, org.Slug, map[string]any{"allow_creation": true, "mappings": settings.Mappings})
+	configurationRequest = configurationRequest.WithContext(auth.WithTokenAuth(configurationRequest.Context(), &auth.TokenAuth{
+		Scoped: true,
+		Scope: apitoken.Scope{
+			Org:         org.Slug,
+			Repos:       apitoken.RepoSelector{Mode: apitoken.RepoList, Slugs: []string{repo.Slug}},
+			Permissions: map[apitoken.Capability]apitoken.AccessLevel{apitoken.CapAdmin: apitoken.AccessWrite},
+		},
+	}))
 	w = httptest.NewRecorder()
 	s.handleManagedMaintenanceSettingsUpdate(w, configurationRequest)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("repo-scoped admin changed organization mappings: %d %s", w.Code, w.Body.String())
 	}
+
 	w = httptest.NewRecorder()
-	s.handleManagedMaintenanceSettingsUpdate(w, request(admin, map[string]any{"allow_creation": false, "mappings": settings.Mappings}))
+	s.handleManagedMaintenanceSettingsUpdate(w, newEnrollRequest(t, admin, org.Provider, org.Slug, map[string]any{"allow_creation": false, "mappings": settings.Mappings}))
 	if w.Code != http.StatusOK {
 		t.Fatalf("organization admin could not save mappings: %d %s", w.Code, w.Body.String())
 	}
+	var updateResp struct {
+		Data ManagedMaintenanceSettingsResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &updateResp); err != nil {
+		t.Fatal(err)
+	}
+	if updateResp.Data.CreationAvailable || updateResp.Data.CreationReason == "" {
+		t.Fatalf("PUT did not return creation readiness: %+v", updateResp.Data)
+	}
+
+	// Creating when AllowCreation=false must return 403 up front.
+	w = httptest.NewRecorder()
+	s.handleManagedMaintenanceCreate(w, request(admin, payload()))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("creation without allow_creation returned %d want 403: %s", w.Code, w.Body.String())
+	}
+
 	stored, err := s.queries.GetOrganizationByID(ctx, org.ID)
 	if err != nil || !strings.Contains(string(stored.Settings), `"keep": true`) {
 		t.Fatalf("mapping update overwrote unrelated settings: %v %v", stored, err)

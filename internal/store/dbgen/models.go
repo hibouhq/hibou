@@ -2284,24 +2284,34 @@ type RemediationEvent struct {
 }
 
 type RemediationJob struct {
-	ID           uuid.UUID       `json:"id"`
-	RepoID       uuid.UUID       `json:"repo_id"`
-	CreatorID    uuid.NullUUID   `json:"creator_id"`
-	BaseSha      string          `json:"base_sha"`
-	SourceRef    string          `json:"source_ref"`
-	TargetBranch string          `json:"target_branch"`
-	Revision     int32           `json:"revision"`
-	State        string          `json:"state"`
-	Request      json.RawMessage `json:"request"`
-	Result       json.RawMessage `json:"result"`
-	Error        string          `json:"error"`
-	ArtifactKey  string          `json:"artifact_key"`
-	LeaseToken   uuid.NullUUID   `json:"lease_token"`
-	LeaseUntil   sql.NullTime    `json:"lease_until"`
-	Attempts     int32           `json:"attempts"`
-	ExpiresAt    time.Time       `json:"expires_at"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
+	ID                 uuid.UUID       `json:"id"`
+	RepoID             uuid.UUID       `json:"repo_id"`
+	CreatorID          uuid.NullUUID   `json:"creator_id"`
+	BaseSha            string          `json:"base_sha"`
+	SourceRef          string          `json:"source_ref"`
+	TargetBranch       string          `json:"target_branch"`
+	Revision           int32           `json:"revision"`
+	State              string          `json:"state"`
+	Request            json.RawMessage `json:"request"`
+	Result             json.RawMessage `json:"result"`
+	Error              string          `json:"error"`
+	ArtifactKey        string          `json:"artifact_key"`
+	LeaseToken         uuid.NullUUID   `json:"lease_token"`
+	LeaseUntil         sql.NullTime    `json:"lease_until"`
+	PublishLeaseToken  uuid.NullUUID   `json:"publish_lease_token"`
+	PublishLeaseUntil  sql.NullTime    `json:"publish_lease_until"`
+	PublishedCommitSha string          `json:"published_commit_sha"`
+	Attempts           int32           `json:"attempts"`
+	ExpiresAt          time.Time       `json:"expires_at"`
+	CreatedAt          time.Time       `json:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at"`
+}
+
+type RemediationMaintenanceLock struct {
+	RepoID       uuid.UUID `json:"repo_id"`
+	TargetBranch string    `json:"target_branch"`
+	LeaseToken   uuid.UUID `json:"lease_token"`
+	LeaseUntil   time.Time `json:"lease_until"`
 }
 
 type RemediationWorkloadAttempt struct {

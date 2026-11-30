@@ -107,18 +107,19 @@ func verifyPatchContents(ctx context.Context, source, home string, artifact Arti
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return nil, err
 	}
+	paths := make([]string, 0, len(artifact.Changes))
 	for _, change := range artifact.Changes {
 		if !safePath(change.Path) {
 			return nil, errors.New("unsafe artifact path")
 		}
-		mode, err := gitOutput(ctx, source, home, "ls-tree", artifact.BaseSHA, "--", change.Path)
-		if err != nil || !strings.HasPrefix(string(mode), "100644 blob ") {
-			return nil, errors.New("artifact targets an unsupported base file mode")
-		}
-		data, err := gitOutput(ctx, source, home, "cat-file", "blob", artifact.BaseSHA+":"+change.Path)
-		if err != nil {
-			return nil, err
-		}
+		paths = append(paths, change.Path)
+	}
+	blobs, err := readCommittedBlobs(ctx, source, home, artifact.BaseSHA, paths)
+	if err != nil {
+		return nil, errors.New("artifact targets an unsupported or missing base file")
+	}
+	for _, change := range artifact.Changes {
+		data := blobs[change.Path]
 		if len(data) > MaxFileBytes || digest(data) != change.Before {
 			return nil, errors.New("artifact input hashes do not match its commit")
 		}
