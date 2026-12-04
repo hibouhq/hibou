@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,8 @@ import (
 	"github.com/google/osv-scalibr/clients/resolution"
 	purl "github.com/package-url/packageurl-go"
 	"github.com/tidwall/sjson"
+
+	"github.com/hibouhq/hibou/internal/version"
 )
 
 var npmPackageName = regexp.MustCompile(`^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -264,6 +267,7 @@ func newNPMProxyHandler(ctx context.Context, prefix, proxyBaseURL string, match 
 			fail(err, http.StatusBadRequest, true)
 			return
 		}
+		req.Header.Set("User-Agent", "hibou/"+version.Version)
 		if !strings.Contains(requestPath, "/-/") {
 			req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
 		}
@@ -675,12 +679,27 @@ func rewriteNPMLocations(root, lockfile string, sources []string, destination st
 	return fsRoot.WriteFile(lockfile, data, 0o600)
 }
 
+// ManagedBrokerOptions configures which ecosystem proxies are mounted on a broker attempt.
+type ManagedBrokerOptions struct {
+	Managers              []string
+	AllowPublicRegistries bool
+}
+
 // ManagedBrokerHandler is mounted behind a shared workload broker's per-attempt
 // authentication, UID binding, lease fencing and request budgets. It dispatches
 // directly to the in-process proxy handler without opening a localhost TCP port.
 func ManagedBrokerHandler(ctx context.Context, match MatchPackages, upstream *http.Client) (http.Handler, func() error, error) {
+	return ManagedBrokerHandlerWithOptions(ctx, match, upstream, ManagedBrokerOptions{})
+}
+
+// ManagedBrokerHandlerWithOptions mounts the attempt's approved ecosystem handlers
+// and enforces private-namespace checks across all enabled registries.
+func ManagedBrokerHandlerWithOptions(ctx context.Context, match MatchPackages, upstream *http.Client, opts ManagedBrokerOptions) (http.Handler, func() error, error) {
 	if match == nil || upstream == nil {
 		return nil, nil, errors.New("managed matching and approved mirror transport are required")
+	}
+	allowManager := func(name string) bool {
+		return len(opts.Managers) == 0 || slices.Contains(opts.Managers, name)
 	}
 	const prefix = "/registry/"
 	proxy, err := newNPMProxyHandler(ctx, prefix, "", match, upstream)
@@ -703,8 +722,9 @@ func ManagedBrokerHandler(ctx context.Context, match MatchPackages, upstream *ht
 			return
 		}
 		for _, identity := range req.Purls {
-			if len(identity) > 2048 || !strings.HasPrefix(identity, "pkg:npm/") {
-				http.Error(w, "npm identities required", http.StatusBadRequest)
+			if len(identity) > 2048 || (!strings.HasPrefix(identity, "pkg:npm/") &&
+				!strings.HasPrefix(identity, "pkg:maven/") && !strings.HasPrefix(identity, "pkg:pypi/")) {
+				http.Error(w, "supported ecosystem identities required", http.StatusBadRequest)
 				return
 			}
 		}
@@ -716,8 +736,260 @@ func ManagedBrokerHandler(ctx context.Context, match MatchPackages, upstream *ht
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 	})
-	mux.Handle(prefix, proxy.handler)
-	return mux, proxy.close, nil
+	if allowManager("npm") {
+		mux.Handle(prefix, proxy.handler)
+	}
+	var publicClient *http.Client
+	if opts.AllowPublicRegistries {
+		publicClient = newPublicRegistryProxyClient()
+		nsGuard := &publicNamespaceGuard{match: match, checked: make(map[string]bool)}
+		if allowManager("maven") {
+			mux.Handle("/maven/", proxyPublicRegistryHandler(ctx, "/maven/", "https://repo.maven.apache.org/maven2/", "repo.maven.apache.org", publicClient, mavenPathNamespaceGuard(nsGuard)))
+		}
+		if allowManager("python") {
+			mux.Handle("/pypi/", proxyPublicRegistryHandler(ctx, "/pypi/", "https://pypi.org/simple/", "pypi.org", publicClient, pypiPathNamespaceGuard(nsGuard)))
+			mux.Handle("/pypi-files/", proxyPublicRegistryHandler(ctx, "/pypi-files/", "https://files.pythonhosted.org/", "files.pythonhosted.org", publicClient, pypiFileNamespaceGuard(nsGuard)))
+		}
+	}
+	closeFn := func() error {
+		err := proxy.close()
+		if publicClient != nil {
+			publicClient.CloseIdleConnections()
+		}
+		return err
+	}
+	return mux, closeFn, nil
+}
+
+type publicNamespaceGuard struct {
+	match   MatchPackages
+	mu      sync.Mutex
+	checked map[string]bool
+}
+
+func (g *publicNamespaceGuard) checkPURL(ctx context.Context, pkgPURL string) error {
+	g.mu.Lock()
+	if g.checked[pkgPURL] {
+		g.mu.Unlock()
+		return nil
+	}
+	g.mu.Unlock()
+	if err := CheckPackageNamespace(ctx, g.match, pkgPURL); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	g.checked[pkgPURL] = true
+	g.mu.Unlock()
+	return nil
+}
+
+func mavenPathNamespaceGuard(guard *publicNamespaceGuard) func(context.Context, string) error {
+	return func(ctx context.Context, rel string) error {
+		segs := strings.Split(strings.Trim(rel, "/"), "/")
+		var group, artifact string
+		switch {
+		case len(segs) >= 3 && segs[len(segs)-1] == "maven-metadata.xml":
+			artifact = segs[len(segs)-2]
+			group = strings.Join(segs[:len(segs)-2], ".")
+		case len(segs) >= 4:
+			artifact = segs[len(segs)-3]
+			group = strings.Join(segs[:len(segs)-3], ".")
+		default:
+			return errors.New("invalid maven registry path")
+		}
+		if !validMavenIdent(group) || !validMavenIdent(artifact) {
+			return errors.New("invalid maven artifact coordinate")
+		}
+		p := purl.NewPackageURL(purl.TypeMaven, group, artifact, "0.0.0", nil, "").ToString()
+		return guard.checkPURL(ctx, p)
+	}
+}
+
+func pypiPathNamespaceGuard(guard *publicNamespaceGuard) func(context.Context, string) error {
+	return func(ctx context.Context, rel string) error {
+		segs := strings.Split(strings.Trim(rel, "/"), "/")
+		if len(segs) == 0 || segs[0] == "" || !pyPkgNameRE.MatchString(segs[0]) {
+			return errors.New("invalid python package path")
+		}
+		norm := normalizePyPIName(segs[0])
+		if norm == "" {
+			return errors.New("invalid python package name")
+		}
+		p := purl.NewPackageURL(purl.TypePyPi, "", norm, "0.0.0", nil, "").ToString()
+		return guard.checkPURL(ctx, p)
+	}
+}
+
+func pypiFileNamespaceGuard(guard *publicNamespaceGuard) func(context.Context, string) error {
+	return func(ctx context.Context, rel string) error {
+		trimmed := strings.TrimPrefix(rel, "/")
+		if !strings.HasPrefix(trimmed, "packages/") {
+			return errors.New("invalid python package file path")
+		}
+		base := path.Base(trimmed)
+		if base == "" || base == "." || base == ".." {
+			return errors.New("invalid python package file name")
+		}
+		pkgName := pyPackageFromFilename(base)
+		if pkgName == "" {
+			return errors.New("unable to verify python package file identity")
+		}
+		p := purl.NewPackageURL(purl.TypePyPi, "", normalizePyPIName(pkgName), "0.0.0", nil, "").ToString()
+		return guard.checkPURL(ctx, p)
+	}
+}
+
+func pyPackageFromFilename(filename string) string {
+	lower := strings.ToLower(strings.TrimSpace(filename))
+	for _, suffix := range []string{".whl", ".tar.gz", ".zip"} {
+		if !strings.HasSuffix(lower, suffix) {
+			continue
+		}
+		stem := filename[:len(filename)-len(suffix)]
+		if suffix == ".whl" {
+			parts := strings.Split(stem, "-")
+			if len(parts) >= 5 && pyPkgNameRE.MatchString(parts[0]) {
+				return parts[0]
+			}
+			return ""
+		}
+		// Sdist names are <pkg>-<version> where version begins with a digit.
+		for i := 0; i < len(stem)-1; i++ {
+			if stem[i] == '-' && stem[i+1] >= '0' && stem[i+1] <= '9' {
+				candidate := stem[:i]
+				if pyPkgNameRE.MatchString(candidate) {
+					return candidate
+				}
+			}
+		}
+		if idx := strings.LastIndex(stem, "-"); idx > 0 && pyPkgNameRE.MatchString(stem[:idx]) {
+			return stem[:idx]
+		}
+	}
+	return ""
+}
+
+func newPublicRegistryProxyClient() *http.Client {
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		ResponseHeaderTimeout: 30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   45 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || req.URL.Scheme != "https" || req.URL.User != nil {
+				return errors.New("disallowed registry redirect")
+			}
+			switch req.URL.Hostname() {
+			case "repo.maven.apache.org", "pypi.org", "files.pythonhosted.org":
+				return nil
+			default:
+				return errors.New("registry redirect left approved host")
+			}
+		},
+	}
+}
+
+func proxyPublicRegistryHandler(ctx context.Context, prefix, baseURL, expectedHost string, client *http.Client, checkPath func(context.Context, string) error) http.Handler {
+	base, _ := url.Parse(baseURL)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ctx.Err() != nil {
+			http.Error(w, "broker closed", http.StatusGone)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.RawQuery != "" || strings.Contains(r.URL.Path, "..") || strings.ContainsAny(r.URL.Path, "\x00\r\n\\") || !strings.HasPrefix(r.URL.Path, prefix) {
+			http.Error(w, "invalid registry request path", http.StatusBadRequest)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, prefix)
+		reqCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+		defer cancel()
+		if checkPath != nil {
+			if err := checkPath(reqCtx, rel); err != nil {
+				http.Error(w, "registry request could not be approved", http.StatusForbidden)
+				return
+			}
+		}
+		target := *base
+		target.Path = strings.TrimSuffix(base.Path, "/") + "/" + strings.TrimPrefix(rel, "/")
+		if target.Hostname() != expectedHost {
+			http.Error(w, "invalid registry target", http.StatusBadRequest)
+			return
+		}
+		upReq, err := http.NewRequestWithContext(reqCtx, r.Method, target.String(), nil)
+		if err != nil {
+			http.Error(w, "invalid registry request", http.StatusBadRequest)
+			return
+		}
+		upReq.Header.Set("User-Agent", "hibou/"+version.Version)
+		if accept := r.Header.Get("Accept"); accept != "" && len(accept) <= 256 {
+			upReq.Header.Set("Accept", accept)
+		}
+		resp, err := client.Do(upReq) // #nosec G704 -- target scheme/host pinned to expectedHost above.
+		if err != nil {
+			http.Error(w, "upstream registry error", http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.ContentLength > MaxInputBytes {
+			http.Error(w, "upstream registry response exceeds limit", http.StatusBadGateway)
+			return
+		}
+		if r.Method == http.MethodHead {
+			if ct := resp.Header.Get("Content-Type"); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.WriteHeader(resp.StatusCode)
+			return
+		}
+		// Pre-buffer up to 1 MiB to fail cleanly with 502 on overflow for metadata/small files;
+		// for larger files, enforce MaxInputBytes before flushing headers when bounded.
+		const prebuffer = 1 << 20
+		headBuf, readErr := io.ReadAll(io.LimitReader(resp.Body, prebuffer+1))
+		if readErr != nil {
+			http.Error(w, "upstream registry read error", http.StatusBadGateway)
+			return
+		}
+		if len(headBuf) <= prebuffer {
+			if ct := resp.Header.Get("Content-Type"); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(headBuf)
+			return
+		}
+		if prefix != "/pypi-files/" {
+			// Metadata responses (Maven XML / PyPI Simple) must stay bounded and never truncate silently.
+			rest, restErr := io.ReadAll(io.LimitReader(resp.Body, MaxInputBytes-int64(len(headBuf))+1))
+			if restErr != nil || int64(len(headBuf)+len(rest)) > MaxInputBytes {
+				http.Error(w, "upstream registry metadata exceeds limit", http.StatusBadGateway)
+				return
+			}
+			if ct := resp.Header.Get("Content-Type"); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(headBuf)
+			_, _ = w.Write(rest)
+			return
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(headBuf)
+		_, _ = io.Copy(w, io.LimitReader(resp.Body, MaxInputBytes-int64(len(headBuf))))
+	})
 }
 
 func refuseJobRedirect(*http.Request, []*http.Request) error {

@@ -2,27 +2,65 @@ import { apiRequest } from './client'
 
 export interface VersionTarget {
   name: string
-  mode: 'exact' | 'gossip'
-  version: string
+  mode: 'exact' | 'gossip' | 'skip'
+  version?: string
   allow_prerelease?: boolean
+  allow_partial?: boolean
+}
+
+export interface RemediationPackageAdvisory {
+  id: string
+  title?: string
+  severity?: string
+  cvss_score?: number
+  is_malware?: boolean
+  fixed_versions?: string[]
+  via?: string
 }
 
 export interface RemediationDirectPackage {
   name: string
   version: string
   recommended_version?: string
+  min_safe_version?: string
+  declared?: string
   can_select_version?: boolean
+  advisories?: RemediationPackageAdvisory[]
 }
 
 export interface RemediationUnit {
   id: string
   manager: string
   manifest: string
-  lockfile: string
+  lockfile?: string
   vulns: string[]
   upgrade_level: 'patch' | 'minor' | 'major'
   direct_packages?: RemediationDirectPackage[]
+  advisories?: RemediationPackageAdvisory[]
   toolchain?: { id: string; fingerprint: string; node_version: string; npm_version: string }
+}
+
+export interface RemediationPackageVersion {
+  version: string
+  bump: 'current' | 'patch' | 'minor' | 'major'
+  prerelease?: boolean
+  remaining_vulns: number
+  introduced_vulns?: number
+  remaining_ids?: string[]
+  introduced_ids?: string[]
+  fixes_selected: boolean
+  policy_decision: 'allow' | 'hold' | 'deny'
+  policy_reason?: string
+  recommended?: boolean
+  minimal_fix?: boolean
+}
+
+export interface RemediationVersionsResponse {
+  unit: string
+  package: string
+  current: string
+  versions: RemediationPackageVersion[]
+  warning?: string
 }
 
 export interface RemediationModule {
@@ -46,7 +84,7 @@ export interface RemediationJob {
     artifact?: {
       sha256: string
       changes: { path: string; before_sha256: string; after_sha256: string }[]
-      units: { id: string; updates: { name: string; from: string; to: string }[]; toolchain?: RemediationUnit['toolchain'] }[]
+      units: { id: string; updates: { name: string; from: string; to: string }[]; requested_targets?: VersionTarget[]; toolchain?: RemediationUnit['toolchain'] }[]
       verification: { dependency_files_consistent: boolean; selected_vulns_addressed: boolean; no_introduced_vulns: boolean }[]
     }
   }
@@ -159,12 +197,16 @@ export const remediationApi = {
   prepare: (repoBase: string, input: { release_id?: string; target_branch?: string; maintenance_target: boolean; expected_head_sha?: string }) =>
     remediationRequest<RemediationJob>(`${repoBase}/prepare`, { method: 'POST', body: JSON.stringify(input) }),
   get: (repoBase: string, id: string) => remediationRequest<RemediationJob>(`${repoBase}/${encodeURIComponent(id)}`),
+  versions: (repoBase: string, id: string, unit: string, pkg: string, prereleases = false) =>
+    remediationRequest<RemediationVersionsResponse>(
+      `${repoBase}/${encodeURIComponent(id)}/versions?unit=${encodeURIComponent(unit)}&package=${encodeURIComponent(pkg)}${prereleases ? '&prereleases=true' : ''}`,
+    ),
   generate: (repoBase: string, job: RemediationJob, units: RemediationSelection[]) =>
-    remediationRequest<RemediationJob>(`${repoBase}/${job.id}/generate`, { method: 'POST', body: JSON.stringify({ revision: job.revision, units }) }),
+    remediationRequest<RemediationJob>(`${repoBase}/${encodeURIComponent(job.id)}/generate`, { method: 'POST', body: JSON.stringify({ revision: job.revision, units }) }),
   cancel: (repoBase: string, id: string) =>
-    remediationRequest<{ state: string }>(`${repoBase}/${id}/cancel`, { method: 'POST', body: '{}' }),
+    remediationRequest<{ state: string }>(`${repoBase}/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }),
   publish: (repoBase: string, job: RemediationJob) =>
-    remediationRequest<{ number: number; html_url: string }>(`${repoBase}/${job.id}/publish`, { method: 'POST', body: JSON.stringify({ revision: job.revision }) }),
+    remediationRequest<{ number: number; html_url: string }>(`${repoBase}/${encodeURIComponent(job.id)}/publish`, { method: 'POST', body: JSON.stringify({ revision: job.revision }) }),
   consent: (orgBase: string, enabled: boolean) =>
     remediationRequest<{ enabled: boolean }>(`${orgBase}/consent`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
 }

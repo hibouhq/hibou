@@ -339,3 +339,98 @@ func TestIDEManagedRegenerationPublishAndCancel(t *testing.T) {
 		})
 	}
 }
+
+func TestRemediationPrepareDiscoversMavenAndPythonWithoutNPM(t *testing.T) {
+	root := t.TempDir()
+	gitCmd(t, root, "init", "-q")
+	pom := `<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>api</artifactId>
+  <version>1.0.0</version>
+  <dependencies>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <version>2.15.2</version>
+    </dependency>
+  </dependencies>
+</project>
+`
+	reqs := "urllib3==2.0.6\n"
+	if err := os.MkdirAll(filepath.Join(root, "api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "worker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "api", "pom.xml"), []byte(pom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "worker", "requirements.txt"), []byte(reqs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, root, "add", ".")
+	gitCmd(t, root, "commit", "-q", "-m", "baseline")
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/orgs/forgejo/devtools/advisories/match" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			PURLs []string `json:"purls"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		matches := make([]map[string]any, 0, len(req.PURLs))
+		for _, p := range req.PURLs {
+			advs := []map[string]any{}
+			switch p {
+			case "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.2":
+				advs = append(advs, map[string]any{
+					"canonical_id":    "GHSA-maven-demo",
+					"affected_ranges": []map[string]string{{"ecosystem": "Maven", "package": "com.fasterxml.jackson.core:jackson-databind", "introduced": "2.15.0", "fixed": "2.15.3"}},
+				})
+			case "pkg:pypi/urllib3@2.0.6":
+				advs = append(advs, map[string]any{
+					"canonical_id":    "GHSA-pypi-demo",
+					"affected_ranges": []map[string]string{{"ecosystem": "PyPI", "package": "urllib3", "introduced": "2.0.0", "fixed": "2.0.7"}},
+				})
+			}
+			matches = append(matches, map[string]any{"purl": p, "supported": true, "private_namespace": false, "decision": "allow", "advisories": advs})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"matches": matches}})
+	}))
+	defer api.Close()
+
+	s := &Server{server: api.URL, token: "hb-test", workspaces: map[string]*workspace{}, docs: map[string]*document{}}
+	ws := newWorkspace(s, root)
+	ws.repo = &repoRef{Provider: "forgejo", Org: "devtools", Repo: "remediation-demo"}
+	s.workspaces[root] = ws
+	s.remediationToolInspector = func(context.Context) (remediation.Tool, error) {
+		t.Fatal("npm inspector should not be called when no package.json exists")
+		return remediation.Tool{}, nil
+	}
+
+	prepared, err := s.remediationPrepare(t.Context(), remediationPrepareParams{
+		Root:         root,
+		ConsentLocal: true,
+		UpgradeLevel: "minor",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Units) != 2 || len(prepared.Unavailable) != 0 {
+		t.Fatalf("expected 2 prepared units (maven + python) and 0 unavailable, got units=%d unavailable=%+v", len(prepared.Units), prepared.Unavailable)
+	}
+	managers := map[string]bool{}
+	for _, u := range prepared.Units {
+		managers[u.Manager] = true
+	}
+	if !managers["maven"] || !managers["python"] {
+		t.Fatalf("expected maven and python units, got %+v", prepared.Units)
+	}
+}

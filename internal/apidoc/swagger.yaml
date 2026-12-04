@@ -751,9 +751,15 @@ definitions:
     type: object
   remediation.DirectPackage:
     properties:
+      advisories:
+        items:
+          $ref: '#/definitions/remediation.PackageAdvisory'
+        type: array
       can_select_version:
         type: boolean
       declared:
+        type: string
+      min_safe_version:
         type: string
       name:
         type: string
@@ -773,8 +779,64 @@ definitions:
       unit:
         $ref: '#/definitions/remediation.Unit'
     type: object
+  remediation.PackageAdvisory:
+    properties:
+      cvss_score:
+        type: number
+      fixed_versions:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+      is_malware:
+        type: boolean
+      severity:
+        type: string
+      title:
+        type: string
+      via:
+        type: string
+    type: object
+  remediation.PackageVersionCandidate:
+    properties:
+      bump:
+        description: '"current" | "patch" | "minor" | "major"'
+        type: string
+      fixes_selected:
+        type: boolean
+      introduced_ids:
+        items:
+          type: string
+        type: array
+      introduced_vulns:
+        type: integer
+      minimal_fix:
+        type: boolean
+      policy_decision:
+        description: '"allow" | "hold" | "deny"'
+        type: string
+      policy_reason:
+        type: string
+      prerelease:
+        type: boolean
+      recommended:
+        type: boolean
+      remaining_ids:
+        items:
+          type: string
+        type: array
+      remaining_vulns:
+        type: integer
+      version:
+        type: string
+    type: object
   remediation.Unit:
     properties:
+      advisories:
+        items:
+          $ref: '#/definitions/remediation.PackageAdvisory'
+        type: array
       direct_packages:
         items:
           $ref: '#/definitions/remediation.DirectPackage'
@@ -852,6 +914,8 @@ definitions:
     type: object
   remediation.VersionTarget:
     properties:
+      allow_partial:
+        type: boolean
       allow_prerelease:
         type: boolean
       mode:
@@ -1339,6 +1403,21 @@ definitions:
     properties:
       revision:
         type: integer
+    type: object
+  server.ManagedRemediationVersionsResponse:
+    properties:
+      current:
+        type: string
+      package:
+        type: string
+      unit:
+        type: string
+      versions:
+        items:
+          $ref: '#/definitions/remediation.PackageVersionCandidate'
+        type: array
+      warning:
+        type: string
     type: object
   server.addReleaseClientRequest:
     properties:
@@ -11097,6 +11176,95 @@ paths:
       security:
       - BearerAuth: []
       summary: Publish a managed remediation pull request
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/versions:
+    get:
+      description: Returns available registry versions for a package in a prepared
+        remediation draft, annotated with semver bump distance, remaining advisories,
+        and policy status.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Prepared managed draft UUID
+        in: path
+        name: jobID
+        required: true
+        type: string
+      - description: Unit ID
+        in: query
+        name: unit
+        required: true
+        type: string
+      - description: Direct package name
+        in: query
+        name: package
+        required: true
+        type: string
+      - description: Include prerelease versions
+        in: query
+        name: prereleases
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedRemediationVersionsResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: List candidate versions for a remediation package
       tags:
       - remediation
   /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/capabilities:

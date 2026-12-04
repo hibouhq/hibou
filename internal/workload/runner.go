@@ -123,7 +123,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 		token: randomToken(), fence: req.Fence,
 		input: append([]byte(nil), req.Input...), handler: req.Handler,
 		maxInput: r.config.MaxInputBytes, maxOutput: r.config.MaxOutputBytes,
-		sem: make(chan struct{}, 2),
+		sem: make(chan struct{}, defaultAttemptConcurrency),
 	}
 	a.ctx, a.cancel = context.WithCancel(ctx)
 	job := r.config.job(result.Attempt, a.token, req.Fence, req.Image)

@@ -385,3 +385,76 @@ func TestNPMMirrorLockTransportPreservesApprovedIdentity(t *testing.T) {
 		t.Fatalf("mirror identity transport round trip failed: %s %v", data, err)
 	}
 }
+
+func TestProxyPublicRegistryHandlerSetsHibouUserAgent(t *testing.T) {
+	var gotUA string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotUA = r.Header.Get("User-Agent")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/xml"}},
+			Body:       io.NopCloser(strings.NewReader("<project/>")),
+		}, nil
+	})}
+	handler := proxyPublicRegistryHandler(t.Context(), "/maven/", "https://repo.maven.apache.org/maven2/", "repo.maven.apache.org", client, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/maven/com/example/demo/1.0.0/demo-1.0.0.pom", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status: %d", rec.Code)
+	}
+	if !strings.HasPrefix(gotUA, "hibou/") || strings.Contains(gotUA, "Go-http-client") {
+		t.Fatalf("expected hibou/<version> User-Agent, got %q", gotUA)
+	}
+}
+
+func TestManagedBrokerHandlerGatesPublicRegistriesAndPrivateNamespaces(t *testing.T) {
+	upstream := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"versions":{}}`)),
+		}, nil
+	})}
+	match := func(_ context.Context, purls []string) ([]AdvisoryMatch, error) {
+		out := make([]AdvisoryMatch, 0, len(purls))
+		for _, id := range purls {
+			priv := strings.Contains(id, "internal")
+			out = append(out, AdvisoryMatch{Purl: id, Supported: true, PrivateNamespace: &priv, Decision: "allow"})
+		}
+		return out, nil
+	}
+
+	// Default ManagedBrokerHandler disables public Maven/PyPI routes.
+	defaultHandler, closeDefault, err := ManagedBrokerHandler(t.Context(), match, upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = closeDefault() }()
+	rec := httptest.NewRecorder()
+	defaultHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/maven/com/example/demo/maven-metadata.xml", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected /maven/ disabled by default, got %d", rec.Code)
+	}
+
+	// Manager-scoped public registries enforce private-namespace checks.
+	scopedHandler, closeScoped, err := ManagedBrokerHandlerWithOptions(t.Context(), match, upstream, ManagedBrokerOptions{
+		Managers:              []string{"maven"},
+		AllowPublicRegistries: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = closeScoped() }()
+
+	recPriv := httptest.NewRecorder()
+	scopedHandler.ServeHTTP(recPriv, httptest.NewRequest(http.MethodGet, "/maven/com/internal/secret/maven-metadata.xml", nil))
+	if recPriv.Code != http.StatusForbidden {
+		t.Fatalf("expected private maven coordinate blocked (403), got %d", recPriv.Code)
+	}
+
+	recPy := httptest.NewRecorder()
+	scopedHandler.ServeHTTP(recPy, httptest.NewRequest(http.MethodGet, "/pypi/requests/", nil))
+	if recPy.Code != http.StatusNotFound {
+		t.Fatalf("expected /pypi/ not mounted on maven-only attempt, got %d", recPy.Code)
+	}
+}

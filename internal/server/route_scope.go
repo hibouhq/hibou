@@ -419,6 +419,7 @@ var routeScopes = map[string]routeScope{
 	"POST " + repoRoute + "/remediation/maintenance-targets": needs(apitoken.CapAdmin, apitoken.AccessWrite),
 	"POST " + repoRoute + "/remediation/prepare":             needs(apitoken.CapComponents, apitoken.AccessWrite),
 	"GET " + repoRoute + "/remediation/{jobID}":              needs(apitoken.CapVulnerabilities, apitoken.AccessRead),
+	"GET " + repoRoute + "/remediation/{jobID}/versions":     needs(apitoken.CapVulnerabilities, apitoken.AccessRead),
 	"POST " + repoRoute + "/remediation/{jobID}/generate":    needs(apitoken.CapComponents, apitoken.AccessWrite),
 	"POST " + repoRoute + "/remediation/{jobID}/cancel":      needs(apitoken.CapComponents, apitoken.AccessWrite),
 	"GET " + repoRoute + "/remediation/{jobID}/patch":        needs(apitoken.CapVulnerabilities, apitoken.AccessRead),

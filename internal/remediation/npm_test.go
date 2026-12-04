@@ -476,3 +476,265 @@ func TestNPMOnlineRealLockedRemediation(t *testing.T) {
 		t.Fatalf("unexpected online result: %+v", artifact)
 	}
 }
+
+func TestNPMVerifyGraphAllowsTransitiveMajorUnderMinorDirect(t *testing.T) {
+	b := NPMBackend{
+		Tool: testTool(t, "exit 0"),
+		Match: func(_ context.Context, purls []string) ([]AdvisoryMatch, error) {
+			var out []AdvisoryMatch
+			for _, p := range purls {
+				private := false
+				entry := AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &private}
+				if p == "pkg:npm/axios@1.6.2" {
+					entry.Advisories = []MatchedAdvisory{{
+						CanonicalID: "CVE-2025-1",
+						Ranges:      []advisorydb.Range{{Ecosystem: "npm", Package: "axios", Introduced: "0", Fixed: "1.21.1"}},
+					}}
+				}
+				out = append(out, entry)
+			}
+			return out, nil
+		},
+	}
+	baseline := []npmPackage{
+		{Path: "node_modules/axios", Name: "axios", Version: "1.6.2", Purl: "pkg:npm/axios@1.6.2"},
+		{Path: "node_modules/proxy-from-env", Name: "proxy-from-env", Version: "1.1.0", Purl: "pkg:npm/proxy-from-env@1.1.0"},
+	}
+	after := []npmPackage{
+		{Path: "node_modules/axios", Name: "axios", Version: "1.21.1", Purl: "pkg:npm/axios@1.21.1"},
+		{Path: "node_modules/proxy-from-env", Name: "proxy-from-env", Version: "2.1.0", Purl: "pkg:npm/proxy-from-env@2.1.0"},
+	}
+	unit := Unit{
+		ID: "web", Manager: "npm", Manifest: "web/package.json", Lockfile: "web/package-lock.json",
+		Vulns: []string{"CVE-2025-1"}, UpgradeLevel: "minor",
+		DirectPackages: []DirectPackage{{Name: "axios", Version: "1.6.2", CanSelectVersion: true}},
+	}
+	v, err := b.verifyGraph(t.Context(), unit, UnitResult{ID: "web", baseline: baseline}, after)
+	if err != nil || !v.DependencyFilesConsistent {
+		t.Fatalf("expected transitive major bump under minor direct ceiling to verify: v=%+v err=%v", v, err)
+	}
+
+	// Direct major bump under minor ceiling must still fail.
+	afterDirectMajor := []npmPackage{
+		{Path: "node_modules/axios", Name: "axios", Version: "2.0.0", Purl: "pkg:npm/axios@2.0.0"},
+		{Path: "node_modules/proxy-from-env", Name: "proxy-from-env", Version: "2.1.0", Purl: "pkg:npm/proxy-from-env@2.1.0"},
+	}
+	if _, err := b.verifyGraph(t.Context(), unit, UnitResult{ID: "web", baseline: baseline}, afterDirectMajor); err == nil {
+		t.Fatal("expected direct major bump under minor ceiling to fail")
+	}
+
+	// Transitive downgrade must still fail.
+	afterDowngrade := []npmPackage{
+		{Path: "node_modules/axios", Name: "axios", Version: "1.21.1", Purl: "pkg:npm/axios@1.21.1"},
+		{Path: "node_modules/proxy-from-env", Name: "proxy-from-env", Version: "1.0.0", Purl: "pkg:npm/proxy-from-env@1.0.0"},
+	}
+	if _, err := b.verifyGraph(t.Context(), unit, UnitResult{ID: "web", baseline: baseline}, afterDowngrade); err == nil {
+		t.Fatal("expected transitive downgrade to fail")
+	}
+}
+
+func TestNPMSkipSinglePackageAndRejectAllSkipped(t *testing.T) {
+	manifestObj := npmManifest{
+		Name: "app", Version: "1.0.0",
+		Dependencies: map[string]string{"alpha": "1.0.0", "beta": "1.0.0"},
+	}
+	manifestBytes, _ := json.Marshal(manifestObj)
+	baseLockObj := npmLock{LockfileVersion: 3, Packages: map[string]npmLockedPackage{
+		"":                   {npmManifest: manifestObj},
+		"node_modules/alpha": {npmManifest: npmManifest{Version: "1.0.0"}, Resolved: "https://registry.npmjs.org/a.tgz", Integrity: "sha512-" + base64.StdEncoding.EncodeToString(make([]byte, 64))},
+		"node_modules/beta":  {npmManifest: npmManifest{Version: "1.0.0"}, Resolved: "https://registry.npmjs.org/b.tgz", Integrity: "sha512-" + base64.StdEncoding.EncodeToString(make([]byte, 64))},
+	}}
+	baseLockBytes, _ := json.Marshal(baseLockObj)
+
+	updatedManifest := npmManifest{
+		Name: "app", Version: "1.0.0",
+		Dependencies: map[string]string{"alpha": "1.0.1", "beta": "1.0.0"},
+	}
+	updatedLockObj := npmLock{LockfileVersion: 3, Packages: map[string]npmLockedPackage{
+		"":                   {npmManifest: updatedManifest},
+		"node_modules/alpha": {npmManifest: npmManifest{Version: "1.0.1"}, Resolved: "https://registry.npmjs.org/a2.tgz", Integrity: "sha512-" + base64.StdEncoding.EncodeToString(make([]byte, 64))},
+		"node_modules/beta":  {npmManifest: npmManifest{Version: "1.0.0"}, Resolved: "https://registry.npmjs.org/b.tgz", Integrity: "sha512-" + base64.StdEncoding.EncodeToString(make([]byte, 64))},
+	}}
+	updatedLockBytes, _ := json.Marshal(updatedLockObj)
+
+	root, sha := repository(t, map[string]string{
+		"package.json":      string(manifestBytes) + "\n",
+		"package-lock.json": string(baseLockBytes) + "\n",
+	})
+	match := func(_ context.Context, purls []string) ([]AdvisoryMatch, error) {
+		var out []AdvisoryMatch
+		for _, p := range purls {
+			private := false
+			entry := AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &private}
+			switch p {
+			case "pkg:npm/alpha@1.0.0":
+				entry.Advisories = []MatchedAdvisory{{
+					CanonicalID: "CVE-ALPHA", Severity: "CRITICAL",
+					Ranges: []advisorydb.Range{{Ecosystem: "npm", Package: "alpha", Introduced: "0", Fixed: "1.0.1"}},
+				}}
+			case "pkg:npm/beta@1.0.0":
+				entry.Advisories = []MatchedAdvisory{{
+					CanonicalID: "CVE-BETA", Severity: "LOW",
+					Ranges: []advisorydb.Range{{Ecosystem: "npm", Package: "beta", Introduced: "0", Fixed: "2.0.0"}},
+				}}
+			}
+			out = append(out, entry)
+		}
+		return out, nil
+	}
+	client := resolve.NewLocalClient()
+	for _, v := range []string{"1.0.0", "1.0.1"} {
+		client.AddVersion(resolve.Version{VersionKey: resolve.VersionKey{PackageKey: resolve.PackageKey{System: resolve.NPM, Name: "alpha"}, VersionType: resolve.Concrete, Version: v}}, nil)
+	}
+	tool := testTool(t, "if [ \"$1\" = ci ]; then exit 0; fi\n"+
+		"if [ \"$1\" = install ]; then\ncat > package-lock.json <<'LOCK'\n"+string(updatedLockBytes)+"\nLOCK\nexit 0\nfi\nexit 3")
+	planner := func(_ context.Context, _ string, unit Unit, _ resolve.Client, _ enricher.Enricher) ([]Update, error) {
+		if len(unit.Vulns) != 1 || unit.Vulns[0] != "CVE-ALPHA" {
+			return nil, errors.New("expected skipped package CVE excluded from planning unit")
+		}
+		if len(unit.VersionTargets) != 1 || unit.VersionTargets[0].Name != "beta" || unit.VersionTargets[0].Mode != "skip" {
+			return nil, errors.New("expected skip target passed to planner")
+		}
+		return nil, nil
+	}
+	b := NPMBackend{
+		Tool:            tool,
+		Match:           match,
+		Planner:         planner,
+		ResolverFactory: func(string) (resolve.Client, error) { return client, nil },
+	}
+	unit, err := b.Prepare(t.Context(), root, sha, "package.json", nil, "minor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unit.DirectPackages) != 2 || unit.DirectPackages[0].MinSafeVersion != "1.0.1" || unit.DirectPackages[1].MinSafeVersion != "2.0.0" {
+		t.Fatalf("unexpected MinSafeVersion attribution: %+v", unit.DirectPackages)
+	}
+	unit.VersionTargets = []VersionTarget{
+		{Name: "alpha", Mode: "exact", Version: "1.0.1"},
+		{Name: "beta", Mode: "skip"},
+	}
+	a, err := (Engine{Backend: b}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{unit}})
+	if err != nil {
+		t.Fatalf("skip single npm package failed: %v", err)
+	}
+	if len(a.Units[0].Updates) != 1 || a.Units[0].Updates[0].Name != "alpha" || a.Units[0].Updates[0].To != "1.0.1" {
+		t.Fatalf("unexpected npm skip updates: %+v", a.Units[0].Updates)
+	}
+
+	unit.VersionTargets = []VersionTarget{
+		{Name: "alpha", Mode: "skip"},
+		{Name: "beta", Mode: "skip"},
+	}
+	if _, err := (Engine{Backend: b}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{unit}}); err == nil || !strings.Contains(err.Error(), "skipped") {
+		t.Fatalf("expected error when all npm packages are skipped, got %v", err)
+	}
+}
+
+func TestNPMAllowPartialPermitsRemainingBaselineButBlocksIntroduced(t *testing.T) {
+	manifest, lock := npmFixture(t, "1.0.0", "1.0.0")
+	root, sha := repository(t, map[string]string{"package.json": manifest, "package-lock.json": lock})
+
+	b := targetBackend(t, "", "1.0.1")
+	baseMatch := func(introduced bool) MatchPackages {
+		return func(_ context.Context, purls []string) ([]AdvisoryMatch, error) {
+			var out []AdvisoryMatch
+			for _, p := range purls {
+				private := false
+				entry := AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &private}
+				switch p {
+				case "pkg:npm/fixture-dependency@1.0.0":
+					entry.Advisories = []MatchedAdvisory{
+						{CanonicalID: "TEST-1", Ranges: []advisorydb.Range{{Ecosystem: "npm", Package: "fixture-dependency", Introduced: "0", Fixed: "1.0.1"}}},
+						{CanonicalID: "TEST-2", Ranges: []advisorydb.Range{{Ecosystem: "npm", Package: "fixture-dependency", Introduced: "0", Fixed: "1.0.2"}}},
+					}
+				case "pkg:npm/fixture-dependency@1.0.1":
+					entry.Advisories = []MatchedAdvisory{
+						{CanonicalID: "TEST-2", Ranges: []advisorydb.Range{{Ecosystem: "npm", Package: "fixture-dependency", Introduced: "0", Fixed: "1.0.2"}}},
+					}
+					if introduced {
+						entry.Advisories = append(entry.Advisories, MatchedAdvisory{
+							CanonicalID: "TEST-NEW",
+							Ranges:      []advisorydb.Range{{Ecosystem: "npm", Package: "fixture-dependency", Introduced: "1.0.1", Fixed: "1.0.2"}},
+						})
+					}
+				}
+				out = append(out, entry)
+			}
+			return out, nil
+		}
+	}
+
+	b.Match = baseMatch(false)
+	unit, err := b.Prepare(t.Context(), root, sha, "package.json", nil, "patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Default (AllowPartial=false) rejects remaining TEST-2.
+	unit.VersionTargets = []VersionTarget{{Name: "fixture-dependency", Mode: "exact", Version: "1.0.1"}}
+	if _, err := (Engine{Backend: b}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{unit}}); err == nil || !strings.Contains(err.Error(), "still has") {
+		t.Fatalf("expected non-partial exact target to fail on remaining CVE, got %v", err)
+	}
+
+	// AllowPartial=true succeeds when only baseline TEST-2 remains.
+	unit.VersionTargets = []VersionTarget{{Name: "fixture-dependency", Mode: "exact", Version: "1.0.1", AllowPartial: true}}
+	res, err := (Engine{Backend: b}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{unit}})
+	if err != nil {
+		t.Fatalf("expected AllowPartial=true to succeed when no new CVEs introduced, got %v", err)
+	}
+	if len(res.Units[0].Updates) != 1 || res.Units[0].Updates[0].To != "1.0.1" {
+		t.Fatalf("unexpected partial npm updates: %+v", res.Units[0].Updates)
+	}
+
+	// AllowPartial=true MUST STILL reject newly introduced CVE.
+	b.Match = baseMatch(true)
+	if _, err := (Engine{Backend: b}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{unit}}); err == nil || !strings.Contains(err.Error(), "introduces") {
+		t.Fatalf("expected AllowPartial=true to still block introduced CVE, got %v", err)
+	}
+}
+
+func TestSyncLockRootRequirementsPreservesFormattingAndOperators(t *testing.T) {
+	dir := t.TempDir()
+	manifest := `{"name":"app","version":"1.0.0","dependencies":{"axios":"^1.7.9","semver":">=7.6.0"}}`
+	lock := `{
+  "name": "app",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "app",
+      "version": "1.0.0",
+      "dependencies": {
+        "axios": "^1.6.2",
+        "semver": ">=7.5.0"
+      }
+    },
+    "node_modules/axios": {
+      "version": "1.7.9",
+      "customField": ">=keep-untouched"
+    }
+  }
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte(lock), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncLockRootRequirements(dir, Unit{Manifest: "package.json", Lockfile: "package-lock.json"}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := os.ReadFile(filepath.Join(dir, "package-lock.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(updated)
+	if strings.Contains(text, `\u003e`) || !strings.Contains(text, `">=7.6.0"`) {
+		t.Fatalf("expected unescaped >= in updated lockfile:\n%s", text)
+	}
+	if !strings.Contains(text, `"customField": ">=keep-untouched"`) {
+		t.Fatalf("expected non-root lockfile entries untouched:\n%s", text)
+	}
+}

@@ -35,6 +35,11 @@ type Forgejo struct {
 	httpClient *http.Client
 }
 
+// CloneToken implements CloneAuthProvider using the configured API token.
+func (f *Forgejo) CloneToken(context.Context, string, string) (string, error) {
+	return f.token, nil
+}
+
 // CloneURL implements CloneURLProvider: Forgejo's apiURL is the web base
 // (request paths append /api/v1), so the clone URL derives directly from it.
 func (f *Forgejo) CloneURL(owner, name string) string {
@@ -627,16 +632,37 @@ func (f *Forgejo) lookupContentSHA(ctx context.Context, owner, repo, filePath, r
 // Forgejo/Gitea API types
 
 type forgejoRepository struct {
-	ID            int64  `json:"id"`
-	Name          string `json:"name"`
-	FullName      string `json:"full_name"`
-	Private       bool   `json:"private"`
-	CloneURL      string `json:"clone_url"`
-	HTMLURL       string `json:"html_url"`
-	DefaultBranch string `json:"default_branch"`
-	Owner         struct {
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	FullName        string `json:"full_name"`
+	Private         bool   `json:"private"`
+	Archived        bool   `json:"archived"`
+	HasPullRequests *bool  `json:"has_pull_requests"`
+	CloneURL        string `json:"clone_url"`
+	HTMLURL         string `json:"html_url"`
+	DefaultBranch   string `json:"default_branch"`
+	Owner           struct {
+		ID    int64  `json:"id"`
 		Login string `json:"login"`
 	} `json:"owner"`
+	Permissions *struct {
+		Admin bool `json:"admin"`
+		Push  bool `json:"push"`
+		Pull  bool `json:"pull"`
+	} `json:"permissions"`
+}
+
+func (f *Forgejo) getForgejoRepository(ctx context.Context, owner, repo string) (*forgejoRepository, error) {
+	var payload forgejoRepository
+	path := fmt.Sprintf(
+		"/api/v1/repos/%s/%s",
+		url.PathEscape(owner),
+		url.PathEscape(repo),
+	)
+	if err := f.doJSON(ctx, http.MethodGet, path, nil, &payload); err != nil {
+		return nil, err
+	}
+	return &payload, nil
 }
 
 type forgejoContentFile struct {
@@ -653,14 +679,17 @@ type forgejoPullRequestResource struct {
 
 func (r forgejoRepository) toRepository() Repository {
 	return Repository{
-		ProviderID:    strconv.FormatInt(r.ID, 10),
-		Owner:         r.Owner.Login,
-		Name:          r.Name,
-		FullName:      r.FullName,
-		DefaultBranch: r.DefaultBranch,
-		Private:       r.Private,
-		CloneURL:      r.CloneURL,
-		HTMLURL:       r.HTMLURL,
+		ProviderID:     strconv.FormatInt(r.ID, 10),
+		ProviderRepoID: strconv.FormatInt(r.ID, 10),
+		OwnerID:        strconv.FormatInt(r.Owner.ID, 10),
+		Owner:          r.Owner.Login,
+		Name:           r.Name,
+		FullName:       r.FullName,
+		DefaultBranch:  r.DefaultBranch,
+		Private:        r.Private,
+		Archived:       r.Archived,
+		CloneURL:       r.CloneURL,
+		HTMLURL:        r.HTMLURL,
 	}
 }
 

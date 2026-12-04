@@ -1,6 +1,7 @@
 package remediation
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -31,15 +32,18 @@ type VersionTarget struct {
 	Mode            string `json:"mode"`
 	Version         string `json:"version"`
 	AllowPrerelease bool   `json:"allow_prerelease,omitempty"`
+	AllowPartial    bool   `json:"allow_partial,omitempty"`
 }
 
 type DirectPackage struct {
-	Name                    string    `json:"name"`
-	Version                 string    `json:"version"`
-	RecommendedVersion      string    `json:"recommended_version,omitempty"`
-	CanSelectVersion        bool      `json:"can_select_version"`
-	Declared                string    `json:"declared"`
-	RecommendationFetchedAt time.Time `json:"recommendation_fetched_at,omitzero"`
+	Name                    string            `json:"name"`
+	Version                 string            `json:"version"`
+	RecommendedVersion      string            `json:"recommended_version,omitempty"`
+	MinSafeVersion          string            `json:"min_safe_version,omitempty"`
+	CanSelectVersion        bool              `json:"can_select_version"`
+	Declared                string            `json:"declared"`
+	RecommendationFetchedAt time.Time         `json:"recommendation_fetched_at,omitzero"`
+	Advisories              []PackageAdvisory `json:"advisories,omitempty"`
 }
 
 // ManifestPlanner resolves vulnerability upgrades for one manifest using an
@@ -139,17 +143,45 @@ func (b NPMBackend) Generate(ctx context.Context, root string, u Unit) (UnitResu
 	if err != nil {
 		return UnitResult{}, err
 	}
+	upgradeTargets, skipTargets, skipNames := partitionVersionTargets(u.VersionTargets, nil)
+	partialNames := partialTargetNames(upgradeTargets, nil)
 	names := map[string]bool{}
+	effectiveIDs := map[string]bool{}
+	plannerIDs := map[string]bool{}
+	hasAnySelected := false
 	for _, pkg := range before {
+		skipped := isNPMPackageSkipped(pkg.Path, pkg.Name, skipNames)
+		partial := pkg.Path == "node_modules/"+pkg.Name && partialNames[pkg.Name]
 		for _, advisory := range matches[pkg.Purl].Advisories {
 			if slices.Contains(u.Vulns, advisory.CanonicalID) && advisory.active() {
+				hasAnySelected = true
+				if skipped {
+					continue
+				}
 				names[pkg.Name] = true
+				effectiveIDs[advisory.CanonicalID] = true
+				if !partial {
+					plannerIDs[advisory.CanonicalID] = true
+				}
 			}
 		}
 	}
-	if len(names) == 0 {
+	if !hasAnySelected {
 		return UnitResult{}, errors.New("selected vulnerabilities are not present at this committed base")
 	}
+	if len(effectiveIDs) == 0 && len(upgradeTargets) == 0 {
+		return UnitResult{}, errors.New("all vulnerable packages in this module are skipped; unselect the module instead")
+	}
+	effectiveVulns := make([]string, 0, len(effectiveIDs))
+	for id := range effectiveIDs {
+		effectiveVulns = append(effectiveVulns, id)
+	}
+	slices.Sort(effectiveVulns)
+	plannerVulns := make([]string, 0, len(plannerIDs))
+	for id := range plannerIDs {
+		plannerVulns = append(plannerVulns, id)
+	}
+	slices.Sort(plannerVulns)
 	if b.ResolverFactory == nil && b.RegistryClient == nil {
 		if err := publicNPMConfigAllowed(filepath.Join(root, filepath.FromSlash(filepath.Dir(u.Manifest)))); err != nil {
 			return UnitResult{}, err
@@ -158,7 +190,7 @@ func (b NPMBackend) Generate(ctx context.Context, root string, u Unit) (UnitResu
 	if err := b.strictCheck(ctx, root, u); err != nil {
 		return UnitResult{}, fmt.Errorf("baseline dependency verification: %w", err)
 	}
-	declarations, err := pinNPMTargets(ctx, root, u, before, matches, b.Match)
+	declarations, err := pinNPMTargets(ctx, root, u, before, matches, b.Match, effectiveVulns)
 	if err != nil {
 		return UnitResult{}, err
 	}
@@ -179,13 +211,16 @@ func (b NPMBackend) Generate(ctx context.Context, root string, u Unit) (UnitResu
 	}()
 	guardedClient := &namespaceGuardResolver{Client: client, match: b.Match, checked: map[string]bool{}}
 	planningUnit := u
-	planningUnit.VersionTargets = nil
-	if _, err := b.Planner(ctx, root, planningUnit, guardedClient, MatchEnricher{Match: b.Match}); err != nil {
-		if finish != nil {
-			err = errors.Join(err, finish())
-			finish = nil
+	planningUnit.Vulns = plannerVulns
+	planningUnit.VersionTargets = plannerFreezeTargets(upgradeTargets, skipTargets)
+	if len(plannerVulns) > 0 {
+		if _, err := b.Planner(ctx, root, planningUnit, guardedClient, MatchEnricher{Match: b.Match}); err != nil {
+			if finish != nil {
+				err = errors.Join(err, finish())
+				finish = nil
+			}
+			return UnitResult{}, err
 		}
-		return UnitResult{}, err
 	}
 	if finish != nil {
 		err := finish()
@@ -196,7 +231,7 @@ func (b NPMBackend) Generate(ctx context.Context, root string, u Unit) (UnitResu
 	}
 	relocker := targetedNPMRelocker{
 		tool: b.Tool, names: names, match: b.Match,
-		targets: u.VersionTargets, declarations: declarations, registryClient: b.RegistryClient,
+		targets: upgradeTargets, declarations: declarations, registryClient: b.RegistryClient,
 	}
 	if err := relocker.relock(ctx, root, u); err != nil {
 		return UnitResult{}, fmt.Errorf("relock failed: %w", err)
@@ -227,12 +262,31 @@ func (b NPMBackend) Verify(ctx context.Context, root string, u Unit, result Unit
 	return b.verifyGraph(ctx, u, result, after)
 }
 
+func isNPMPackageSkipped(pkgPath, pkgName string, skipNames map[string]bool) bool {
+	if len(skipNames) == 0 {
+		return false
+	}
+	if pkgPath == "node_modules/"+pkgName && skipNames[pkgName] {
+		return true
+	}
+	for skip := range skipNames {
+		if strings.HasPrefix(pkgPath, "node_modules/"+skip+"/node_modules/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (b NPMBackend) verifyGraph(ctx context.Context, u Unit, result UnitResult, after []npmPackage) (Verification, error) {
 	beforeByPath := map[string]npmPackage{}
+	beforeDirect := map[string]string{}
 	beforeByNameVersion := map[string]bool{}
 	beforeVersions := map[string][]string{}
 	for _, p := range result.baseline {
 		beforeByPath[p.Path] = p
+		if p.Path == "node_modules/"+p.Name {
+			beforeDirect[p.Name] = p.Version
+		}
 		beforeVersions[p.Name] = append(beforeVersions[p.Name], p.Version)
 		beforeByNameVersion[p.Name+"\x00"+p.Version] = true
 	}
@@ -240,22 +294,29 @@ func (b NPMBackend) verifyGraph(ctx context.Context, u Unit, result UnitResult, 
 	if err != nil {
 		return Verification{}, err
 	}
+	upgradeTargets, _, skipNames := partitionVersionTargets(u.VersionTargets, nil)
+	partialNames := partialTargetNames(upgradeTargets, nil)
+	directNames := make(map[string]bool, len(u.DirectPackages))
+	for _, dp := range u.DirectPackages {
+		directNames[dp.Name] = true
+	}
 	afterByPath := make(map[string]npmPackage, len(after))
 	for _, p := range after {
 		afterByPath[p.Path] = p
+		isDirect := len(directNames) == 0 || (directNames[p.Name] && p.Path == "node_modules/"+p.Name)
 		if old, exists := beforeByPath[p.Path]; exists && old.Name == p.Name {
 			cmp, diff, err := semver.NPM.Difference(old.Version, p.Version)
-			if err != nil || cmp > 0 || !level.Allows(diff) {
+			if err != nil || cmp > 0 || (isDirect && !level.Allows(diff)) {
 				return Verification{}, fmt.Errorf("resolved upgrade for %s violates the requested upgrade level", p.Name)
 			}
 		} else if prior := beforeVersions[p.Name]; len(prior) > 0 && !beforeByNameVersion[p.Name+"\x00"+p.Version] {
 			// Package moved paths (e.g. hoisted or unhoisted): allow only if the
-			// new version is a valid upgrade within the requested level from a
-			// baseline version of the same package.
+			// new version is an upgrade (within the requested level for direct
+			// dependencies) from a baseline version of the same package.
 			allowed := false
 			for _, oldVer := range prior {
 				cmp, diff, err := semver.NPM.Difference(oldVer, p.Version)
-				if err == nil && cmp <= 0 && level.Allows(diff) {
+				if err == nil && cmp <= 0 && (!isDirect || level.Allows(diff)) {
 					allowed = true
 					break
 				}
@@ -265,7 +326,14 @@ func (b NPMBackend) verifyGraph(ctx context.Context, u Unit, result UnitResult, 
 			}
 		}
 	}
-	for _, target := range u.VersionTargets {
+	for name := range skipNames {
+		oldVer, hadOld := beforeDirect[name]
+		pkg, ok := afterByPath["node_modules/"+name]
+		if !hadOld || !ok || pkg.Version != oldVer {
+			return Verification{}, fmt.Errorf("skipped package %s was modified", name)
+		}
+	}
+	for _, target := range upgradeTargets {
 		pkg, ok := afterByPath["node_modules/"+target.Name]
 		if !ok || pkg.Version != target.Version {
 			return Verification{}, fmt.Errorf("resolved version for %s does not equal requested target %s", target.Name, target.Version)
@@ -292,11 +360,13 @@ func (b NPMBackend) verifyGraph(ctx context.Context, u Unit, result UnitResult, 
 		if !beforePurls[p.Purl] && entry.Decision != "allow" {
 			return Verification{}, fmt.Errorf("package policy did not approve %s: %s", p.Name, entry.Reason)
 		}
+		skippedPkg := isNPMPackageSkipped(p.Path, p.Name, skipNames)
+		partialPkg := p.Path == "node_modules/"+p.Name && partialNames[p.Name]
 		for _, a := range entry.Advisories {
 			if !a.active() {
 				continue
 			}
-			if slices.Contains(u.Vulns, a.CanonicalID) {
+			if slices.Contains(u.Vulns, a.CanonicalID) && !skippedPkg && !partialPkg {
 				return Verification{}, fmt.Errorf("selected advisory %s remains in the locked graph", a.CanonicalID)
 			}
 			key := p.Name + "\x00" + a.CanonicalID
@@ -508,27 +578,110 @@ func syncLockRootRequirements(root string, u Unit) error {
 			delete(rootPkg, field.key)
 			continue
 		}
-		encoded, err := json.Marshal(field.deps)
-		if err != nil {
+		var depBuf bytes.Buffer
+		enc := json.NewEncoder(&depBuf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(field.deps); err != nil {
 			return err
 		}
-		rootPkg[field.key] = encoded
+		rootPkg[field.key] = bytes.TrimSpace(depBuf.Bytes())
 	}
-	encodedRoot, err := json.Marshal(rootPkg)
-	if err != nil {
+	var rootBuf bytes.Buffer
+	rootEnc := json.NewEncoder(&rootBuf)
+	rootEnc.SetEscapeHTML(false)
+	rootEnc.SetIndent("    ", "  ")
+	if err := rootEnc.Encode(rootPkg); err != nil {
 		return err
 	}
-	pkgs[""] = encodedRoot
-	encodedPkgs, err := json.Marshal(pkgs)
-	if err != nil {
+	encodedRoot := bytes.TrimSpace(rootBuf.Bytes())
+	if patched, ok := replaceLockRootPackageJSON(lockData, encodedRoot); ok {
+		return fsRoot.WriteFile(u.Lockfile, patched, 0o600)
+	}
+	pkgs[""] = json.RawMessage(encodedRoot)
+	var pkgsBuf bytes.Buffer
+	pkgsEnc := json.NewEncoder(&pkgsBuf)
+	pkgsEnc.SetEscapeHTML(false)
+	if err := pkgsEnc.Encode(pkgs); err != nil {
 		return err
 	}
-	doc["packages"] = encodedPkgs
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
+	doc["packages"] = bytes.TrimSpace(pkgsBuf.Bytes())
+	var outBuf bytes.Buffer
+	outEnc := json.NewEncoder(&outBuf)
+	outEnc.SetEscapeHTML(false)
+	outEnc.SetIndent("", "  ")
+	if err := outEnc.Encode(doc); err != nil {
 		return err
 	}
-	return fsRoot.WriteFile(u.Lockfile, append(out, '\n'), 0o600)
+	return fsRoot.WriteFile(u.Lockfile, outBuf.Bytes(), 0o600)
+}
+
+func replaceLockRootPackageJSON(lockData, encodedRoot []byte) ([]byte, bool) {
+	dec := json.NewDecoder(bytes.NewReader(lockData))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return nil, false
+		}
+		if key != "packages" {
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return nil, false
+			}
+			continue
+		}
+		tok, err := dec.Token()
+		if err != nil || tok != json.Delim('{') {
+			return nil, false
+		}
+		for dec.More() {
+			pkTok, err := dec.Token()
+			if err != nil {
+				return nil, false
+			}
+			pkgKey, ok := pkTok.(string)
+			if !ok {
+				return nil, false
+			}
+			if pkgKey != "" {
+				var skip json.RawMessage
+				if err := dec.Decode(&skip); err != nil {
+					return nil, false
+				}
+				continue
+			}
+			afterKey := int(dec.InputOffset())
+			var rawRoot json.RawMessage
+			if err := dec.Decode(&rawRoot); err != nil {
+				return nil, false
+			}
+			end := int(dec.InputOffset())
+			colon := bytes.IndexByte(lockData[afterKey:end], ':')
+			if colon < 0 {
+				return nil, false
+			}
+			valStart := afterKey + colon + 1
+			for valStart < end && (lockData[valStart] == ' ' || lockData[valStart] == '\t' || lockData[valStart] == '\r' || lockData[valStart] == '\n') {
+				valStart++
+			}
+			var out bytes.Buffer
+			out.Grow(len(lockData) + len(encodedRoot))
+			out.Write(lockData[:valStart])
+			out.Write(encodedRoot)
+			out.Write(lockData[end:])
+			return out.Bytes(), true
+		}
+		return nil, false
+	}
+	return nil, false
 }
 
 func readNPMProject(root string, u Unit, tool Tool) ([]npmPackage, error) {
@@ -715,7 +868,7 @@ func (b NPMBackend) PrepareMetadata(ctx context.Context, repository, sha, manife
 	if err != nil {
 		return Unit{}, err
 	}
-	u.DirectPackages, err = directNPMPackages(blobs[u.Manifest], packages, matches)
+	u.DirectPackages, u.Advisories, err = directNPMPackages(blobs[u.Manifest], packages, matches, selected)
 	if err != nil {
 		return Unit{}, err
 	}
@@ -817,7 +970,7 @@ func PrepareNPM(ctx context.Context, repository, sha, manifest string, vulns []s
 	}
 	var want []string
 	for _, file := range parseTreePaths(listing) {
-		if path.Dir(file) == manifestDir && dependencyControlFile(path.Base(file)) {
+		if path.Dir(file) == manifestDir && managerControlFile("npm", "package.json", path.Base(file)) {
 			want = append(want, file)
 		}
 	}
@@ -873,10 +1026,10 @@ func PrepareNPM(ctx context.Context, repository, sha, manifest string, vulns []s
 	return u, nil
 }
 
-func directNPMPackages(manifestData []byte, packages []npmPackage, matches map[string]AdvisoryMatch) ([]DirectPackage, error) {
+func directNPMPackages(manifestData []byte, packages []npmPackage, matches map[string]AdvisoryMatch, selected []string) ([]DirectPackage, []PackageAdvisory, error) {
 	var manifest npmManifest
 	if err := json.Unmarshal(manifestData, &manifest); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	names := map[string]bool{}
 	declared := map[string][]string{}
@@ -892,26 +1045,50 @@ func directNPMPackages(manifestData []byte, packages []npmPackage, matches map[s
 		}
 	}
 	var result []DirectPackage
+	var unitAdvisories []PackageAdvisory
+	seenUnitAdv := map[string]bool{}
 	for _, p := range packages {
-		canSelect, exists := names[p.Name]
-		if !exists || p.Path != "node_modules/"+p.Name {
+		entryMatch := matches[p.Purl]
+		canSelect, isDeclared := names[p.Name]
+		isDirect := isDeclared && p.Path == "node_modules/"+p.Name
+		via := ""
+		if !isDirect {
+			via = p.Name + "@" + p.Version
+		}
+		advisories := packageAdvisoriesFromMatch(entryMatch, selected, via, "npm", p.Name)
+		for _, adv := range advisories {
+			key := adv.ID + "\x00" + adv.Via
+			if !seenUnitAdv[key] {
+				seenUnitAdv[key] = true
+				unitAdvisories = append(unitAdvisories, adv)
+			}
+		}
+		if !isDirect {
 			continue
 		}
-		entry := DirectPackage{Name: p.Name, Version: p.Version, CanSelectVersion: canSelect, Declared: strings.Join(declared[p.Name], " / ")}
-		if signal := matches[p.Purl].Signals; freshRecommendation(signal) {
+		entry := DirectPackage{
+			Name:             p.Name,
+			Version:          p.Version,
+			CanSelectVersion: canSelect,
+			Declared:         strings.Join(declared[p.Name], " / "),
+			MinSafeVersion:   computeMinSafeVersion("npm", p.Name, p.Version, entryMatch.Advisories, selected, semver.NPM),
+			Advisories:       advisories,
+		}
+		if signal := entryMatch.Signals; freshRecommendation(signal) {
 			entry.RecommendedVersion = signal.RecommendedVersion
 			entry.RecommendationFetchedAt = signal.FetchedAt
 		}
 		result = append(result, entry)
 	}
 	slices.SortFunc(result, func(a, b DirectPackage) int { return strings.Compare(a.Name, b.Name) })
-	return result, nil
+	sortPackageAdvisories(unitAdvisories)
+	return result, unitAdvisories, nil
 }
 
 // pinNPMTargets constrains planning to exact targets, retaining the original
 // declaration style for restoration before the final native install. It never
 // rewrites locked versions by string replacement.
-func pinNPMTargets(ctx context.Context, root string, u Unit, baseline []npmPackage, matches map[string]AdvisoryMatch, match MatchPackages) (map[string]string, error) {
+func pinNPMTargets(ctx context.Context, root string, u Unit, baseline []npmPackage, matches map[string]AdvisoryMatch, match MatchPackages, activeVulns []string) (map[string]string, error) {
 	if len(u.VersionTargets) == 0 {
 		return nil, nil
 	}
@@ -937,12 +1114,27 @@ func pinNPMTargets(ctx context.Context, root string, u Unit, baseline []npmPacka
 	seen := map[string]bool{}
 	declarations := map[string]string{}
 	var targetPurls []string
+	targetByPurl := map[string]VersionTarget{}
+	baselineIDsByPurl := map[string]map[string]bool{}
+	edited := false
 	for _, target := range u.VersionTargets {
 		current, ok := byName[target.Name]
 		if !ok || seen[target.Name] {
 			return nil, errors.New("version targets must identify distinct direct dependencies")
 		}
 		seen[target.Name] = true
+		if target.Mode == "skip" {
+			if target.AllowPartial {
+				return nil, errors.New("partial remediation requires an explicit exact version target")
+			}
+			if target.Version != "" && target.Version != current.Version {
+				return nil, fmt.Errorf("skipped target %s version must match baseline %s", target.Name, current.Version)
+			}
+			continue
+		}
+		if target.AllowPartial && target.Mode != "exact" {
+			return nil, errors.New("partial remediation requires an explicit exact version target")
+		}
 		if (target.Mode != "exact" && target.Mode != "gossip") || !toolchain.ExactVersion.MatchString(target.Version) {
 			return nil, errors.New("version target must be an exact published version, not a range or tag")
 		}
@@ -955,8 +1147,8 @@ func pinNPMTargets(ctx context.Context, root string, u Unit, baseline []npmPacka
 		}
 		cmp, diff, err := semver.NPM.Difference(current.Version, target.Version)
 		level, levelErr := parseUpgradeLevel(u.UpgradeLevel)
-		if err != nil || levelErr != nil || cmp > 0 || !level.Allows(diff) {
-			return nil, fmt.Errorf("version target for %s violates upgrade policy or downgrades the package", target.Name)
+		if err != nil || levelErr != nil || cmp >= 0 || !level.Allows(diff) {
+			return nil, fmt.Errorf("version target for %s violates upgrade policy or does not advance the package", target.Name)
 		}
 		if target.Mode == "gossip" {
 			signal := matches[current.Purl].Signals
@@ -985,6 +1177,7 @@ func pinNPMTargets(ctx context.Context, root string, u Unit, baseline []npmPacka
 				return nil, err
 			}
 			found = true
+			edited = true
 		}
 		if !found {
 			return nil, errors.New("manual target is not a direct declared dependency")
@@ -994,24 +1187,48 @@ func pinNPMTargets(ctx context.Context, root string, u Unit, baseline []npmPacka
 			return nil, err
 		}
 		key.Version = target.Version
-		targetPurls = append(targetPurls, key.ToString())
-	}
-	approved, err := checkedMatches(ctx, match, targetPurls)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range approved {
-		if entry.Decision != "allow" {
-			return nil, fmt.Errorf("chosen target violates package policy: %s", entry.Reason)
+		tp := key.ToString()
+		targetPurls = append(targetPurls, tp)
+		targetByPurl[tp] = target
+		baseIDs := map[string]bool{}
+		for _, adv := range matches[current.Purl].Advisories {
+			if adv.active() {
+				baseIDs[adv.CanonicalID] = true
+			}
 		}
-		for _, advisory := range entry.Advisories {
-			if slices.Contains(u.Vulns, advisory.CanonicalID) && advisory.active() {
-				return nil, errors.New("chosen version still has a selected vulnerability")
+		baselineIDsByPurl[tp] = baseIDs
+	}
+	if len(targetPurls) > 0 {
+		approved, err := checkedMatches(ctx, match, targetPurls)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range approved {
+			if entry.Decision != "allow" {
+				return nil, fmt.Errorf("chosen target violates package policy: %s", entry.Reason)
+			}
+			t := targetByPurl[entry.Purl]
+			baseIDs := baselineIDsByPurl[entry.Purl]
+			for _, advisory := range entry.Advisories {
+				if !advisory.active() {
+					continue
+				}
+				if t.AllowPartial {
+					if !baseIDs[advisory.CanonicalID] {
+						return nil, fmt.Errorf("chosen version introduces advisory %s", advisory.CanonicalID)
+					}
+					continue
+				}
+				if slices.Contains(activeVulns, advisory.CanonicalID) {
+					return nil, errors.New("chosen version still has a selected vulnerability")
+				}
 			}
 		}
 	}
-	if err := fsRoot.WriteFile(u.Manifest, data, 0o600); err != nil {
-		return nil, err
+	if edited {
+		if err := fsRoot.WriteFile(u.Manifest, data, 0o600); err != nil {
+			return nil, err
+		}
 	}
 	return declarations, nil
 }

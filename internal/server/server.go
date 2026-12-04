@@ -149,7 +149,8 @@ type Server struct {
 	// orgComponentScanGate: one org-wide rescan at a time, then a cooldown.
 	orgComponentScanGate cooldownGate
 	// coverageRefreshRunner coalesces org scan-coverage refreshes.
-	coverageRefreshRunner coalescingRunner
+	coverageRefreshRunner   coalescingRunner
+	remediationVersionCache remediationVersionCache
 }
 
 type healthResponse struct {
@@ -319,8 +320,13 @@ func initializeControllerServices(s *Server, cfg config.Config, log zerolog.Logg
 	if err != nil {
 		return fmt.Errorf("initialize artifact backend %q: %w", backend, err)
 	}
+	secretscan.SetDevelopment(cfg.IsDevelopment())
 	s.objStore = artifactStore
 	s.repoConfigLoader = repoconfig.NewLoader(forges, log)
+	s.packagePolicy = packagepolicy.New(s.queries, packagepolicy.Options{
+		FreshFor:           cfg.DepsDev.Interval,
+		InstanceNamespaces: cfg.DepsDev.PrivateNamespaces,
+	})
 	providers := buildAdvisoryProviders(cfg, log, s.queries)
 	advisoryCache := cache.New(s.queries, cache.Config{DefaultTTL: cfg.CacheTTL}, log)
 	advisoryIngester := advisory.NewIngester(s.queries, log)
@@ -1056,7 +1062,7 @@ func (s *Server) routes(siteFS fs.FS) {
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			fmt.Fprint(w, `<!DOCTYPE html><html><head><title>Hibou</title></head><body style="font-family:system-ui;background:#0d1117;color:#c9d1d9;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h1>🦉 Hibou</h1><p>Frontend not built. Run <code style="background:#161b22;padding:2px 8px;border-radius:4px">make build-frontend</code> then restart,<br>or use the Vite dev server on <a href="http://localhost:3000" style="color:#58a6ff">port 3000</a>.</p></div></body></html>`)
+			fmt.Fprint(w, `<!DOCTYPE html><html><head><title>Hibou</title></head><body style="font-family:system-ui;background:#0d1117;color:#c9d1d9;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h1>🦉 Hibou</h1><p>Frontend not built. Run <code style="background:#161b22;padding:2px 8px;border-radius:4px">make build-frontend</code> then restart,<br>or use the Vite dev server on <a href="http://localhost:8586" style="color:#58a6ff">port 8586</a>.</p></div></body></html>`)
 		}))
 	}
 }

@@ -5,6 +5,10 @@
 # when enabling execution, with no raw security-context/environment overrides.
 workload:
   admission:
+    # Renders cluster-scoped ValidatingAdmissionPolicy + Binding when
+    # managedRemediation.enabled=true. Set false only for namespace-scoped
+    # GitOps/installers without cluster-scoped RBAC when equivalent admission
+    # policies are managed out-of-band.
     create: true
   # Fixed single controller with Recreate rollout: broker sessions are in memory.
   # Replicas/autoscaling are intentionally not configurable; no shared-broker HA.

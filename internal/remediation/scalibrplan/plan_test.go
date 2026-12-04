@@ -2,6 +2,7 @@ package scalibrplan_test
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -348,5 +349,354 @@ func TestManagedNPMUsesOnlyInternalMirrorWithRealNativeTools(t *testing.T) {
 	}
 	if strings.Contains(string(files["package-lock.json"]), `"1.0.2"`) {
 		t.Fatalf("second npm install upgraded pinned 1.0.1 target to 1.0.2: %s", files["package-lock.json"])
+	}
+}
+
+func testWheelBytes(t *testing.T, pkg, ver string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	distName := strings.ReplaceAll(pkg, "-", "_")
+	w, err := zw.Create(distName + "-" + ver + ".dist-info/METADATA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("Metadata-Version: 2.1\nName: " + pkg + "\nVersion: " + ver + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestPlanMavenManifestOffline(t *testing.T) {
+	const pomManifest = `<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>app</artifactId>
+  <version>1.0.0</version>
+  <dependencies>
+    <dependency>
+      <groupId>com.example</groupId>
+      <artifactId>fixture-dep</artifactId>
+      <version>1.0.0</version>
+    </dependency>
+  </dependencies>
+</project>
+`
+	const metadataXML = `<metadata>
+  <groupId>com.example</groupId>
+  <artifactId>fixture-dep</artifactId>
+  <versioning>
+    <latest>1.0.1</latest>
+    <release>1.0.1</release>
+    <versions>
+      <version>1.0.0</version>
+      <version>1.0.1</version>
+    </versions>
+  </versioning>
+</metadata>`
+	depPOM := func(ver string) string {
+		return `<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>fixture-dep</artifactId>
+  <version>` + ver + `</version>
+</project>`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/com/example/fixture-dep/maven-metadata.xml":
+			_, _ = w.Write([]byte(metadataXML))
+		case "/com/example/fixture-dep/1.0.0/fixture-dep-1.0.0.pom":
+			_, _ = w.Write([]byte(depPOM("1.0.0")))
+		case "/com/example/fixture-dep/1.0.1/fixture-dep-1.0.1.pom":
+			_, _ = w.Write([]byte(depPOM("1.0.1")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	repo, sha := gitRepo(t, map[string]string{"pom.xml": pomManifest})
+
+	priv := false
+	match := func(_ context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
+		out := make([]remediation.AdvisoryMatch, 0, len(purls))
+		for _, p := range purls {
+			entry := remediation.AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &priv}
+			if p == "pkg:maven/com.example/fixture-dep@1.0.0" {
+				entry.Advisories = []remediation.MatchedAdvisory{{
+					CanonicalID: "GHSA-maven-1",
+					Ranges:      []advisorydb.Range{{Ecosystem: "Maven", Package: "com.example:fixture-dep", Introduced: "0", Fixed: "1.0.1"}},
+				}}
+			}
+			out = append(out, entry)
+		}
+		return out, nil
+	}
+
+	b := remediation.MavenBackend{
+		Match:       match,
+		Planner:     scalibrplan.PlanMavenManifest,
+		RegistryURL: srv.URL,
+		HTTPClient:  srv.Client(),
+	}
+	unit, err := b.Prepare(t.Context(), repo, sha, "pom.xml", nil, "patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Leave unit.VersionTargets empty so Generate invokes scalibrplan.PlanMavenManifest.
+	artifact, err := (remediation.Engine{Backend: b}).Generate(t.Context(), remediation.Request{Repository: repo, BaseSHA: sha, Units: []remediation.Unit{unit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artifact.Verification) != 1 || !artifact.Verification[0].DependencyFilesConsistent || !artifact.Verification[0].SelectedVulnsAddressed || !artifact.Verification[0].NoIntroducedVulns {
+		t.Fatalf("unexpected Maven verification result: %+v", artifact)
+	}
+	if len(artifact.Units) != 1 || len(artifact.Units[0].Updates) != 1 || artifact.Units[0].Updates[0].To != "1.0.1" {
+		t.Fatalf("expected SCALIBR Maven update to 1.0.1, got %+v", artifact.Units)
+	}
+	if !strings.Contains(string(artifact.Patch), "<version>1.0.1</version>") {
+		t.Fatalf("expected updated <version>1.0.1</version> in patch:\n%s", artifact.Patch)
+	}
+}
+
+func TestPlanPythonManifestOffline(t *testing.T) {
+	whl100 := testWheelBytes(t, "fixture-dep", "1.0.0")
+	whl101 := testWheelBytes(t, "fixture-dep", "1.0.1")
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fixture-dep/":
+			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meta":     map[string]any{"api-version": "1.1"},
+				"name":     "fixture-dep",
+				"versions": []string{"1.0.0", "1.0.1"},
+				"files": []map[string]any{
+					{
+						"filename": "fixture_dep-1.0.0-py3-none-any.whl",
+						"url":      srv.URL + "/files/fixture_dep-1.0.0-py3-none-any.whl",
+						"yanked":   false,
+					},
+					{
+						"filename": "fixture_dep-1.0.1-py3-none-any.whl",
+						"url":      srv.URL + "/files/fixture_dep-1.0.1-py3-none-any.whl",
+						"yanked":   false,
+					},
+				},
+			})
+		case "/files/fixture_dep-1.0.0-py3-none-any.whl":
+			_, _ = w.Write(whl100)
+		case "/files/fixture_dep-1.0.1-py3-none-any.whl":
+			_, _ = w.Write(whl101)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	repo, sha := gitRepo(t, map[string]string{"requirements.txt": "fixture-dep==1.0.0\n"})
+
+	priv := false
+	match := func(_ context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
+		out := make([]remediation.AdvisoryMatch, 0, len(purls))
+		for _, p := range purls {
+			entry := remediation.AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &priv}
+			if p == "pkg:pypi/fixture-dep@1.0.0" {
+				entry.Advisories = []remediation.MatchedAdvisory{{
+					CanonicalID: "GHSA-pypi-1",
+					Ranges:      []advisorydb.Range{{Ecosystem: "PyPI", Package: "fixture-dep", Introduced: "0", Fixed: "1.0.1"}},
+				}}
+			}
+			out = append(out, entry)
+		}
+		return out, nil
+	}
+
+	b := remediation.PythonBackend{
+		Match:       match,
+		Planner:     scalibrplan.PlanPythonManifest,
+		RegistryURL: srv.URL,
+		HTTPClient:  srv.Client(),
+	}
+	unit, err := b.Prepare(t.Context(), repo, sha, "requirements.txt", nil, "patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Leave unit.VersionTargets empty so Generate invokes scalibrplan.PlanPythonManifest.
+	artifact, err := (remediation.Engine{Backend: b}).Generate(t.Context(), remediation.Request{Repository: repo, BaseSHA: sha, Units: []remediation.Unit{unit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artifact.Verification) != 1 || !artifact.Verification[0].DependencyFilesConsistent || !artifact.Verification[0].SelectedVulnsAddressed || !artifact.Verification[0].NoIntroducedVulns {
+		t.Fatalf("unexpected Python verification result: %+v", artifact)
+	}
+	if len(artifact.Units) != 1 || len(artifact.Units[0].Updates) != 1 || artifact.Units[0].Updates[0].To != "1.0.1" {
+		t.Fatalf("expected SCALIBR Python update to 1.0.1, got %+v", artifact.Units)
+	}
+	if !strings.Contains(string(artifact.Patch), "+fixture-dep==1.0.1") {
+		t.Fatalf("expected updated fixture-dep==1.0.1 in patch:\n%s", artifact.Patch)
+	}
+}
+
+func TestPlanPythonManifestIgnoresHistoricalMajorVersions(t *testing.T) {
+	versions := []string{"0.0.1", "1.0.0", "2.0.6", "2.0.7", "2.2.0"}
+	wheels := make(map[string][]byte, len(versions))
+	files := make([]map[string]any, 0, len(versions))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/fixture-dep/":
+			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meta":     map[string]any{"api-version": "1.1"},
+				"name":     "fixture-dep",
+				"versions": versions,
+				"files":    files,
+			})
+		case strings.HasPrefix(r.URL.Path, "/files/"):
+			name := strings.TrimPrefix(r.URL.Path, "/files/")
+			ver := strings.TrimSuffix(strings.TrimPrefix(name, "fixture_dep-"), "-py3-none-any.whl")
+			if whl, ok := wheels[ver]; ok {
+				_, _ = w.Write(whl)
+				return
+			}
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	for _, ver := range versions {
+		wheels[ver] = testWheelBytes(t, "fixture-dep", ver)
+		files = append(files, map[string]any{
+			"filename": "fixture_dep-" + ver + "-py3-none-any.whl",
+			"url":      srv.URL + "/files/fixture_dep-" + ver + "-py3-none-any.whl",
+			"yanked":   false,
+		})
+	}
+
+	repo, sha := gitRepo(t, map[string]string{"requirements.txt": "fixture-dep==2.0.6\n"})
+	priv := false
+	match := func(_ context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
+		out := make([]remediation.AdvisoryMatch, 0, len(purls))
+		for _, p := range purls {
+			entry := remediation.AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &priv}
+			if p == "pkg:pypi/fixture-dep@2.0.6" || p == "pkg:pypi/fixture-dep@2.0.7" {
+				entry.Advisories = []remediation.MatchedAdvisory{{
+					CanonicalID: "GHSA-pypi-hist",
+					Ranges:      []advisorydb.Range{{Ecosystem: "PyPI", Package: "fixture-dep", Introduced: "0", Fixed: "2.2.0"}},
+				}}
+			}
+			out = append(out, entry)
+		}
+		return out, nil
+	}
+
+	b := remediation.PythonBackend{
+		Match:       match,
+		Planner:     scalibrplan.PlanPythonManifest,
+		RegistryURL: srv.URL,
+		HTTPClient:  srv.Client(),
+	}
+	unit, err := b.Prepare(t.Context(), repo, sha, "requirements.txt", nil, "minor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact, err := (remediation.Engine{Backend: b}).Generate(t.Context(), remediation.Request{Repository: repo, BaseSHA: sha, Units: []remediation.Unit{unit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artifact.Units) != 1 || len(artifact.Units[0].Updates) != 1 || artifact.Units[0].Updates[0].To != "2.2.0" {
+		t.Fatalf("expected minor Python upgrade 2.0.6 -> 2.2.0 despite historical majors, got %+v", artifact.Units)
+	}
+}
+
+func TestPlanPythonMixedCaseSkipPreservesPyYAML(t *testing.T) {
+	whl100 := testWheelBytes(t, "fixture-dep", "1.0.0")
+	whl101 := testWheelBytes(t, "fixture-dep", "1.0.1")
+	whlYaml60 := testWheelBytes(t, "pyyaml", "6.0")
+	whlYaml602 := testWheelBytes(t, "pyyaml", "6.0.2")
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.EqualFold(r.URL.Path, "/pyyaml/"):
+			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meta":     map[string]any{"api-version": "1.1"},
+				"name":     "pyyaml",
+				"versions": []string{"6.0", "6.0.2"},
+				"files": []map[string]any{
+					{"filename": "pyyaml-6.0-py3-none-any.whl", "url": srv.URL + "/files/pyyaml-6.0-py3-none-any.whl", "yanked": false},
+					{"filename": "pyyaml-6.0.2-py3-none-any.whl", "url": srv.URL + "/files/pyyaml-6.0.2-py3-none-any.whl", "yanked": false},
+				},
+			})
+		case r.URL.Path == "/fixture-dep/":
+			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meta":     map[string]any{"api-version": "1.1"},
+				"name":     "fixture-dep",
+				"versions": []string{"1.0.0", "1.0.1"},
+				"files": []map[string]any{
+					{"filename": "fixture_dep-1.0.0-py3-none-any.whl", "url": srv.URL + "/files/fixture_dep-1.0.0-py3-none-any.whl", "yanked": false},
+					{"filename": "fixture_dep-1.0.1-py3-none-any.whl", "url": srv.URL + "/files/fixture_dep-1.0.1-py3-none-any.whl", "yanked": false},
+				},
+			})
+		case r.URL.Path == "/files/fixture_dep-1.0.0-py3-none-any.whl":
+			_, _ = w.Write(whl100)
+		case r.URL.Path == "/files/fixture_dep-1.0.1-py3-none-any.whl":
+			_, _ = w.Write(whl101)
+		case r.URL.Path == "/files/pyyaml-6.0-py3-none-any.whl":
+			_, _ = w.Write(whlYaml60)
+		case r.URL.Path == "/files/pyyaml-6.0.2-py3-none-any.whl":
+			_, _ = w.Write(whlYaml602)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	repo, sha := gitRepo(t, map[string]string{"requirements.txt": "PyYAML==6.0\nfixture-dep==1.0.0\n"})
+	priv := false
+	match := func(_ context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
+		out := make([]remediation.AdvisoryMatch, 0, len(purls))
+		for _, p := range purls {
+			entry := remediation.AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &priv}
+			switch p {
+			case "pkg:pypi/pyyaml@6.0":
+				entry.Advisories = []remediation.MatchedAdvisory{{
+					CanonicalID: "GHSA-yaml-1",
+					Ranges:      []advisorydb.Range{{Ecosystem: "PyPI", Package: "PyYAML", Introduced: "0", Fixed: "6.0.2"}},
+				}}
+			case "pkg:pypi/fixture-dep@1.0.0":
+				entry.Advisories = []remediation.MatchedAdvisory{{
+					CanonicalID: "GHSA-fix-1",
+					Ranges:      []advisorydb.Range{{Ecosystem: "PyPI", Package: "fixture-dep", Introduced: "0", Fixed: "1.0.1"}},
+				}}
+			}
+			out = append(out, entry)
+		}
+		return out, nil
+	}
+
+	b := remediation.PythonBackend{Match: match, Planner: scalibrplan.PlanPythonManifest, RegistryURL: srv.URL, HTTPClient: srv.Client()}
+	unit, err := b.Prepare(t.Context(), repo, sha, "requirements.txt", nil, "minor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit.VersionTargets = []remediation.VersionTarget{{Name: "pyyaml", Mode: "skip"}}
+	artifact, err := (remediation.Engine{Backend: b}).Generate(t.Context(), remediation.Request{Repository: repo, BaseSHA: sha, Units: []remediation.Unit{unit}})
+	if err != nil {
+		t.Fatalf("expected skipped mixed-case PyYAML to stay frozen, got %v", err)
+	}
+	if strings.Contains(string(artifact.Patch), "6.0.2") {
+		t.Fatalf("PyYAML was upgraded despite skip:\n%s", artifact.Patch)
 	}
 }

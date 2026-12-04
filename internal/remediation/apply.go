@@ -151,7 +151,7 @@ func verifyPatchContents(ctx context.Context, source, home string, artifact Arti
 	for _, change := range artifact.Changes {
 		expected = append(expected, change.Path)
 		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(change.Path)))
-		if err != nil || !info.Mode().IsRegular() || (info.Mode().Perm() != 0o644 && info.Mode().Perm() != 0o600) || info.Size() > MaxFileBytes {
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 != 0 || info.Size() > MaxFileBytes {
 			return nil, fmt.Errorf("artifact output %q is unsafe", change.Path)
 		}
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(change.Path)))

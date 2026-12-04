@@ -101,7 +101,7 @@ func TestNPMBackendRejectsUnsupportedManagersAndLockfiles(t *testing.T) {
 
 func TestOmittedLockfileCannotBeHidden(t *testing.T) {
 	original := `{"name":"app","version":"1.0.0","dependencies":{"fixture-dependency":"1.0.0"}}`
-	root, sha := repository(t, map[string]string{"package.json": original, "poetry.lock": "{}"})
+	root, sha := repository(t, map[string]string{"package.json": original, "yarn.lock": "{}"})
 	u := Unit{
 		ID: ".", Manager: "npm", Manifest: "package.json",
 		RequiredFiles: []string{"package.json"}, WritableFiles: []string{"package.json"},

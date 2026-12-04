@@ -15,11 +15,12 @@ import (
 )
 
 type ManagedExecutionConfig struct {
-	Enabled           bool
-	Profiles          []toolchain.Profile
-	RegistryURL       string
-	RegistryCAFile    string
-	RegistryTokenFile string
+	Enabled               bool
+	AllowPublicRegistries bool
+	Profiles              []toolchain.Profile
+	RegistryURL           string
+	RegistryCAFile        string
+	RegistryTokenFile     string
 }
 
 func ManagedExecutionFromEnv() (ManagedExecutionConfig, error) {
@@ -30,6 +31,13 @@ func ManagedExecutionFromEnv() (ManagedExecutionConfig, error) {
 			return cfg, errors.New("HIBOU_REMEDIATION_ENABLED must be a boolean")
 		}
 		cfg.Enabled = enabled
+	}
+	if value := os.Getenv("HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES"); value != "" {
+		allowed, err := strconv.ParseBool(value)
+		if err != nil {
+			return cfg, errors.New("HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES must be a boolean")
+		}
+		cfg.AllowPublicRegistries = allowed
 	}
 	if !cfg.Enabled {
 		return cfg, nil

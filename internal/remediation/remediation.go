@@ -19,6 +19,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"deps.dev/util/semver"
+
 	"github.com/hibouhq/hibou/internal/gitexec"
 	"github.com/hibouhq/hibou/internal/toolchain"
 )
@@ -52,6 +54,7 @@ type Unit struct {
 	InputSHA256    map[string]string    `json:"input_sha256"`
 	VersionTargets []VersionTarget      `json:"version_targets,omitempty"`
 	DirectPackages []DirectPackage      `json:"direct_packages,omitempty"`
+	Advisories     []PackageAdvisory    `json:"advisories,omitempty"`
 	Toolchain      *toolchain.Selection `json:"toolchain,omitempty"`
 }
 
@@ -65,8 +68,15 @@ type UnitResult struct {
 	ID               string   `json:"id"`
 	Updates          []Update `json:"updates"`
 	baseline         []npmPackage
+	baselineDeps     []depSpec
 	RequestedTargets []VersionTarget      `json:"requested_targets,omitempty"`
 	Toolchain        *toolchain.Selection `json:"toolchain,omitempty"`
+}
+
+type depSpec struct {
+	Name    string
+	Version string
+	Purl    string
 }
 
 type Verification struct {
@@ -199,7 +209,7 @@ func (e Engine) GenerateWithFiles(ctx context.Context, req Request) (*Artifact, 
 			return nil, nil, err
 		}
 		for _, candidate := range parseTreePaths(listing) {
-			if path.Dir(candidate) == manifestDir && dependencyControlFile(path.Base(candidate)) && !slices.Contains(unit.RequiredFiles, candidate) {
+			if path.Dir(candidate) == manifestDir && managerControlFile(unit.Manager, path.Base(unit.Manifest), path.Base(candidate)) && !slices.Contains(unit.RequiredFiles, candidate) {
 				return nil, nil, fmt.Errorf("dependency input %q was omitted from resolution unit %s", candidate, unit.ID)
 			}
 		}
@@ -391,6 +401,31 @@ func validateRequest(req Request, backend Backend) ([]string, map[string]bool, e
 	return files, writableSet, nil
 }
 
+func managerControlFile(manager, manifestBase, name string) bool {
+	switch manager {
+	case "npm":
+		switch name {
+		case "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock", "bun.lockb",
+			".npmrc", ".yarnrc", ".yarnrc.yml", ".nvmrc", ".node-version", ".tool-versions":
+			return true
+		}
+		return false
+	case "maven":
+		return name == "pom.xml"
+	case "python":
+		if name == manifestBase {
+			return true
+		}
+		switch name {
+		case "pyproject.toml", "poetry.lock", "Pipfile", "Pipfile.lock", "uv.lock", "pdm.lock", "pylock.toml":
+			return true
+		}
+		return false
+	default:
+		return dependencyControlFile(name)
+	}
+}
+
 func dependencyControlFile(name string) bool {
 	switch name {
 	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock", "bun.lockb",
@@ -515,4 +550,465 @@ func parseCatFileBatch(raw []byte, ordered []treeBlob) (map[string][]byte, error
 		files[item.path] = data
 	}
 	return files, nil
+}
+
+// MultiBackend dispatches unit validation, generation, and verification to the
+// manager-specific adapter while keeping shared engine invariants intact.
+type MultiBackend struct {
+	NPM    *NPMBackend
+	Maven  *MavenBackend
+	Python *PythonBackend
+}
+
+func (m MultiBackend) backendFor(manager string) (Backend, error) {
+	switch manager {
+	case "npm":
+		if m.NPM == nil {
+			return nil, errors.New("npm remediation backend is unavailable")
+		}
+		return *m.NPM, nil
+	case "maven":
+		if m.Maven == nil {
+			return nil, errors.New("maven remediation backend is unavailable")
+		}
+		return *m.Maven, nil
+	case "python":
+		if m.Python == nil {
+			return nil, errors.New("python remediation backend is unavailable")
+		}
+		return *m.Python, nil
+	default:
+		return nil, fmt.Errorf("unsupported remediation manager %q", manager)
+	}
+}
+
+func (m MultiBackend) Validate(u Unit) error {
+	b, err := m.backendFor(u.Manager)
+	if err != nil {
+		return err
+	}
+	return b.Validate(u)
+}
+
+func (m MultiBackend) Generate(ctx context.Context, root string, u Unit) (UnitResult, error) {
+	b, err := m.backendFor(u.Manager)
+	if err != nil {
+		return UnitResult{}, err
+	}
+	return b.Generate(ctx, root, u)
+}
+
+func (m MultiBackend) Verify(ctx context.Context, root string, u Unit, result UnitResult) (Verification, error) {
+	b, err := m.backendFor(u.Manager)
+	if err != nil {
+		return Verification{}, err
+	}
+	return b.Verify(ctx, root, u, result)
+}
+
+// DiscoverManifests discovers supported npm, Maven, and Python manifests at sha.
+func DiscoverManifests(ctx context.Context, repository, sha string) ([]string, error) {
+	return discoverManifestsMatching(ctx, repository, sha, func(file string) bool {
+		base := path.Base(file)
+		return base == "package.json" || base == "pom.xml" || IsPythonRequirementsName(base)
+	}, "too many dependency modules; narrow the selected manifest paths")
+}
+
+func discoverManifestsMatching(ctx context.Context, repository, sha string, keep func(string) bool, limitErr string) ([]string, error) {
+	if !validSHA(sha) {
+		return nil, errors.New("full commit SHA required")
+	}
+	home, err := os.MkdirTemp("", "hibou-module-discovery-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(home) }()
+	out, err := gitOutput(ctx, repository, home, "ls-tree", "-r", "--name-only", "-z", sha)
+	if err != nil {
+		return nil, err
+	}
+	var manifests []string
+	for _, file := range strings.Split(string(out), "\x00") {
+		if !safePath(file) || !keep(file) || hasSkippedDir(file) {
+			continue
+		}
+		manifests = append(manifests, file)
+		if len(manifests) > MaxUnits {
+			return nil, errors.New(limitErr)
+		}
+	}
+	slices.Sort(manifests)
+	return manifests, nil
+}
+
+func hasSkippedDir(file string) bool {
+	wrapped := "/" + file
+	for _, skip := range []string{"/node_modules/", "/vendor/", "/target/", "/build/", "/.venv/", "/venv/", "/testdata/", "/.git/"} {
+		if strings.Contains(wrapped, skip) {
+			return true
+		}
+	}
+	return false
+}
+
+func prepareManifestUnit(
+	ctx context.Context, repository, sha, manager, manifest string,
+	selected []string, level string,
+	parse func([]byte) ([]depSpec, error),
+	match MatchPackages,
+) (Unit, error) {
+	if !validSHA(sha) || !safePath(manifest) {
+		return Unit{}, errors.New("invalid remediation source target")
+	}
+	if match == nil {
+		return Unit{}, ErrAdvisoryEvidence
+	}
+	if _, err := parseUpgradeLevel(level); err != nil {
+		return Unit{}, err
+	}
+	home, err := os.MkdirTemp("", "hibou-remediation-prepare-")
+	if err != nil {
+		return Unit{}, err
+	}
+	defer func() { _ = os.RemoveAll(home) }()
+	blobs, err := readCommittedBlobs(ctx, repository, home, sha, []string{manifest})
+	if err != nil {
+		return Unit{}, err
+	}
+	raw := blobs[manifest]
+	deps, err := parse(raw)
+	if err != nil {
+		return Unit{}, err
+	}
+	purls := make([]string, 0, len(deps))
+	for _, d := range deps {
+		purls = append(purls, d.Purl)
+	}
+	matches, err := checkedMatches(ctx, match, purls)
+	if err != nil {
+		return Unit{}, fmt.Errorf("%w: %w", ErrAdvisoryEvidence, err)
+	}
+	sys, hasSys := managerSemverSystem(manager)
+	ids := map[string]bool{}
+	var direct []DirectPackage
+	var unitAdvisories []PackageAdvisory
+	seenUnitAdv := map[string]bool{}
+	seenDirect := map[string]bool{}
+	for _, d := range deps {
+		entry := matches[d.Purl]
+		hasSelected := false
+		for _, a := range entry.Advisories {
+			if !a.active() {
+				continue
+			}
+			if len(selected) == 0 || slices.Contains(selected, a.CanonicalID) {
+				if _, err := a.OSV(); err != nil {
+					return Unit{}, fmt.Errorf("%w: %w", ErrAdvisoryEvidence, err)
+				}
+				ids[a.CanonicalID] = true
+				hasSelected = true
+			}
+		}
+		if hasSelected && !seenDirect[d.Name] {
+			seenDirect[d.Name] = true
+			pkgAdvs := packageAdvisoriesFromMatch(entry, selected, "", manager, d.Name)
+			for _, adv := range pkgAdvs {
+				if !seenUnitAdv[adv.ID] {
+					seenUnitAdv[adv.ID] = true
+					unitAdvisories = append(unitAdvisories, adv)
+				}
+			}
+			minSafe := ""
+			if hasSys {
+				minSafe = computeMinSafeVersion(manager, d.Name, d.Version, entry.Advisories, selected, sys)
+			}
+			pkg := DirectPackage{
+				Name:             d.Name,
+				Version:          d.Version,
+				CanSelectVersion: true,
+				MinSafeVersion:   minSafe,
+				Advisories:       pkgAdvs,
+			}
+			if freshRecommendation(entry.Signals) {
+				pkg.RecommendedVersion = entry.Signals.RecommendedVersion
+				pkg.RecommendationFetchedAt = entry.Signals.FetchedAt
+			}
+			direct = append(direct, pkg)
+		}
+	}
+	var vulns []string
+	for id := range ids {
+		vulns = append(vulns, id)
+	}
+	slices.Sort(vulns)
+	if len(vulns) == 0 {
+		return Unit{}, errors.New("no actionable selected advisories in this committed module")
+	}
+	slices.SortFunc(direct, func(a, b DirectPackage) int { return strings.Compare(a.Name, b.Name) })
+	sortPackageAdvisories(unitAdvisories)
+	return Unit{
+		ID:             manifest,
+		Manager:        manager,
+		Manifest:       manifest,
+		RequiredFiles:  []string{manifest},
+		WritableFiles:  []string{manifest},
+		Vulns:          vulns,
+		UpgradeLevel:   level,
+		InputSHA256:    map[string]string{manifest: digest(raw)},
+		DirectPackages: direct,
+		Advisories:     unitAdvisories,
+	}, nil
+}
+
+func partitionVersionTargets(targets []VersionTarget, normalize func(string) string) (upgrades, skips []VersionTarget, skipNames map[string]bool) {
+	skipNames = make(map[string]bool)
+	for _, t := range targets {
+		if t.Mode == "skip" {
+			name := t.Name
+			if normalize != nil {
+				name = normalize(name)
+			}
+			skips = append(skips, t)
+			if name != "" {
+				skipNames[name] = true
+			}
+			continue
+		}
+		upgrades = append(upgrades, t)
+	}
+	return upgrades, skips, skipNames
+}
+
+func partialTargetNames(upgrades []VersionTarget, normalize func(string) string) map[string]bool {
+	partialNames := make(map[string]bool)
+	for _, t := range upgrades {
+		if !t.AllowPartial {
+			continue
+		}
+		name := t.Name
+		if normalize != nil {
+			name = normalize(name)
+		}
+		if name != "" {
+			partialNames[name] = true
+		}
+	}
+	return partialNames
+}
+
+func plannerFreezeTargets(upgrades, skips []VersionTarget) []VersionTarget {
+	out := slices.Clone(skips)
+	for _, t := range upgrades {
+		if t.AllowPartial && t.Name != "" {
+			out = append(out, VersionTarget{Name: t.Name, Mode: "skip"})
+		}
+	}
+	return out
+}
+
+func validateDirectTargets(
+	ctx context.Context, u Unit, deps []depSpec, sys semver.System,
+	buildPURL func(name, version string) (string, error), match MatchPackages,
+) error {
+	if len(u.VersionTargets) == 0 {
+		return nil
+	}
+	level, err := parseUpgradeLevel(u.UpgradeLevel)
+	if err != nil {
+		return err
+	}
+	byName := make(map[string]depSpec, len(deps))
+	for _, d := range deps {
+		byName[d.Name] = d
+	}
+	var purls []string
+	var baselinePurls []string
+	gossipTargets := map[string]string{}
+	seen := map[string]bool{}
+	for _, target := range u.VersionTargets {
+		if target.Name == "" || seen[target.Name] {
+			return fmt.Errorf("invalid version target for %s", target.Name)
+		}
+		seen[target.Name] = true
+		cur, exists := byName[target.Name]
+		if !exists {
+			return fmt.Errorf("requested target %s is not a dependency in %s", target.Name, u.Manifest)
+		}
+		if target.Mode == "skip" {
+			if target.AllowPartial {
+				return errors.New("partial remediation requires an explicit exact version target")
+			}
+			if target.Version != "" && target.Version != cur.Version {
+				return fmt.Errorf("skipped target %s version must match baseline %s", target.Name, cur.Version)
+			}
+			continue
+		}
+		if target.AllowPartial && target.Mode != "exact" {
+			return errors.New("partial remediation requires an explicit exact version target")
+		}
+		if target.Version == "" || (target.Mode != "exact" && target.Mode != "gossip") {
+			return fmt.Errorf("invalid version target for %s", target.Name)
+		}
+		parsedTarget, err := sys.Parse(target.Version)
+		if err != nil {
+			return fmt.Errorf("invalid target version %q for %s", target.Version, target.Name)
+		}
+		if isPrereleaseForManager(u.Manager, target.Version, parsedTarget) && !target.AllowPrerelease {
+			return fmt.Errorf("prerelease target %s@%s requires explicit consent", target.Name, target.Version)
+		}
+		cmp, diff, err := sys.Difference(cur.Version, target.Version)
+		if err != nil || cmp >= 0 || !level.Allows(diff) {
+			return fmt.Errorf("target %s@%s violates %s upgrade ceiling from %s", target.Name, target.Version, u.UpgradeLevel, cur.Version)
+		}
+		p, err := buildPURL(target.Name, target.Version)
+		if err != nil {
+			return err
+		}
+		purls = append(purls, p)
+		if target.Mode == "gossip" {
+			baselinePurls = append(baselinePurls, cur.Purl)
+			gossipTargets[cur.Purl] = target.Version
+		}
+	}
+	if len(baselinePurls) > 0 {
+		baseMatches, err := checkedMatches(ctx, match, baselinePurls)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrAdvisoryEvidence, err)
+		}
+		for curPurl, targetVer := range gossipTargets {
+			signal := baseMatches[curPurl].Signals
+			if !freshRecommendation(signal) || signal.RecommendedVersion != targetVer {
+				return errors.New("deps.dev suggestion is missing, stale or changed; refresh the draft")
+			}
+		}
+	}
+	if len(purls) == 0 {
+		return nil
+	}
+	matches, err := checkedMatches(ctx, match, purls)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrAdvisoryEvidence, err)
+	}
+	for _, p := range purls {
+		if matches[p].Decision != "allow" {
+			return fmt.Errorf("package policy did not approve target %s: %s", p, matches[p].Reason)
+		}
+	}
+	return nil
+}
+
+func verifyDepsGraph(
+	ctx context.Context, u Unit, before, after []depSpec,
+	sys semver.System, match MatchPackages,
+) (Verification, error) {
+	if len(before) == 0 {
+		return Verification{}, errors.New("verification has no baseline dependency graph")
+	}
+	level, err := parseUpgradeLevel(u.UpgradeLevel)
+	if err != nil {
+		return Verification{}, err
+	}
+	upgradeTargets, _, skipNames := partitionVersionTargets(u.VersionTargets, nil)
+	partialNames := partialTargetNames(upgradeTargets, nil)
+	beforeByName := make(map[string]depSpec, len(before))
+	beforePurls := make(map[string]bool, len(before))
+	for _, d := range before {
+		beforeByName[d.Name] = d
+		beforePurls[d.Purl] = true
+	}
+	afterByName := make(map[string]depSpec, len(after))
+	for _, d := range after {
+		afterByName[d.Name] = d
+		if old, ok := beforeByName[d.Name]; ok && old.Version != d.Version {
+			cmp, diff, err := sys.Difference(old.Version, d.Version)
+			if err != nil || cmp > 0 || !level.Allows(diff) {
+				return Verification{}, fmt.Errorf("resolved upgrade for %s violates the requested upgrade level", d.Name)
+			}
+		}
+	}
+	for name := range beforeByName {
+		if _, ok := afterByName[name]; !ok {
+			return Verification{}, fmt.Errorf("baseline dependency %s was removed from %s", name, u.Manifest)
+		}
+	}
+	for name := range skipNames {
+		oldPkg, hadOld := beforeByName[name]
+		afterPkg, hasAfter := afterByName[name]
+		if !hadOld || !hasAfter || afterPkg.Version != oldPkg.Version {
+			return Verification{}, fmt.Errorf("skipped package %s was modified", name)
+		}
+	}
+	for _, target := range upgradeTargets {
+		pkg, ok := afterByName[target.Name]
+		if !ok || pkg.Version != target.Version {
+			return Verification{}, fmt.Errorf("resolved version for %s does not equal requested target %s", target.Name, target.Version)
+		}
+	}
+	all := append(append([]depSpec(nil), before...), after...)
+	purls := make([]string, 0, len(all))
+	for _, d := range all {
+		purls = append(purls, d.Purl)
+	}
+	matches, err := checkedMatches(ctx, match, purls)
+	if err != nil {
+		return Verification{}, fmt.Errorf("%w: %w", ErrAdvisoryEvidence, err)
+	}
+	beforeVulns := map[string]int{}
+	for _, d := range before {
+		for _, a := range matches[d.Purl].Advisories {
+			if a.active() {
+				beforeVulns[d.Name+"\x00"+a.CanonicalID]++
+			}
+		}
+	}
+	afterVulns := map[string]int{}
+	for _, d := range after {
+		entry := matches[d.Purl]
+		if !beforePurls[d.Purl] && entry.Decision != "allow" {
+			return Verification{}, fmt.Errorf("package policy did not approve %s: %s", d.Name, entry.Reason)
+		}
+		for _, a := range entry.Advisories {
+			if !a.active() {
+				continue
+			}
+			if slices.Contains(u.Vulns, a.CanonicalID) && !skipNames[d.Name] && !partialNames[d.Name] {
+				return Verification{}, fmt.Errorf("selected advisory %s remains in updated manifest", a.CanonicalID)
+			}
+			key := d.Name + "\x00" + a.CanonicalID
+			afterVulns[key]++
+			if afterVulns[key] > beforeVulns[key] {
+				return Verification{}, fmt.Errorf("new advisory %s introduced in updated manifest", a.CanonicalID)
+			}
+		}
+	}
+	return Verification{DependencyFilesConsistent: true, SelectedVulnsAddressed: true, NoIntroducedVulns: true}, nil
+}
+
+func computeDepUpdates(before, after []depSpec) []Update {
+	beforeByName := make(map[string]depSpec, len(before))
+	for _, d := range before {
+		beforeByName[d.Name] = d
+	}
+	afterByName := make(map[string]depSpec, len(after))
+	var updates []Update
+	for _, d := range after {
+		afterByName[d.Name] = d
+		if old, ok := beforeByName[d.Name]; ok && old.Version != d.Version {
+			updates = append(updates, Update{Name: d.Name, From: old.Version, To: d.Version})
+		} else if !ok {
+			updates = append(updates, Update{Name: d.Name, From: "", To: d.Version})
+		}
+	}
+	for _, d := range before {
+		if _, ok := afterByName[d.Name]; !ok {
+			updates = append(updates, Update{Name: d.Name, From: d.Version, To: ""})
+		}
+	}
+	slices.SortFunc(updates, func(a, b Update) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.From+a.To, b.From+b.To)
+	})
+	return updates
 }

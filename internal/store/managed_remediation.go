@@ -94,20 +94,23 @@ func (q *Queries) GetRemediationJob(ctx context.Context, repo, id uuid.UUID) (*R
 	))
 }
 
-// SelectRemediationUnits advances an awaiting_selection job into queued_generate
-// using optimistic concurrency on revision and resets attempts to 0 for the
-// generate phase.
+// SelectRemediationUnits advances an awaiting_selection or failed job into
+// queued_generate using optimistic concurrency on revision and resets attempts to
+// 0 for the generate phase.
 func (q *Queries) SelectRemediationUnits(ctx context.Context, repo, id uuid.UUID, revision int, request json.RawMessage) (*RemediationJob, error) {
 	j, err := scanRemediation(q.sqlDB.QueryRowContext(ctx,
 		`UPDATE remediation_jobs
 		 SET revision = revision + 1,
 		     state = 'queued_generate',
 		     request = $4,
+		     result = CASE WHEN jsonb_typeof(result) = 'object' THEN result - 'error' ELSE result END,
+		     error = '',
+		     artifact_key = '',
 		     attempts = 0,
 		     updated_at = now()
 		 WHERE id = $1 AND repo_id = $2
 		   AND revision = $3
-		   AND state = 'awaiting_selection'
+		   AND state IN ('awaiting_selection', 'failed')
 		   AND expires_at > now()
 		 RETURNING `+remediationCols,
 		id, repo, revision, request,

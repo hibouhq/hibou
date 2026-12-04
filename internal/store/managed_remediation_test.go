@@ -45,6 +45,15 @@ func TestManagedRemediationLeaseRevisionAndCancellation(t *testing.T) {
 		t.Fatalf("select failed: %v %+v", err, selected)
 	}
 
+	// Re-selecting a failed job with preserved modules advances revision and clears error.
+	if _, err := db.ExecContext(ctx, `UPDATE remediation_jobs SET state='failed',error='verify unit web failed',artifact_key='k' WHERE id=$1`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := q.SelectRemediationUnits(ctx, repo, job.ID, selected.Revision, json.RawMessage(`{"units":["b"]}`))
+	if err != nil || retried.State != "queued_generate" || retried.Revision != selected.Revision+1 || retried.Error != "" || retried.ArtifactKey != "" {
+		t.Fatalf("re-select from failed failed: err=%v job=%+v", err, retried)
+	}
+
 	genToken := uuid.New()
 	claimed, err = q.ClaimRemediationJob(ctx, genToken)
 	if err != nil || claimed == nil || claimed.State != "generating" {

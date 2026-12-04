@@ -47,6 +47,25 @@ func isPermanentManagedError(err error) bool {
 	return errors.As(err, &perm)
 }
 
+func sanitizeControllerFailureMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, err.Error())
+	msg = strings.Join(strings.Fields(msg), " ")
+	const maxLen = 400
+	runes := []rune(msg)
+	if len(runes) > maxLen {
+		msg = string(runes[:maxLen-3]) + "..."
+	}
+	return msg
+}
+
 // RunManagedController belongs to the separately deployed controller, never
 // the API background loops. Only the shared runner creates Kubernetes Jobs.
 func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, jobTimeout time.Duration) error {
@@ -193,7 +212,25 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 			}
 			returnErr = errors.Join(returnErr, requeueErr)
 		}
-		_, finishErr := s.queries.FinishRemediationJob(finishCtx, job.ID, job.LeaseToken.UUID, "failed", json.RawMessage(`{}`), "", "Kubernetes remediation failed; inspect the controller audit/logs and prepare a new draft.")
+		failureMessage := "Kubernetes remediation failed; inspect the controller audit/logs and prepare a new draft."
+		if isPermanentManagedError(returnErr) {
+			if msg := sanitizeControllerFailureMessage(returnErr); msg != "" {
+				failureMessage = msg
+			}
+		}
+		failedResult := json.RawMessage(`{}`)
+		if job.State == "generating" && len(job.Result) > 0 {
+			var prev remediation.ManagedResult
+			if json.Unmarshal(job.Result, &prev) == nil && len(prev.Modules) > 0 {
+				prev.Artifact = nil
+				prev.Files = nil
+				prev.Error = ""
+				if encoded, err := json.Marshal(prev); err == nil {
+					failedResult = encoded
+				}
+			}
+		}
+		_, finishErr := s.queries.FinishRemediationJob(finishCtx, job.ID, job.LeaseToken.UUID, "failed", failedResult, "", failureMessage)
 		returnErr = errors.Join(returnErr, finishErr)
 	}()
 
@@ -227,6 +264,13 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 		}
 		result.Files = nil
 		result.Artifact.Patch = nil
+		if len(job.Result) > 0 {
+			var prev remediation.ManagedResult
+			if json.Unmarshal(job.Result, &prev) == nil && len(prev.Modules) > 0 {
+				result.Modules = prev.Modules
+			}
+		}
+		result.Error = ""
 	}
 
 	data, err := json.Marshal(result)
@@ -290,16 +334,30 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 	}
 	profiles := make([]toolchain.Profile, len(input.Units))
 	for i, unit := range input.Units {
-		profiles[i], err = remediation.ValidateUnitToolchain(snapshot, unit, cfg.Profiles)
-		if err != nil {
-			return nil, permanentManaged(err)
+		switch unit.Manager {
+		case "npm":
+			profiles[i], err = remediation.ValidateUnitToolchain(snapshot, unit, cfg.Profiles)
+			if err != nil {
+				return nil, permanentManaged(err)
+			}
+		case "maven", "python":
+			if len(cfg.Profiles) == 0 {
+				return nil, permanentManaged(errors.New("no approved remediation profile configured"))
+			}
+			profiles[i] = cfg.Profiles[0]
+		default:
+			return nil, permanentManaged(fmt.Errorf("unsupported remediation manager %q", unit.Manager))
 		}
 	}
 	parts := make([]*remediation.ManagedResult, 0, len(input.Units))
 	for i, unit := range input.Units {
 		single := input
 		single.Units = []remediation.Unit{unit}
-		single.Tool = remediation.ProfileTool(profiles[i], cfg.RegistryURL)
+		if unit.Manager == "npm" {
+			single.Tool = remediation.ProfileTool(profiles[i], cfg.RegistryURL)
+		} else {
+			single.Tool = remediation.Tool{}
+		}
 		part, err := s.executeManagedUnit(ctx, runner, cfg, job, repo, checkout.Dir, snapshot, single, profiles[i], registry, i)
 		if err != nil {
 			return nil, err
@@ -319,7 +377,14 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 	if err != nil {
 		return nil, permanentManaged(err)
 	}
-	handler, closeBroker, err := remediation.ManagedBrokerHandler(ctx, match, registry)
+	managers := make([]string, 0, len(input.Units))
+	for _, u := range input.Units {
+		managers = append(managers, u.Manager)
+	}
+	handler, closeBroker, err := remediation.ManagedBrokerHandlerWithOptions(ctx, match, registry, remediation.ManagedBrokerOptions{
+		Managers:              managers,
+		AllowPublicRegistries: cfg.AllowPublicRegistries || s.cfg.IsDevelopment(),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -348,6 +413,9 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 	if err := json.Unmarshal(completed.Output, &result); err != nil {
 		return nil, err
 	}
+	if result.Error != "" {
+		return nil, permanentManaged(errors.New(result.Error))
+	}
 	if result.Artifact == nil {
 		return nil, permanentManaged(errors.New("managed generator returned no candidate artifact"))
 	}
@@ -368,8 +436,13 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 		return nil, err
 	}
 	var verification remediation.ManagedResult
-	if err := json.Unmarshal(verified.Output, &verification); err != nil || verification.Artifact == nil ||
-		verification.Artifact.SHA256 != result.Artifact.SHA256 || verification.Error != "" {
+	if err := json.Unmarshal(verified.Output, &verification); err != nil {
+		return nil, err
+	}
+	if verification.Error != "" {
+		return nil, permanentManaged(errors.New(verification.Error))
+	}
+	if verification.Artifact == nil || verification.Artifact.SHA256 != result.Artifact.SHA256 {
 		return nil, permanentManaged(errors.New("independent Kubernetes verifier did not confirm the reviewed candidate"))
 	}
 	if err := remediation.ValidateManagedArtifact(input, verification.Artifact); err != nil {

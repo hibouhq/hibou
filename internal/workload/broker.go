@@ -9,9 +9,15 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
-const streamPrebufferLimit = 1 << 20 // Buffer small responses up to 1 MiB to allow 502 on overflow, then stream directly.
+const (
+	streamPrebufferLimit      = 1 << 20 // Buffer small responses up to 1 MiB to allow 502 on overflow, then stream directly.
+	maxProxyBodyBytes         = 4 << 20 // Proxy endpoints only accept bounded match JSON (4 MiB) or empty GET/HEAD bodies.
+	defaultAttemptConcurrency = 16
+	brokerSemWaitTimeout      = 15 * time.Second
+)
 
 type attempt struct {
 	mu                           sync.Mutex
@@ -68,8 +74,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid query on workload endpoint", http.StatusBadRequest)
 		return
 	}
-	if r.URL.RawPath != "" && (!strings.HasPrefix(parts[1], "proxy/registry/") ||
-		!strings.HasPrefix(r.URL.RawPath, "/v1/workloads/"+parts[0]+"/proxy/registry/")) {
+	if r.URL.RawPath != "" && !isAllowedEscapedProxyRoute(parts[0], parts[1], r.URL.RawPath) {
 		http.Error(w, "invalid escaped route", http.StatusBadRequest)
 		return
 	}
@@ -90,10 +95,19 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 	}
+	semTimer := time.NewTimer(brokerSemWaitTimeout)
 	select {
 	case a.sem <- struct{}{}:
+		semTimer.Stop()
 		defer func() { <-a.sem }()
-	default:
+	case <-a.ctx.Done():
+		semTimer.Stop()
+		http.Error(w, "expired", http.StatusGone)
+		return
+	case <-r.Context().Done():
+		semTimer.Stop()
+		return
+	case <-semTimer.C:
 		http.Error(w, "busy", http.StatusTooManyRequests)
 		return
 	}
@@ -139,7 +153,16 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.submitted = true
 		w.WriteHeader(http.StatusNoContent)
 	case isProxy && a.handler != nil:
-		data, err := readBounded(r.Body, a.maxInput)
+		var bodyLimit int64
+		switch {
+		case r.Method == http.MethodPost && parts[1] == "proxy/match":
+			bodyLimit = min(a.maxInput, maxProxyBodyBytes)
+		case r.Method == http.MethodGet || r.Method == http.MethodHead:
+			bodyLimit = min(a.maxInput, 4<<10)
+		default:
+			bodyLimit = 0
+		}
+		data, err := readBounded(r.Body, bodyLimit)
 		if err != nil {
 			http.Error(w, "request exceeds bounds", http.StatusRequestEntityTooLarge)
 			return
@@ -177,6 +200,15 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func isAllowedEscapedProxyRoute(attemptID, rel, rawPath string) bool {
+	for _, prefix := range []string{"proxy/registry/", "proxy/maven/", "proxy/pypi/", "proxy/pypi-files/"} {
+		if strings.HasPrefix(rel, prefix) && strings.HasPrefix(rawPath, "/v1/workloads/"+attemptID+"/"+prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func readBounded(r io.Reader, n int64) ([]byte, error) {

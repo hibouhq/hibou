@@ -32,6 +32,8 @@ if [[ "$local_login" == true ]]; then
   frontend_host=127.0.0.1
   printf 'Local Dev Login enabled. Keep this instance private.\n'
   docker compose up -d --wait --wait-timeout 600 postgres trivy
+else
+  docker compose up -d --wait --wait-timeout 600 postgres forgejo trivy
 fi
 
 child_pids=()
@@ -45,7 +47,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-tmp/dev/hibou-server serve &
+# Prevent transitive osv-scalibr/lipgloss init() from racing on OSC 11 TTY queries.
+if [[ "$local_login" != true && "${HIBOU_REMEDIATION_ENABLED:-false}" == "true" && "${HIBOU_WORKLOAD_RUNNER:-}" == "local" ]]; then
+  printf 'Local managed remediation controller enabled (runner=local).\n'
+  TERM=dumb tmp/dev/hibou-server workload-controller &
+  child_pids+=("$!")
+fi
+
+TERM=dumb tmp/dev/hibou-server serve &
 child_pids+=("$!")
 cd site
 ./node_modules/.bin/vite --host "$frontend_host" &

@@ -9213,6 +9213,141 @@ const docTemplate = `{
                 }
             }
         },
+        "/orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/versions": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns available registry versions for a package in a prepared remediation draft, annotated with semver bump distance, remaining advisories, and policy status.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remediation"
+                ],
+                "summary": "List candidate versions for a remediation package",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Forge provider",
+                        "name": "provider",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Organization slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Repository slug",
+                        "name": "repoSlug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Prepared managed draft UUID",
+                        "name": "jobID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Unit ID",
+                        "name": "unit",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Direct package name",
+                        "name": "package",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Include prerelease versions",
+                        "name": "prereleases",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/server.ManagedRemediationVersionsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "410": {
+                        "description": "Gone",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/orgs/{provider}/{slug}/repos/{repoSlug}/removal-preview": {
             "get": {
                 "security": [
@@ -13636,10 +13771,19 @@ const docTemplate = `{
         "remediation.DirectPackage": {
             "type": "object",
             "properties": {
+                "advisories": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/remediation.PackageAdvisory"
+                    }
+                },
                 "can_select_version": {
                     "type": "boolean"
                 },
                 "declared": {
+                    "type": "string"
+                },
+                "min_safe_version": {
                     "type": "string"
                 },
                 "name": {
@@ -13670,9 +13814,93 @@ const docTemplate = `{
                 }
             }
         },
+        "remediation.PackageAdvisory": {
+            "type": "object",
+            "properties": {
+                "cvss_score": {
+                    "type": "number"
+                },
+                "fixed_versions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_malware": {
+                    "type": "boolean"
+                },
+                "severity": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "via": {
+                    "type": "string"
+                }
+            }
+        },
+        "remediation.PackageVersionCandidate": {
+            "type": "object",
+            "properties": {
+                "bump": {
+                    "description": "\"current\" | \"patch\" | \"minor\" | \"major\"",
+                    "type": "string"
+                },
+                "fixes_selected": {
+                    "type": "boolean"
+                },
+                "introduced_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "introduced_vulns": {
+                    "type": "integer"
+                },
+                "minimal_fix": {
+                    "type": "boolean"
+                },
+                "policy_decision": {
+                    "description": "\"allow\" | \"hold\" | \"deny\"",
+                    "type": "string"
+                },
+                "policy_reason": {
+                    "type": "string"
+                },
+                "prerelease": {
+                    "type": "boolean"
+                },
+                "recommended": {
+                    "type": "boolean"
+                },
+                "remaining_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "remaining_vulns": {
+                    "type": "integer"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
         "remediation.Unit": {
             "type": "object",
             "properties": {
+                "advisories": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/remediation.PackageAdvisory"
+                    }
+                },
                 "direct_packages": {
                     "type": "array",
                     "items": {
@@ -13785,6 +14013,9 @@ const docTemplate = `{
         "remediation.VersionTarget": {
             "type": "object",
             "properties": {
+                "allow_partial": {
+                    "type": "boolean"
+                },
                 "allow_prerelease": {
                     "type": "boolean"
                 },
@@ -14518,6 +14749,29 @@ const docTemplate = `{
             "properties": {
                 "revision": {
                     "type": "integer"
+                }
+            }
+        },
+        "server.ManagedRemediationVersionsResponse": {
+            "type": "object",
+            "properties": {
+                "current": {
+                    "type": "string"
+                },
+                "package": {
+                    "type": "string"
+                },
+                "unit": {
+                    "type": "string"
+                },
+                "versions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/remediation.PackageVersionCandidate"
+                    }
+                },
+                "warning": {
+                    "type": "string"
                 }
             }
         },

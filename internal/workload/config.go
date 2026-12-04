@@ -207,11 +207,11 @@ func tlsClient(ca string) (*http.Client, error) {
 		return nil, errors.New("valid public CA PEM required")
 	}
 	return &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: 2 * time.Minute,
 		Transport: &http.Transport{
 			TLSClientConfig:        &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 			MaxIdleConnsPerHost:    8,
-			ResponseHeaderTimeout:  10 * time.Second,
+			ResponseHeaderTimeout:  60 * time.Second,
 			MaxResponseHeaderBytes: 32 << 10,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirects forbidden") },

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -21,16 +22,28 @@ import (
 	"github.com/hibouhq/hibou/internal/audit"
 	"github.com/hibouhq/hibou/internal/auth"
 	"github.com/hibouhq/hibou/internal/config"
+	"github.com/hibouhq/hibou/internal/cooldown"
 	"github.com/hibouhq/hibou/internal/forge"
 	"github.com/hibouhq/hibou/internal/packagepolicy"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
 	"github.com/hibouhq/hibou/internal/remediation"
+	"github.com/hibouhq/hibou/internal/repoconfig"
 	"github.com/hibouhq/hibou/internal/store"
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
-var managedFullCommitSHA = regexp.MustCompile(`^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$`)
-var managedLowerCommitSHA = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
+var (
+	managedFullCommitSHA  = regexp.MustCompile(`^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$`)
+	managedLowerCommitSHA = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
+	managedPyNormRE       = regexp.MustCompile(`[-_.]+`)
+)
+
+func normalizeTargetKey(manager, name string) string {
+	if strings.EqualFold(manager, "python") || strings.EqualFold(manager, "pypi") {
+		return strings.ToLower(managedPyNormRE.ReplaceAllString(strings.TrimSpace(name), "-"))
+	}
+	return name
+}
 
 // ManagedRemediationPrepareRequest pins an existing branch head or exact release snapshot.
 type ManagedRemediationPrepareRequest struct {
@@ -144,6 +157,7 @@ func (s *Server) managedRoutes(r chi.Router) {
 	s.managedMaintenanceRoutes(r)
 	r.Post("/{repoSlug}/remediation/prepare", s.handleRemediationPrepare)
 	r.Get("/{repoSlug}/remediation/{jobID}", s.handleRemediationJob)
+	r.Get("/{repoSlug}/remediation/{jobID}/versions", s.handleRemediationVersions)
 	r.Post("/{repoSlug}/remediation/{jobID}/generate", s.handleRemediationGenerate)
 	r.Post("/{repoSlug}/remediation/{jobID}/cancel", s.handleRemediationCancel)
 	r.Get("/{repoSlug}/remediation/{jobID}/patch", s.handleRemediationPatch)
@@ -240,7 +254,7 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 	if roleErr != nil || accessErr != nil {
 		mayGenerate, canPublish, canConsent = false, false, false
 	}
-	publicationReason := "Requires organization consent, GitHub App propose tier and installation write permissions, and repository admin authorization."
+	publicationReason := "Requires organization consent, repository admin authorization, and forge write permissions."
 	publisher, atomic := s.forges[repo.Provider].(forge.RemediationPublicationCapability)
 	publicationAvailable := false
 	if atomic && canPublish && managedOrgConsent(org) && binding != nil && bindErr == nil {
@@ -250,7 +264,7 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 			publicationReason = ""
 		} else {
 			s.log.Debug().Err(err).Str("repo_id", repo.ID.String()).Msg("remediation publication check failed")
-			publicationReason = "Forge installation lacks required contents/pull_requests write permissions or GitHub App propose tier."
+			publicationReason = "Forge integration lacks required repository contents or pull-request write permissions."
 		}
 	}
 	generationReason := reason
@@ -265,7 +279,7 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 	api.JSON(w, http.StatusOK, ManagedRemediationCapabilitiesResponse{
 		Available:                    available,
 		Reason:                       reason,
-		Profile:                      "npm package-lock v3 via approved internal mirror",
+		Profile:                      "npm package-lock v3, Maven (pom.xml), and Python (requirements*.txt)",
 		CanGenerate:                  mayGenerate && available,
 		GenerationReason:             generationReason,
 		CanConsent:                   canConsent,
@@ -276,9 +290,9 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 		TargetSuggestionsURL:         "maintenance-targets?release_id=<release UUID>",
 		TargetSuggestionsReason:      "Suggestions require explicit organization release-tag mappings and live tag/ancestry evidence; inventory branch patterns are not maintenance mappings.",
 		Limits: []string{
-			"Independent package-lock v3 modules only",
-			"Committed Node/npm constraints select from approved preprovisioned profiles; missing/conflicting profiles fail explicitly",
-			"No public fallback or executable bootstrap; private namespaces, aliases, workspaces, repository registry overrides and zero-network execution are unsupported",
+			"Supports npm (package-lock v3), Maven (pom.xml), and Python (requirements*.txt) modules",
+			"npm modules select from approved Node/npm profiles matching committed constraints; Maven and Python resolve via registry APIs without build scripts",
+			"No public fallback or executable bootstrap for npm; private namespaces, workspaces and zero-network execution are unsupported",
 			"Builds/application tests are not run; every selected unit and the combined patch must pass independent verification",
 		},
 	})
@@ -520,15 +534,33 @@ func selectManagedUnits(result remediation.ManagedResult, selections []managedSe
 		if len(selection.VersionTargets) > 50 {
 			return nil, errors.New("too many version targets")
 		}
+		directNames := make(map[string]bool, len(unit.DirectPackages))
+		for _, dp := range unit.DirectPackages {
+			directNames[normalizeTargetKey(unit.Manager, dp.Name)] = true
+		}
 		seenTargets := make(map[string]bool, len(selection.VersionTargets))
 		for _, vt := range selection.VersionTargets {
-			if vt.Name == "" || len(vt.Name) > 256 || strings.ContainsAny(vt.Name, "\x00\r\n\t ") || seenTargets[vt.Name] {
+			normName := normalizeTargetKey(unit.Manager, vt.Name)
+			if vt.Name == "" || len(vt.Name) > 256 || strings.ContainsAny(vt.Name, "\x00\r\n\t ") || seenTargets[normName] {
 				return nil, errors.New("invalid or duplicate version target package")
 			}
-			if vt.Mode == "" || len(vt.Mode) > 32 || len(vt.Version) > 128 || strings.ContainsAny(vt.Mode+vt.Version, "\x00\r\n\t ") {
+			if !slices.Contains([]string{"exact", "gossip", "skip"}, vt.Mode) || len(vt.Version) > 128 || strings.ContainsAny(vt.Mode+vt.Version, "\x00\r\n\t ") {
 				return nil, errors.New("invalid version target mode or version")
 			}
-			seenTargets[vt.Name] = true
+			if vt.Mode == "skip" {
+				if vt.Version != "" || vt.AllowPrerelease || vt.AllowPartial {
+					return nil, errors.New("skipped version target cannot specify version, prerelease, or partial flags")
+				}
+			} else if vt.Version == "" {
+				return nil, errors.New("version target requires a version")
+			}
+			if vt.AllowPartial && vt.Mode != "exact" {
+				return nil, errors.New("partial remediation requires an explicit exact version target")
+			}
+			if len(directNames) > 0 && !directNames[normName] {
+				return nil, errors.New("version target must refer to a direct dependency in this module")
+			}
+			seenTargets[normName] = true
 		}
 		unit.UpgradeLevel, unit.VersionTargets = selection.UpgradeLevel, selection.VersionTargets
 		selected = append(selected, unit)
@@ -566,7 +598,7 @@ func (s *Server) handleRemediationGenerate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var result remediation.ManagedResult
-	if json.Unmarshal(job.Result, &result) != nil {
+	if json.Unmarshal(job.Result, &result) != nil || len(result.Modules) == 0 {
 		api.JSONError(w, http.StatusConflict, "draft has no normalized modules")
 		return
 	}
@@ -888,17 +920,36 @@ func (s *Server) handleRemediationPublish(w http.ResponseWriter, r *http.Request
 // managedMatch uses stored advisories and cached package signals without
 // triggering live external package-policy lookups in mirror-only deployments.
 func (s *Server) managedMatch(repo *store.Repository) remediation.MatchPackages {
+	var (
+		ctxMu     sync.Mutex
+		cachedOrg *store.Organization
+		cachedCfg *repoconfig.RepoConfig
+		haveBound bool
+	)
+	loadBound := func(ctx context.Context) (*store.Organization, *repoconfig.RepoConfig, error) {
+		ctxMu.Lock()
+		defer ctxMu.Unlock()
+		if haveBound {
+			return cachedOrg, cachedCfg, nil
+		}
+		org, err := s.queries.GetOrganizationByID(ctx, repo.OrgID)
+		if err != nil || org == nil {
+			return nil, nil, remediation.ErrAdvisoryEvidence
+		}
+		cfg, resolved, err := s.loadBoundRepoConfig(ctx, repo)
+		if err != nil || !resolved {
+			return nil, nil, errors.New("bound repository policy unavailable")
+		}
+		cachedOrg, cachedCfg, haveBound = org, cfg, true
+		return org, cfg, nil
+	}
 	return func(ctx context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
 		if s.advisoryScanner == nil || s.queries == nil {
 			return nil, remediation.ErrAdvisoryEvidence
 		}
-		org, err := s.queries.GetOrganizationByID(ctx, repo.OrgID)
-		if err != nil || org == nil {
-			return nil, remediation.ErrAdvisoryEvidence
-		}
-		cfg, resolved, err := s.loadBoundRepoConfig(ctx, repo)
-		if err != nil || !resolved {
-			return nil, errors.New("bound repository policy unavailable")
+		org, cfg, err := loadBound(ctx)
+		if err != nil {
+			return nil, err
 		}
 		policy := s.policyFor(org, cfg)
 		freshFor := s.cfg.DepsDev.Interval
@@ -963,6 +1014,7 @@ func (s *Server) managedMatch(repo *store.Repository) remediation.MatchPackages 
 		}
 		vexCache := map[vexCacheKey]string{}
 
+		policyRequired := s.cfg.DepsDev.Enabled && policy.WindowMode != cooldown.WindowOff
 		namespaces := append(append([]string(nil), s.cfg.DepsDev.PrivateNamespaces...), policy.PrivateNamespaces...)
 		result := make([]remediation.AdvisoryMatch, 0, len(matches))
 		for _, match := range matches {
@@ -971,6 +1023,8 @@ func (s *Server) managedMatch(repo *store.Repository) remediation.MatchPackages 
 			if !exists {
 				return nil, remediation.ErrAdvisoryEvidence
 			}
+			row, hasRow := signals[match.Purl]
+			fresh := hasRow && time.Since(row.FetchedAt) >= 0 && time.Since(row.FetchedAt) <= freshFor
 			entry := remediation.AdvisoryMatch{
 				Purl:             match.Purl,
 				Supported:        match.Supported,
@@ -979,9 +1033,15 @@ func (s *Server) managedMatch(repo *store.Repository) remediation.MatchPackages 
 				Advisories:       []remediation.MatchedAdvisory{},
 			}
 			if decision.Evaluated {
-				entry.Decision = decision.Decision
+				if decision.Decision != packagepolicy.DecisionAllow || !policyRequired || fresh || decision.Accepted {
+					entry.Decision = decision.Decision
+				} else {
+					entry.Reason = "package policy evidence is stale"
+				}
+			} else if !policyRequired && !private && match.Supported {
+				entry.Decision = packagepolicy.DecisionAllow
 			}
-			if row, ok := signals[match.Purl]; ok && time.Since(row.FetchedAt) >= 0 && time.Since(row.FetchedAt) <= freshFor {
+			if fresh {
 				entry.Signals = &remediation.MatchSignals{RecommendedVersion: row.RecommendedVersion, FetchedAt: row.FetchedAt}
 			}
 			for _, advisory := range match.Advisories {
@@ -1005,9 +1065,14 @@ func (s *Server) managedMatch(repo *store.Repository) remediation.MatchPackages 
 					}
 				}
 				entry.Advisories = append(entry.Advisories, remediation.MatchedAdvisory{
-					CanonicalID: advisory.CanonicalID,
-					VEXStatus:   vexStatus,
-					Ranges:      ranges[advisory.AdvisoryID],
+					CanonicalID:   advisory.CanonicalID,
+					Title:         advisory.Title,
+					Severity:      advisory.Severity,
+					CVSSScore:     advisory.CVSSScore,
+					IsMalware:     advisory.IsMalware,
+					FixedVersions: slices.Clone(advisory.FixedVersions),
+					VEXStatus:     vexStatus,
+					Ranges:        ranges[advisory.AdvisoryID],
 				})
 			}
 			result = append(result, entry)

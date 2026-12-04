@@ -115,10 +115,32 @@ func ValidateManagedFiles(a *Artifact, files map[string][]byte) error {
 // ExecuteManaged is only for a fixed, operator-built isolated executor image.
 // The controller API must never call this in its own process.
 func ExecuteManaged(ctx context.Context, input ManagedInput, repository, scratch string, match MatchPackages, registry *http.Client, planner ManifestPlanner) (*ManagedResult, error) {
+	return ExecuteManagedMulti(ctx, input, repository, scratch, match, registry, planner, nil, nil)
+}
+
+// ExecuteManagedMulti dispatches npm, Maven, and Python units inside a
+// fixed, isolated executor image without leaking server credentials.
+func ExecuteManagedMulti(
+	ctx context.Context,
+	input ManagedInput,
+	repository, scratch string,
+	match MatchPackages,
+	registry *http.Client,
+	npmPlanner ManifestPlanner,
+	mavenPlanner MavenPlanner,
+	pythonPlanner PythonPlanner,
+) (*ManagedResult, error) {
 	if os.Geteuid() == 0 {
 		return nil, errors.New("managed execution requires a non-root workload")
 	}
-	if !filepath.IsAbs(scratch) || scratch == "/" || input.Tool.RuntimePath == "" || match == nil || registry == nil {
+	hasNPM := false
+	for _, u := range input.Units {
+		if u.Manager == "npm" {
+			hasNPM = true
+			break
+		}
+	}
+	if !filepath.IsAbs(scratch) || scratch == "/" || match == nil || registry == nil || (hasNPM && input.Tool.RuntimePath == "") {
 		return nil, errors.New("managed executor requires an approved runtime and private scratch")
 	}
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
@@ -129,10 +151,17 @@ func ExecuteManaged(ctx context.Context, input ManagedInput, repository, scratch
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(home) }()
-	if err := input.Tool.Run(ctx, home, home, "--version"); err != nil {
-		return nil, fmt.Errorf("approved toolchain unavailable: %w", err)
+	if hasNPM {
+		if err := input.Tool.Run(ctx, home, home, "--version"); err != nil {
+			return nil, fmt.Errorf("approved toolchain unavailable: %w", err)
+		}
 	}
-	backend := NPMBackend{Tool: input.Tool, Match: match, Planner: planner, RegistryClient: registry}
+	npmBackend := NPMBackend{Tool: input.Tool, Match: match, Planner: npmPlanner, RegistryClient: registry}
+	backend := MultiBackend{
+		NPM:    &npmBackend,
+		Maven:  &MavenBackend{Match: match, Planner: mavenPlanner, RegistryURL: "https://repo.maven.apache.org/maven2", HTTPClient: registry},
+		Python: &PythonBackend{Match: match, Planner: pythonPlanner, RegistryURL: "https://pypi.org/simple", HTTPClient: registry},
+	}
 	switch input.Operation {
 	case "generate":
 		artifact, files, err := (Engine{Backend: backend, TempDir: scratch}).GenerateWithFiles(ctx, Request{
@@ -146,7 +175,7 @@ func ExecuteManaged(ctx context.Context, input ManagedInput, repository, scratch
 		if input.Candidate == nil {
 			return nil, errors.New("independent verification requires a candidate")
 		}
-		if err := VerifyManagedCandidate(ctx, repository, input, input.Candidate, backend, true); err != nil {
+		if err := VerifyManagedCandidate(ctx, repository, input, input.Candidate, npmBackend, hasNPM); err != nil {
 			return nil, err
 		}
 		return input.Candidate, nil
@@ -189,7 +218,7 @@ func PrepareManagedModules(ctx context.Context, repository string, input Managed
 	if err := toolchain.ValidateCatalog(input.Profiles); err != nil {
 		return nil, err
 	}
-	manifests, err := DiscoverNPMManifests(ctx, repository, input.BaseSHA)
+	manifests, err := DiscoverManifests(ctx, repository, input.BaseSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -200,36 +229,47 @@ func PrepareManagedModules(ctx context.Context, repository string, input Managed
 	slices.Sort(paths)
 	result := &ManagedResult{Modules: []ManagedModule{}}
 	if len(manifests) == 0 {
-		result.Unavailable = "No npm modules exist at the pinned source; this profile supports independent package-lock v3 modules only."
+		result.Unavailable = "No supported npm, Maven (pom.xml), or Python (requirements*.txt) modules exist at the pinned source."
 	}
 	for _, manifest := range manifests {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if reason := managedNPMControlReason(manifest, paths); reason != "" {
-			result.Modules = append(result.Modules, ManagedModule{Manifest: manifest, Unavailable: reason})
-			continue
-		}
-		profile, selection, err := toolchain.Select(input.Profiles, snapshot.Files, manifest)
-		if err != nil {
-			result.Modules = append(result.Modules, ManagedModule{Manifest: manifest, Unavailable: err.Error()})
-			continue
-		}
-		tool := ProfileTool(profile, input.Tool.RegistryOrigin)
-		backend := NPMBackend{Tool: tool, Match: match}
-		unit, err := backend.PrepareMetadata(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
-		module := ManagedModule{Manifest: manifest}
-		if err != nil {
-			module.Unavailable = err.Error()
-		} else {
-			unit.Toolchain = &selection
-			for name, hash := range selection.InputSHA256 {
-				if !slices.Contains(unit.RequiredFiles, name) {
-					unit.RequiredFiles = append(unit.RequiredFiles, name)
-				}
-				unit.InputSHA256[name] = hash
+		var unit Unit
+		var prepErr error
+		switch {
+		case path.Base(manifest) == "pom.xml":
+			unit, prepErr = (MavenBackend{Match: match}).Prepare(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
+		case IsPythonRequirementsName(path.Base(manifest)):
+			unit, prepErr = (PythonBackend{Match: match}).Prepare(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
+		default:
+			if reason := managedNPMControlReason(manifest, paths); reason != "" {
+				result.Modules = append(result.Modules, ManagedModule{Manifest: manifest, Unavailable: reason})
+				continue
 			}
-			slices.Sort(unit.RequiredFiles)
+			profile, selection, selErr := toolchain.Select(input.Profiles, snapshot.Files, manifest)
+			if selErr != nil {
+				result.Modules = append(result.Modules, ManagedModule{Manifest: manifest, Unavailable: selErr.Error()})
+				continue
+			}
+			tool := ProfileTool(profile, input.Tool.RegistryOrigin)
+			backend := NPMBackend{Tool: tool, Match: match}
+			unit, prepErr = backend.PrepareMetadata(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
+			if prepErr == nil {
+				unit.Toolchain = &selection
+				for name, hash := range selection.InputSHA256 {
+					if !slices.Contains(unit.RequiredFiles, name) {
+						unit.RequiredFiles = append(unit.RequiredFiles, name)
+					}
+					unit.InputSHA256[name] = hash
+				}
+				slices.Sort(unit.RequiredFiles)
+			}
+		}
+		module := ManagedModule{Manifest: manifest}
+		if prepErr != nil {
+			module.Unavailable = prepErr.Error()
+		} else {
 			module.Unit = &unit
 		}
 		result.Modules = append(result.Modules, module)
@@ -378,7 +418,7 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 		}
 	}
 	for i, unit := range input.Units {
-		if managedNPMControlReason(unit.Manifest, unit.RequiredFiles) != "" {
+		if unit.Manager == "npm" && managedNPMControlReason(unit.Manifest, unit.RequiredFiles) != "" {
 			return errors.New("candidate includes unapproved manager/runtime controls")
 		}
 		for _, name := range unit.RequiredFiles {
@@ -404,34 +444,82 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 				return err
 			}
 		}
-		before, err := readNPMProject(unitDir, unit, backend.Tool)
-		if err != nil {
-			return err
-		}
-		for _, name := range unit.WritableFiles {
-			if data, changed := result.Files[name]; changed {
-				if err := os.WriteFile(filepath.Join(unitDir, filepath.FromSlash(name)), data, 0o600); err != nil {
-					return err
+		writeCandidateFiles := func() error {
+			for _, name := range unit.WritableFiles {
+				if data, changed := result.Files[name]; changed {
+					if err := os.WriteFile(filepath.Join(unitDir, filepath.FromSlash(name)), data, 0o600); err != nil {
+						return err
+					}
 				}
 			}
+			return nil
 		}
-		after, err := readNPMProject(unitDir, unit, backend.Tool)
-		if err != nil {
-			return err
+
+		switch unit.Manager {
+		case "maven", "python":
+			parseDeps := parsePythonRequirementsDeps
+			var verifier Backend = PythonBackend{Match: backend.Match}
+			if unit.Manager == "maven" {
+				parseDeps = parseMavenPOMDeps
+				verifier = MavenBackend{Match: backend.Match}
+			}
+			beforeDeps, err := parseDeps(blobs[unit.Manifest])
+			if err != nil {
+				return err
+			}
+			if err := writeCandidateFiles(); err != nil {
+				return err
+			}
+			afterRaw, err := os.ReadFile(filepath.Join(unitDir, filepath.FromSlash(unit.Manifest)))
+			if err != nil {
+				return err
+			}
+			afterDeps, err := parseDeps(afterRaw)
+			if err != nil {
+				return err
+			}
+			bound := UnitResult{ID: unit.ID, baselineDeps: beforeDeps, RequestedTargets: slices.Clone(unit.VersionTargets)}
+			verified, err := verifier.Verify(ctx, unitDir, unit, bound)
+			if err != nil {
+				return fmt.Errorf("independent verification of %s: %w", unit.ID, err)
+			}
+			if !verified.DependencyFilesConsistent || !verified.SelectedVulnsAddressed || !verified.NoIntroducedVulns {
+				return fmt.Errorf("independent verification of %s was incomplete", unit.ID)
+			}
+			artifact.Verification[i] = verified
+			bound.Updates = computeDepUpdates(beforeDeps, afterDeps)
+			artifact.Units[i] = bound
+		case "npm":
+			before, err := readNPMProject(unitDir, unit, backend.Tool)
+			if err != nil {
+				return err
+			}
+			if err := writeCandidateFiles(); err != nil {
+				return err
+			}
+			after, err := readNPMProject(unitDir, unit, backend.Tool)
+			if err != nil {
+				return err
+			}
+			bound := UnitResult{ID: unit.ID, baseline: before, RequestedTargets: slices.Clone(unit.VersionTargets), Toolchain: unit.Toolchain}
+			var verified Verification
+			if native {
+				verified, err = backend.Verify(ctx, unitDir, unit, bound)
+			} else {
+				verified, err = backend.verifyGraph(ctx, unit, bound, after)
+			}
+			if err != nil {
+				return fmt.Errorf("independent verification of %s: %w", unit.ID, err)
+			}
+			if !verified.DependencyFilesConsistent || !verified.SelectedVulnsAddressed || !verified.NoIntroducedVulns {
+				return fmt.Errorf("independent verification of %s was incomplete", unit.ID)
+			}
+			artifact.Verification[i] = verified
+			bound.Updates = computeNPMUpdates(before, after)
+			artifact.Units[i] = bound
+		default:
+			return fmt.Errorf("unsupported remediation manager %q", unit.Manager)
 		}
-		bound := UnitResult{ID: unit.ID, baseline: before, RequestedTargets: slices.Clone(unit.VersionTargets), Toolchain: unit.Toolchain}
-		var verified Verification
-		if native {
-			verified, err = backend.Verify(ctx, unitDir, unit, bound)
-		} else {
-			verified, err = backend.verifyGraph(ctx, unit, bound, after)
-		}
-		if err != nil {
-			return fmt.Errorf("independent verification of %s: %w", unit.ID, err)
-		}
-		artifact.Verification[i] = verified
-		bound.Updates = computeNPMUpdates(before, after)
-		artifact.Units[i] = bound
 	}
 	return nil
 }

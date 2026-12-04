@@ -125,7 +125,7 @@ workload:
     create: true
     name: "" # default: release-derived dedicated execution namespace
   admission:
-    create: true
+    create: true # cluster-scoped ValidatingAdmissionPolicy; set false for namespace-scoped GitOps
   imagePullSecrets:
     - name: internal-oci-auth
   runtimeClassName: your-qualified-userns-compatible-runtime
@@ -169,7 +169,9 @@ Node/npm version/path variables with `HIBOU_REMEDIATION_ENABLED=true`,
 `HIBOU_REMEDIATION_PROFILES` (the JSON catalog above, from which the controller
 derives its approved image allowlist), `HIBOU_REMEDIATION_NPM_REGISTRY` (plus
 optional `HIBOU_REMEDIATION_REGISTRY_TOKEN_FILE` /
-`HIBOU_REMEDIATION_REGISTRY_CA_FILE`), and on the controller
+`HIBOU_REMEDIATION_REGISTRY_CA_FILE`), `HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES`
+(default `false`; required in production to allow the broker's public Maven/PyPI
+proxies or public npm/Maven/PyPI version lookups), and on the controller
 `HIBOU_WORKLOAD_NAMESPACE`, `HIBOU_WORKLOAD_CONTROLLER_NAMESPACE`,
 `HIBOU_WORKLOAD_RUNTIME_CLASS`, `HIBOU_WORKLOAD_RUNTIME_VALIDATED=true`,
 `HIBOU_WORKLOAD_SERVICE_ACCOUNT`, `HIBOU_WORKLOAD_BROKER_URL`,
@@ -241,9 +243,14 @@ These interfaces use installation-managed execution, not per-repository CI.
   maintenance mode, canonical advisory IDs and branch `expected_head_sha`.
   Future activation must retain immutable-source and stale-head rejection.
 * `GET /{id}`: authorized draft phase/summary; expired objects are not ready.
-* `POST /{id}/generate`: returns 202 when ready, or **503 after authorization with
-  no enqueue** when unavailable. The selection contract uses a revision, server-owned unit IDs,
-  permitted upgrade ceilings and exact/Gossip version targets.
+* `GET /{id}/versions`: bounded safe/available candidate versions for a prepared
+  unit/package, returning `warning` rather than querying public registries in
+  production unless `HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES=true`.
+* `POST /{id}/generate`: returns 202 when ready (or when retrying a `failed`
+  generation without losing prepared modules), or **503 after authorization with
+  no enqueue** when unavailable. The selection contract uses a revision,
+  server-owned unit IDs, permitted upgrade ceilings and exact/Gossip version
+  targets.
 * `POST /{id}/cancel`: revoke a claim, terminate/fence active work and schedule
   private cleanup. The controller reconciles expiry and cleanup every 30 seconds.
 * `GET /{id}/patch`: current authorized, verified, unexpired artifact only.

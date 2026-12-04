@@ -61,7 +61,7 @@ type remediationGenerateParams struct {
 
 type localRemediationDraft struct {
 	prepared           remediationPrepared
-	backend            remediation.NPMBackend
+	backend            remediation.Backend
 	artifact           *remediation.Artifact
 	generated          bool
 	generatedUnits     []string
@@ -210,6 +210,16 @@ func (s *Server) storeManagedArtifact(id string, item *managedRemediationReady) 
 	s.managedArtifacts[id] = item
 }
 
+func hasNonNPMManifest(manifests []string) bool {
+	for _, m := range manifests {
+		base := filepath.Base(m)
+		if base == "pom.xml" || remediation.IsPythonRequirementsName(base) {
+			return true
+		}
+	}
+	return false
+}
+
 func deduplicateManifests(manifests []string) []string {
 	if len(manifests) == 0 {
 		return nil
@@ -253,13 +263,34 @@ func (s *Server) remediationPrepare(ctx context.Context, p remediationPreparePar
 	if err != nil {
 		return nil, rpcErrFor(err)
 	}
-	inspect := s.remediationToolInspector
-	if inspect == nil {
-		inspect = remediation.InspectLocalNPM
+	manifests := deduplicateManifests(p.Manifests)
+	if len(manifests) == 0 {
+		manifests, err = remediation.DiscoverManifests(ctx, ws.root, sha)
+		if err != nil {
+			return nil, rpcErrFor(err)
+		}
 	}
-	tool, err := inspect(ctx)
-	if err != nil {
-		return nil, rpcErrFor(err)
+	if len(manifests) > remediation.MaxUnits {
+		return nil, &rpcError{Code: codeInvalidParams, Message: "too many selected dependency modules"}
+	}
+	needsNPM := false
+	for _, m := range manifests {
+		if filepath.Base(m) == "package.json" {
+			needsNPM = true
+			break
+		}
+	}
+	var tool remediation.Tool
+	var npmInspectErr error
+	if needsNPM {
+		inspect := s.remediationToolInspector
+		if inspect == nil {
+			inspect = remediation.InspectLocalNPM
+		}
+		tool, npmInspectErr = inspect(ctx)
+		if npmInspectErr != nil && !hasNonNPMManifest(manifests) {
+			return nil, rpcErrFor(npmInspectErr)
+		}
 	}
 	match := func(ctx context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
 		current, err := s.api()
@@ -281,23 +312,20 @@ func (s *Server) remediationPrepare(ctx context.Context, p remediationPreparePar
 		}
 		return results, nil
 	}
-	backend := remediation.NPMBackend{Tool: tool, Match: match, Planner: scalibrplan.PlanNPMManifest}
-	if s.remediationBackendFactory != nil {
-		backend = s.remediationBackendFactory(tool, match)
-		if backend.Planner == nil {
-			backend.Planner = scalibrplan.PlanNPMManifest
+	var npmBackendPtr *remediation.NPMBackend
+	if needsNPM && npmInspectErr == nil {
+		npmBackend := remediation.NPMBackend{Tool: tool, Match: match, Planner: scalibrplan.PlanNPMManifest}
+		if s.remediationBackendFactory != nil {
+			npmBackend = s.remediationBackendFactory(tool, match)
+			if npmBackend.Planner == nil {
+				npmBackend.Planner = scalibrplan.PlanNPMManifest
+			}
 		}
+		npmBackendPtr = &npmBackend
 	}
-	manifests := deduplicateManifests(p.Manifests)
-	if len(manifests) == 0 {
-		manifests, err = remediation.DiscoverNPMManifests(ctx, ws.root, sha)
-		if err != nil {
-			return nil, rpcErrFor(err)
-		}
-	}
-	if len(manifests) > remediation.MaxUnits {
-		return nil, &rpcError{Code: codeInvalidParams, Message: "too many selected dependency modules"}
-	}
+	mavenBackend := remediation.MavenBackend{Match: match, Planner: scalibrplan.PlanMavenManifest}
+	pythonBackend := remediation.PythonBackend{Match: match, Planner: scalibrplan.PlanPythonManifest}
+	backend := remediation.MultiBackend{NPM: npmBackendPtr, Maven: &mavenBackend, Python: &pythonBackend}
 	prepared := remediationPrepared{
 		ID: uuid.NewString(), Root: filepath.Clean(ws.root), BaseSHA: sha, Branch: branch,
 		ManagerVersion: tool.VersionOutput, ManagerPath: tool.Path, RuntimeVersion: tool.RuntimeVersionOutput,
@@ -305,15 +333,31 @@ func (s *Server) remediationPrepare(ctx context.Context, p remediationPreparePar
 		Units:     []remediation.Unit{}, Unavailable: []string{},
 	}
 	for _, manifest := range manifests {
-		unit, err := backend.Prepare(ctx, ws.root, sha, manifest, p.Vulns, p.UpgradeLevel)
-		if err != nil {
+		base := filepath.Base(manifest)
+		var unit remediation.Unit
+		var prepErr error
+		switch {
+		case base == "package.json":
+			if npmBackendPtr == nil {
+				prepErr = npmInspectErr
+			} else {
+				unit, prepErr = npmBackendPtr.Prepare(ctx, ws.root, sha, manifest, p.Vulns, p.UpgradeLevel)
+			}
+		case base == "pom.xml":
+			unit, prepErr = mavenBackend.Prepare(ctx, ws.root, sha, manifest, p.Vulns, p.UpgradeLevel)
+		case remediation.IsPythonRequirementsName(base):
+			unit, prepErr = pythonBackend.Prepare(ctx, ws.root, sha, manifest, p.Vulns, p.UpgradeLevel)
+		default:
+			prepErr = fmt.Errorf("unsupported remediation manifest %q", manifest)
+		}
+		if prepErr != nil {
 			if ctx.Err() != nil {
 				return nil, &rpcError{Code: codeRequestCancelled, Message: ctx.Err().Error()}
 			}
-			if errors.Is(err, remediation.ErrAdvisoryEvidence) {
-				return nil, rpcErrFor(err)
+			if errors.Is(prepErr, remediation.ErrAdvisoryEvidence) {
+				return nil, rpcErrFor(prepErr)
 			}
-			prepared.Unavailable = append(prepared.Unavailable, fmt.Sprintf("%s: %s", manifest, err))
+			prepared.Unavailable = append(prepared.Unavailable, fmt.Sprintf("%s: %s", manifest, prepErr))
 			continue
 		}
 		prepared.Units = append(prepared.Units, unit)

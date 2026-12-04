@@ -32,9 +32,14 @@ type MatchSignals struct {
 }
 
 type MatchedAdvisory struct {
-	CanonicalID string             `json:"canonical_id"`
-	VEXStatus   string             `json:"vex_status"`
-	Ranges      []advisorydb.Range `json:"affected_ranges"`
+	CanonicalID   string             `json:"canonical_id"`
+	Title         string             `json:"title,omitempty"`
+	Severity      string             `json:"severity,omitempty"`
+	CVSSScore     *float64           `json:"cvss_score,omitempty"`
+	IsMalware     bool               `json:"is_malware,omitempty"`
+	FixedVersions []string           `json:"fixed_versions,omitempty"`
+	VEXStatus     string             `json:"vex_status"`
+	Ranges        []advisorydb.Range `json:"affected_ranges"`
 }
 
 func (a MatchedAdvisory) active() bool {
@@ -66,6 +71,18 @@ func (e MatchEnricher) Enrich(ctx context.Context, _ *enricher.ScanInput, inv *i
 		if key == nil {
 			return errors.New("cannot establish package identity for remediation")
 		}
+		if key.Type == "maven" && key.Namespace == "" {
+			if group, artifact, ok := strings.Cut(key.Name, ":"); ok && group != "" && artifact != "" {
+				norm := *key
+				norm.Namespace = group
+				norm.Name = artifact
+				key = &norm
+			}
+		} else if key.Type == "pypi" {
+			norm := *key
+			norm.Name = normalizePyPIName(key.Name)
+			key = &norm
+		}
 		purls = append(purls, key.String())
 	}
 	if len(purls) == 0 {
@@ -90,13 +107,27 @@ func (e MatchEnricher) Enrich(ctx context.Context, _ *enricher.ScanInput, inv *i
 	return nil
 }
 
+func ecosystemOSVSpec(name string) (canonical string, parser semver.System, rangeType osvpb.Range_Type, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "npm":
+		return "npm", semver.NPM, osvpb.Range_SEMVER, true
+	case "maven":
+		return "Maven", semver.Maven, osvpb.Range_ECOSYSTEM, true
+	case "pypi":
+		return "PyPI", semver.PyPI, osvpb.Range_ECOSYSTEM, true
+	default:
+		return "", 0, 0, false
+	}
+}
+
 func (a MatchedAdvisory) OSV() (*osvpb.Vulnerability, error) {
 	if a.CanonicalID == "" || len(a.Ranges) == 0 {
 		return nil, errors.New("complete advisory ranges are required; upgrade the Hibou server")
 	}
 	v := &osvpb.Vulnerability{Id: a.CanonicalID}
 	for _, r := range a.Ranges {
-		if !strings.EqualFold(r.Ecosystem, "npm") || r.Release != "" {
+		ecosystem, parser, rangeType, ok := ecosystemOSVSpec(r.Ecosystem)
+		if !ok || r.Release != "" {
 			continue
 		}
 		if r.Package == "" || (r.Fixed != "" && r.LastAffected != "") {
@@ -108,7 +139,7 @@ func (a MatchedAdvisory) OSV() (*osvpb.Vulnerability, error) {
 		}
 		for _, boundary := range []string{introduced, r.Fixed, r.LastAffected} {
 			if boundary != "" && boundary != "0" {
-				if _, err := semver.NPM.Parse(boundary); err != nil {
+				if _, err := parser.Parse(boundary); err != nil {
 					return nil, fmt.Errorf("unsupported affected version in %s", a.CanonicalID)
 				}
 			}
@@ -121,14 +152,24 @@ func (a MatchedAdvisory) OSV() (*osvpb.Vulnerability, error) {
 			events = append(events, &osvpb.Event{LastAffected: r.LastAffected})
 		}
 		v.Affected = append(v.Affected, &osvpb.Affected{
-			Package: &osvpb.Package{Ecosystem: "npm", Name: r.Package},
-			Ranges:  []*osvpb.Range{{Type: osvpb.Range_SEMVER, Events: events}},
+			Package: &osvpb.Package{Ecosystem: ecosystem, Name: r.Package},
+			Ranges:  []*osvpb.Range{{Type: rangeType, Events: events}},
 		})
 	}
 	if len(v.Affected) == 0 {
-		return nil, fmt.Errorf("advisory %s has no supported npm ranges", a.CanonicalID)
+		return nil, fmt.Errorf("advisory %s has no supported ecosystem ranges", a.CanonicalID)
 	}
 	return v, nil
+}
+
+// CheckPackageNamespace verifies via MatchPackages that the given PURL is
+// supported and does not belong to a private namespace before external lookup.
+func CheckPackageNamespace(ctx context.Context, match MatchPackages, pkgPURL string) error {
+	if match == nil {
+		return ErrAdvisoryEvidence
+	}
+	_, err := checkedMatches(ctx, match, []string{pkgPURL})
+	return err
 }
 
 func checkedMatches(ctx context.Context, match MatchPackages, purls []string) (map[string]AdvisoryMatch, error) {

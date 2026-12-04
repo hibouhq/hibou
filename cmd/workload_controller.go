@@ -2,12 +2,23 @@ package cmd
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"math/big"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,6 +30,7 @@ import (
 	"github.com/hibouhq/hibou/internal/config"
 	"github.com/hibouhq/hibou/internal/server"
 	"github.com/hibouhq/hibou/internal/store"
+	"github.com/hibouhq/hibou/internal/version"
 	"github.com/hibouhq/hibou/internal/workload"
 )
 
@@ -110,30 +122,116 @@ var workloadControllerCmd = &cobra.Command{
 		if err != nil || !managed.Enabled {
 			return errors.New("kubernetes remediation must be explicitly configured and enabled")
 		}
-		client, err := workload.InClusterClient()
-		if err != nil {
-			return err
-		}
 		broker := workload.NewBroker()
-		workloadConfig, err := workload.ConfigFromEnv()
-		if err != nil {
-			return err
+		var runner server.ManagedWorkloadRunner
+		var tlsConfig *tls.Config
+		var brokerListener net.Listener
+		var devMirrorSrv *http.Server
+		var jobTimeout time.Duration
+
+		runnerMode := strings.TrimSpace(os.Getenv("HIBOU_WORKLOAD_RUNNER"))
+		switch runnerMode {
+		case "", "kubernetes", "local":
+		default:
+			return fmt.Errorf("unsupported HIBOU_WORKLOAD_RUNNER %q (expected \"\", \"kubernetes\", or \"local\")", runnerMode)
 		}
-		runner, err := workload.NewRunner(workloadConfig, client, broker)
-		if err != nil {
-			return err
+		localMode := runnerMode == "local"
+		if localMode {
+			if !cfg.Development {
+				return errors.New("local workload runner is restricted to HIBOU_DEVELOPMENT=true")
+			}
+			pair, caPEM, tlsErr := generateLoopbackCertPEM("127.0.0.1", "localhost")
+			if tlsErr != nil {
+				return fmt.Errorf("generate local broker TLS cert: %w", tlsErr)
+			}
+			ln, lnErr := net.Listen("tcp", "127.0.0.1:0")
+			if lnErr != nil {
+				return fmt.Errorf("listen local workload broker: %w", lnErr)
+			}
+			brokerListener = ln
+			tlsConfig = &tls.Config{
+				MinVersion:   tls.VersionTLS12,
+				Certificates: []tls.Certificate{pair},
+			}
+			exePath, exeErr := os.Executable()
+			if exeErr != nil {
+				_ = ln.Close()
+				return fmt.Errorf("resolve workload executable: %w", exeErr)
+			}
+			localRunner, runnerErr := workload.NewLocalDevRunner(broker, "https://"+ln.Addr().String(), caPEM, exePath, 10*time.Minute)
+			if runnerErr != nil {
+				_ = ln.Close()
+				return runnerErr
+			}
+			runner = localRunner
+			jobTimeout = 25 * time.Minute
+
+			if os.Getenv("HIBOU_REMEDIATION_DEV_MIRROR") == "true" {
+				mirrorSrv, mirrorErr := startDevNPMMirror(managed)
+				if mirrorErr != nil {
+					_ = ln.Close()
+					return fmt.Errorf("start dev npm mirror: %w", mirrorErr)
+				}
+				devMirrorSrv = mirrorSrv
+			}
+		} else {
+			client, err := workload.InClusterClient()
+			if err != nil {
+				return err
+			}
+			workloadConfig, err := workload.ConfigFromEnv()
+			if err != nil {
+				return err
+			}
+			k8sRunner, err := workload.NewRunner(workloadConfig, client, broker)
+			if err != nil {
+				return err
+			}
+			certFile, keyFile := os.Getenv("HIBOU_WORKLOAD_TLS_CERT_FILE"), os.Getenv("HIBOU_WORKLOAD_TLS_KEY_FILE")
+			if certFile == "" || keyFile == "" {
+				return errors.New("workload broker requires TLS certificate and private key files")
+			}
+			reloader, err := newTLSCertReloader(certFile, keyFile, log)
+			if err != nil {
+				return fmt.Errorf("load workload broker TLS keypair: %w", err)
+			}
+			tlsConfig = &tls.Config{
+				MinVersion:     tls.VersionTLS12,
+				GetCertificate: reloader.GetCertificate,
+			}
+			runner = k8sRunner
+			jobTimeout = 2*workloadConfig.Deadline + 5*time.Minute
 		}
+
 		db, err := store.New(cfg.DatabaseURL)
 		if err != nil {
+			if brokerListener != nil {
+				_ = brokerListener.Close()
+			}
+			if devMirrorSrv != nil {
+				_ = devMirrorSrv.Close()
+			}
 			return fmt.Errorf("connect workload controller database: %w", err)
 		}
 		defer db.Close()
 		forges, err := configuredForges(cfg, log)
 		if err != nil {
+			if brokerListener != nil {
+				_ = brokerListener.Close()
+			}
+			if devMirrorSrv != nil {
+				_ = devMirrorSrv.Close()
+			}
 			return err
 		}
 		srv, err := server.NewManagedControllerServer(cfg, log, db, forges)
 		if err != nil {
+			if brokerListener != nil {
+				_ = brokerListener.Close()
+			}
+			if devMirrorSrv != nil {
+				_ = devMirrorSrv.Close()
+			}
 			return err
 		}
 		defer func() {
@@ -143,21 +241,11 @@ var workloadControllerCmd = &cobra.Command{
 				log.Error().Err(err).Msg("shut down workload controller services")
 			}
 		}()
-		certFile, keyFile := os.Getenv("HIBOU_WORKLOAD_TLS_CERT_FILE"), os.Getenv("HIBOU_WORKLOAD_TLS_KEY_FILE")
-		if certFile == "" || keyFile == "" {
-			return errors.New("workload broker requires TLS certificate and private key files")
-		}
-		reloader, err := newTLSCertReloader(certFile, keyFile, log)
-		if err != nil {
-			return fmt.Errorf("load workload broker TLS keypair: %w", err)
-		}
+
 		brokerHTTP := &http.Server{
-			Addr:    ":8443",
-			Handler: newControllerBrokerHandler(broker),
-			TLSConfig: &tls.Config{
-				MinVersion:     tls.VersionTLS12,
-				GetCertificate: reloader.GetCertificate,
-			},
+			Addr:              ":8443",
+			Handler:           newControllerBrokerHandler(broker),
+			TLSConfig:         tlsConfig,
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       2 * time.Minute,
 			WriteTimeout:      2 * time.Minute,
@@ -168,21 +256,193 @@ var workloadControllerCmd = &cobra.Command{
 		defer stop()
 		group, runCtx := errgroup.WithContext(ctx)
 		group.Go(func() error {
-			err := brokerHTTP.ListenAndServeTLS("", "")
+			var err error
+			if brokerListener != nil {
+				err = brokerHTTP.ServeTLS(brokerListener, "", "")
+			} else {
+				err = brokerHTTP.ListenAndServeTLS("", "")
+			}
 			if errors.Is(err, http.ErrServerClosed) {
 				return nil
 			}
 			return err
 		})
 		group.Go(func() error {
-			return srv.RunManagedController(runCtx, runner, managed, 2*workloadConfig.Deadline+5*time.Minute)
+			return srv.RunManagedController(runCtx, runner, managed, jobTimeout)
 		})
 		group.Go(func() error {
 			<-runCtx.Done()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
+			if devMirrorSrv != nil {
+				_ = devMirrorSrv.Shutdown(shutdownCtx)
+			}
 			return brokerHTTP.Shutdown(shutdownCtx)
 		})
 		return group.Wait()
 	},
+}
+
+func generateLoopbackCertPEM(hosts ...string) (tls.Certificate, string, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(7 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	for _, h := range hosts {
+		if ip := net.ParseIP(h); ip != nil {
+			tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+		} else if h != "" {
+			tmpl.DNSNames = append(tmpl.DNSNames, h)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	return pair, string(certPEM), nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func isLoopbackHostname(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func startDevNPMMirror(managed config.ManagedExecutionConfig) (*http.Server, error) {
+	u, err := url.Parse(managed.RegistryURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Port() == "" || !isLoopbackHostname(u.Hostname()) {
+		return nil, errors.New("HIBOU_REMEDIATION_NPM_REGISTRY must be a valid https://127.0.0.1:<port> or https://localhost:<port> URL")
+	}
+	pair, caPEM, err := generateLoopbackCertPEM(u.Hostname(), "127.0.0.1", "localhost")
+	if err != nil {
+		return nil, err
+	}
+	if managed.RegistryCAFile != "" {
+		if err := writeFileAtomic(managed.RegistryCAFile, []byte(caPEM), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	upstream := &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Hostname() != "registry.npmjs.org" {
+				return errors.New("dev npm mirror redirect left registry.npmjs.org")
+			}
+			return nil
+		},
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		basePath := strings.TrimSuffix(u.Path, "/")
+		relPath := strings.TrimPrefix(r.URL.EscapedPath(), basePath)
+		if !strings.HasPrefix(relPath, "/") {
+			relPath = "/" + relPath
+		}
+		target := "https://registry.npmjs.org" + relPath
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		req, reqErr := http.NewRequestWithContext(r.Context(), r.Method, target, nil) // #nosec G704 -- fixed host registry.npmjs.org dev loopback mirror
+		if reqErr != nil {
+			http.Error(w, "bad upstream request", http.StatusBadRequest)
+			return
+		}
+		req.Header.Set("User-Agent", "hibou/"+version.Version)
+		if accept := r.Header.Get("Accept"); accept != "" {
+			req.Header.Set("Accept", accept)
+		}
+		resp, doErr := upstream.Do(req) // #nosec G704 -- dev-only loopback mirror forwarding read-only npmjs requests
+		if doErr != nil {
+			http.Error(w, "upstream mirror error", http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.WriteHeader(resp.StatusCode)
+		if r.Method != http.MethodHead {
+			_, _ = io.Copy(w, io.LimitReader(resp.Body, workload.MaxBodyBytes))
+		}
+	})
+	ln, err := net.Listen("tcp", u.Host)
+	if err != nil {
+		return nil, err
+	}
+	srv := &http.Server{
+		Addr:              u.Host,
+		Handler:           handler,
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		WriteTimeout:      2 * time.Minute,
+	}
+	go func() {
+		if serveErr := srv.ServeTLS(ln, "", ""); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			_, _ = io.WriteString(os.Stderr, "dev npm mirror stopped: "+serveErr.Error()+"\n")
+		}
+	}()
+	return srv, nil
 }
