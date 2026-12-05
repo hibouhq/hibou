@@ -280,3 +280,52 @@ func TestCancelledGeneration(t *testing.T) {
 		t.Fatalf("cancelled generation succeeded: %v %v", a, err)
 	}
 }
+
+func TestGenerateSupportsSHA256Repository(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{"package.json": "{\"name\":\"sha256-app\"}\n", "package-lock.json": "{}\n"}
+	for file, data := range files {
+		if err := os.WriteFile(filepath.Join(root, file), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "--quiet", "--object-format=sha256"},
+		{"add", "."},
+		{"-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--quiet", "-m", "baseline sha256"},
+	} {
+		if _, err := gitOutput(t.Context(), root, home, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := gitOutput(t.Context(), root, home, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.TrimSpace(string(out))
+	if len(sha) != 64 {
+		t.Fatalf("sha len = %d, want 64 (%q)", len(sha), sha)
+	}
+
+	unit := testUnit()
+	for file, data := range files {
+		unit.InputSHA256[file] = digest([]byte(data))
+	}
+	artifact, err := (Engine{
+		TempDir: t.TempDir(),
+		Backend: testBackend{generate: func(dir string, _ Unit) error {
+			return os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte("{\"updated\":true}\n"), 0o644)
+		}},
+	}).Generate(t.Context(), Request{Repository: root, BaseSHA: sha, Units: []Unit{unit}})
+	if err != nil {
+		t.Fatalf("Generate on SHA-256 repo: %v", err)
+	}
+	if artifact.BaseSHA != sha || len(artifact.Changes) != 1 {
+		t.Fatalf("artifact = %+v, want BaseSHA=%s and 1 change", artifact, sha)
+	}
+	branch, err := BranchName("main", sha, artifact.SHA256)
+	if err != nil || !strings.HasPrefix(branch, "hibou/fix-main-") {
+		t.Fatalf("BranchName(sha256) = (%q, %v)", branch, err)
+	}
+}

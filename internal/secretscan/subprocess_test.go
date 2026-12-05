@@ -251,3 +251,62 @@ func TestGitAuthEnvRefusesPlainHTTPOutsideDevelopment(t *testing.T) {
 		t.Fatalf("env HIBOU_DEVELOPMENT=true refused http: %v", err)
 	}
 }
+
+func TestScannersSupportSHA256Repository(t *testing.T) {
+	origin := t.TempDir()
+	gitOrSkip(t, origin, "init", "-q", "--object-format=sha256", "-b", "main")
+	if err := os.WriteFile(filepath.Join(origin, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitOrSkip(t, origin, "add", "README.md")
+	gitOrSkip(t, origin, "commit", "-q", "-m", "initial")
+	baseCommit := gitOrSkip(t, origin, "rev-parse", "HEAD")
+	if len(baseCommit) != 64 {
+		t.Fatalf("baseCommit len = %d, want 64", len(baseCommit))
+	}
+
+	// Synthetic high-entropy GitHub PAT format (never a real credential).
+	secretLine := "GH_PAT=" + "ghp_" + "9xK2mQ7vL4pR8nW1zT5bF3jH6dC0sY8eA2uI\n"
+	if err := os.WriteFile(filepath.Join(origin, "secret.txt"), []byte(secretLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitOrSkip(t, origin, "add", "secret.txt")
+	gitOrSkip(t, origin, "commit", "-q", "-m", "add synthetic secret")
+	headCommit := gitOrSkip(t, origin, "rev-parse", "HEAD")
+
+	if gitleaks, err := NewGitleaksProvider(zerolog.Nop()); err == nil {
+		t.Run("gitleaks", func(t *testing.T) {
+			findings, err := gitleaks.ScanDiff(context.Background(), ScanDiffOptions{
+				CloneURL:   origin,
+				Branch:     "main",
+				FromCommit: baseCommit,
+				ToCommit:   headCommit,
+				TempDir:    t.TempDir(),
+			})
+			if err != nil {
+				t.Fatalf("gitleaks ScanDiff on SHA-256 repo: %v", err)
+			}
+			if len(findings) != 1 || findings[0].CommitSHA != headCommit {
+				t.Fatalf("gitleaks findings = %+v, want 1 finding at %s", findings, headCommit)
+			}
+		})
+	}
+
+	if betterleaks, err := NewBetterleaksProvider(zerolog.Nop()); err == nil {
+		t.Run("betterleaks", func(t *testing.T) {
+			findings, err := betterleaks.ScanDiff(context.Background(), ScanDiffOptions{
+				CloneURL:   origin,
+				Branch:     "main",
+				FromCommit: baseCommit,
+				ToCommit:   headCommit,
+				TempDir:    t.TempDir(),
+			})
+			if err != nil {
+				t.Fatalf("betterleaks ScanDiff on SHA-256 repo: %v", err)
+			}
+			if len(findings) != 1 || findings[0].CommitSHA != headCommit {
+				t.Fatalf("betterleaks findings = %+v, want 1 finding at %s", findings, headCommit)
+			}
+		})
+	}
+}

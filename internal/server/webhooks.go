@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	"github.com/hibouhq/hibou/internal/api"
 	"github.com/hibouhq/hibou/internal/events"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/gitoid"
 	"github.com/hibouhq/hibou/internal/store"
 )
 
@@ -160,12 +160,10 @@ func (s *Server) verifiedWebhookPayload(r *http.Request, providerID string, prov
 	return provider.ValidateWebhookPayload(r, "")
 }
 
-// webhookCommitSHA matches a full SHA-1 or SHA-256 object id. Branch creation
-// and deletion use the all-zero id, which also matches.
-var webhookCommitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
-
+// isWebhookCommitSHA reports whether sha is a full SHA-1 or SHA-256 object id.
+// Branch creation and deletion use the all-zero id, which also matches.
 func isWebhookCommitSHA(sha string) bool {
-	return webhookCommitSHA.MatchString(sha)
+	return gitoid.IsLower(sha)
 }
 
 // webhookDeliveryHeader names the header carrying a forge's unique delivery id.
@@ -433,15 +431,30 @@ func (s *Server) handlePushWebhookEvent(r *http.Request, providerID string, even
 	refType := refTypeFromName(event.Ref)
 	refName := normalizeStoredRefName(event.Ref)
 
-	// A tag deletion (zero After SHA) is a release-removal signal (ADR-024
-	// §5b), not a ref update: don't record a zero-SHA ref state.
-	if refType == store.RefTypeTag && isDeletedRefSHA(event.After) {
-		release, err := s.queries.GetReleaseByRepoVersion(r.Context(), repo.ID, refName)
-		if err != nil {
-			return err
-		}
-		if release != nil {
-			return s.removeDerivedRelease(r.Context(), repo, release, "tag_deleted")
+	// A deletion (all-zero After SHA) must never be recorded as a real commit.
+	// Tag deletions are additionally a release-removal signal (ADR-024 §5b).
+	if isDeletedRefSHA(event.After) {
+		if refType == store.RefTypeTag {
+			release, err := s.queries.GetReleaseByRepoVersion(r.Context(), repo.ID, refName)
+			if err != nil {
+				return err
+			}
+			if release != nil {
+				return s.removeDerivedRelease(r.Context(), repo, release, "tag_deleted")
+			}
+		} else if refType == store.RefTypeBranch {
+			ref, err := s.queries.GetRefByRepoAndName(r.Context(), repo.ID, refName, refType)
+			if err != nil {
+				return err
+			}
+			if ref != nil {
+				if err := s.queries.RetireObservedRef(r.Context(), ref.ID); err != nil {
+					return err
+				}
+			}
+			if s.db != nil {
+				s.refreshApplicabilityAsync(repo, refName)
+			}
 		}
 		return nil
 	}
@@ -462,19 +475,11 @@ func (s *Server) handlePushWebhookEvent(r *http.Request, providerID string, even
 	return nil
 }
 
-// isDeletedRefSHA reports the all-zero commit SHA forges send when a push
-// event describes a ref deletion.
+// isDeletedRefSHA reports the empty or all-zero sentinel commit SHA (40 or 64
+// zeros) forges send when a push event describes a ref creation or deletion.
 func isDeletedRefSHA(sha string) bool {
 	sha = strings.TrimSpace(sha)
-	if sha == "" {
-		return true
-	}
-	for _, char := range sha {
-		if char != '0' {
-			return false
-		}
-	}
-	return true
+	return sha == "" || gitoid.IsZero(sha)
 }
 
 // handleReleaseWebhookEvent ingests a forge release into the releases table

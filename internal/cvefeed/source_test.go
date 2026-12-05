@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hibouhq/hibou/internal/gitexec"
+	"github.com/hibouhq/hibou/internal/gitoid"
 )
 
 func TestRecordPath(t *testing.T) {
@@ -285,7 +286,7 @@ func TestGitSourceSeedsFromAMirroredRemote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	if !commitPattern.MatchString(commit) {
+	if !gitoid.IsFull(commit) {
 		t.Fatalf("Snapshot returned commit %q, want a full SHA", commit)
 	}
 	defer func() { _ = stream.Close() }()
@@ -587,5 +588,100 @@ func TestGitSourceReadRecordsBatchesBlobsInOnePack(t *testing.T) {
 	}
 	if countPacks() != afterPacks {
 		t.Errorf("re-reading local blobs created extra packs: before=%d after=%d", afterPacks, countPacks())
+	}
+}
+
+func TestGitSourceSupportsSHA256Repository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	ctx := context.Background()
+	upstream := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = upstream
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(upstream, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runGit("init", "--quiet", "--object-format=sha256", "--initial-branch=main")
+	runGit("config", "user.email", "t@example.invalid")
+	runGit("config", "user.name", "t")
+	runGit("config", "uploadpack.allowFilter", "true")
+	runGit("config", "uploadpack.allowAnySHA1InWant", "true")
+
+	write("cves/2026/59xxx/CVE-2026-59084.json", `{"cveMetadata":{"cveId":"CVE-2026-59084","state":"PUBLISHED"}}`)
+	runGit("add", ".")
+	runGit("commit", "--quiet", "-m", "seed sha256")
+	seedCommit := runGit("rev-parse", "HEAD")
+	if len(seedCommit) != gitoid.SHA256HexLen {
+		t.Fatalf("seedCommit len = %d, want %d (%q)", len(seedCommit), gitoid.SHA256HexLen, seedCommit)
+	}
+
+	remote := "file://" + filepath.ToSlash(upstream)
+	source := &GitSource{Dir: t.TempDir(), Remote: remote}
+
+	remoteHead, err := source.RemoteHead(ctx)
+	if err != nil {
+		t.Fatalf("RemoteHead: %v", err)
+	}
+	if remoteHead != seedCommit {
+		t.Fatalf("RemoteHead = %q, want %q", remoteHead, seedCommit)
+	}
+
+	stream, snapCommit, committedAt, err := source.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snapCommit != seedCommit || committedAt.IsZero() {
+		t.Fatalf("Snapshot = (%q, %v), want (%q, non-zero)", snapCommit, committedAt, seedCommit)
+	}
+	_ = stream.Close()
+
+	write("cves/2026/59xxx/CVE-2026-59085.json", `{"cveMetadata":{"cveId":"CVE-2026-59085","state":"PUBLISHED"}}`)
+	runGit("add", ".")
+	runGit("commit", "--quiet", "-m", "second sha256")
+	headCommit := runGit("rev-parse", "HEAD")
+
+	source.SeedCommit = seedCommit
+	source.SeedCommittedAt = committedAt
+	ids, rev, err := source.Changed(ctx)
+	if err != nil {
+		t.Fatalf("Changed: %v", err)
+	}
+	if rev != headCommit {
+		t.Fatalf("Changed rev = %q, want %q", rev, headCommit)
+	}
+	if len(ids) != 1 || ids[0] != "CVE-2026-59085" {
+		t.Fatalf("Changed ids = %v, want [CVE-2026-59085]", ids)
+	}
+
+	got := map[string][]byte{}
+	if err := source.ReadRecords(ctx, []string{"CVE-2026-59084", "CVE-2026-59085"}, func(cveID string, raw []byte, err error) bool {
+		if err != nil {
+			t.Errorf("ReadRecords(%s): %v", cveID, err)
+			return true
+		}
+		got[cveID] = raw
+		return true
+	}); err != nil {
+		t.Fatalf("ReadRecords: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("ReadRecords returned %d records, want 2", len(got))
 	}
 }

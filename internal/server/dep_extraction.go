@@ -226,7 +226,7 @@ func (s *Server) executeDepExtractionJob(ctx context.Context, job *store.DepExtr
 	if commit == "" && ref != nil && ref.LatestCommitSHA != nil {
 		commit = strings.TrimSpace(*ref.LatestCommitSHA)
 	}
-	if commit == gitZeroSHA {
+	if commit != "" && isDeletedRefSHA(commit) {
 		return nil, fmt.Errorf("%w: ref %s was deleted", errDepExtractionSkipped, job.RefName)
 	}
 
@@ -665,7 +665,7 @@ func (s *Server) maybeEnqueueDepExtraction(ctx context.Context, repo *store.Repo
 		return nil
 	}
 	after := strings.TrimSpace(event.After)
-	if after == "" || after == gitZeroSHA {
+	if isDeletedRefSHA(after) {
 		return nil
 	}
 	reason := ""

@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/hibouhq/hibou/internal/gitexec"
+	"github.com/hibouhq/hibou/internal/gitoid"
 )
 
 // Subprocesses (git, gitleaks, trufflehog, betterleaks) parse attacker-
@@ -94,7 +95,6 @@ var (
 	urlUserinfoPattern  = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@`)
 	authHeaderPattern   = regexp.MustCompile(`(?i)(authorization:\s*(?:basic|bearer|token)\s+)\S+`)
 	forgeTokenPattern   = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})`)
-	commitSHAPattern    = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 	redactedPlaceholder = "***"
 )
 
@@ -118,7 +118,7 @@ func scrubSecrets(output string, secrets ...string) string {
 // (SHA-1, or SHA-256 repositories). Range SHAs end up in --log-opts and git
 // arguments, so anything else (options, revision expressions) is refused.
 func validCommitSHA(value string) bool {
-	return commitSHAPattern.MatchString(value)
+	return gitoid.IsLower(value)
 }
 
 // validateCommitRange checks both ends of a diff range; an empty end keeps
