@@ -49,6 +49,26 @@ function lettering(text, size, x, baseline, color) {
     return { width: pen * scale, markup: `<g fill="${color}" transform="translate(${x} ${baseline}) scale(${scale} ${-scale})">${paths}</g>` };
 }
 
+async function buildLinkedInAssets() {
+    const headline = lettering("Eyes on what you ship.", 40, 0, 0, colors.white);
+    const supporting = lettering("Security that doesn’t get in your way.", 24, 0, 0, colors.blue);
+    const cover = svg(1512, 256, "Hibou: Eyes on what you ship. Security that doesn’t get in your way.",
+        `<rect width="1512" height="256" fill="${colors.night}"/>` +
+        `<g transform="translate(${910 - headline.width / 2} 108)">${headline.markup}</g>` +
+        `<g transform="translate(${910 - supporting.width / 2} 155)">${supporting.markup}</g>`);
+    await put(join(brand, "linkedin-cover.svg"), cover);
+    await put(join(kit, "linkedin-cover.svg"), cover);
+    await put(join(kit, "linkedin-cover.png"), await sharp(Buffer.from(cover)).png().toBuffer());
+    await put(join(kit, "linkedin-logo.png"), await sharp(await readFile(join(brand, "icon.svg")))
+        .resize(512, 512).flatten({ background: colors.night }).png().toBuffer());
+}
+
+if (process.argv.includes("--linkedin-only")) {
+    await buildLinkedInAssets();
+    console.log("Generated LinkedIn cover SVG/PNG exports and opaque square logo PNG");
+    process.exit(0);
+}
+
 const mark = await readFile(join(brand, "logomark.svg"), "utf8");
 const tile = await readFile(join(brand, "icon.svg"), "utf8");
 const tiny = await readFile(join(brand, "favicon.svg"), "utf8");
@@ -95,6 +115,7 @@ for (const name of ["logo-light", "logo-dark", "logo-stacked-light", "logo-stack
     await put(join(kit, `${name}.png`), await sharp(Buffer.from(assets.get(`${name}.svg`))).resize({ width: name.startsWith("logo-") ? 1200 : 512 }).png().toBuffer());
 }
 await put(join(kit, "social-card.png"), await sharp(Buffer.from(social)).png().toBuffer());
+await buildLinkedInAssets();
 for (const size of [128, 192, 512]) await put(join(kit, `icon-${size}.png`), await sharp(Buffer.from(tile)).resize(size, size).png().toBuffer());
 for (const size of [16, 32]) await put(join(kit, `favicon-${size}.png`), await sharp(Buffer.from(tiny)).resize(size, size, { kernel: "nearest" }).png().toBuffer());
 await copyFile(join(brand, "fonts/OFL.txt"), join(kit, "FONT-LICENSE.txt"));

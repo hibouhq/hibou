@@ -2,6 +2,11 @@
 
 **hibou** is a self-hosted security intelligence platform for the whole SDLC.
 **Tagline:** Eyes on what you ship.
+**Secondary slogan:** Security that doesn’t get in your way.
+
+The LinkedIn cover pairs both slogans in a compact block, leaving room for
+LinkedIn's overlapping page logo. It omits a duplicate logo and divider to
+keep the full-page cover and cropped sidebar card uncluttered.
 
 Hibou is alpha software, not production-ready. Features may be incomplete and
 breaking changes are expected. Do not imply production readiness or endorsement.
@@ -21,6 +26,8 @@ breaking changes are expected. Do not imply production readiness or endorsement.
 | Extension marketplace tile | `icon-128.png` |
 | App/launcher icon | `icon.svg`, `icon-192.png`, `icon-512.png` |
 | Social preview | `social-card.svg`, `social-card.png` |
+| LinkedIn company cover (1512×256) | `linkedin-cover.png` (upload), `linkedin-cover.svg` (vector) |
+| LinkedIn company logo (512×512) | `linkedin-logo.png` (opaque square, no transparent corners) |
 | README/project banner | `readme-banner.svg` |
 
 ## Usage

@@ -134,6 +134,16 @@ condescending, never panicked. Confident enough to stay quiet until it matters.
 
 > **Eyes on what you ship.**
 
+**Secondary slogan**
+
+> **Security that doesn’t get in your way.**
+
+Expresses our commitment to reducing friction in setup, pipelines, navigation,
+triage, and administration. Use it in developer-facing copy or beneath the
+primary tagline; it complements rather than replaces the brand signature.
+Frame it as a design commitment, not a guarantee of zero overhead or a
+performance comparison with competitors. Hibou's alpha limitations still apply.
+
 **Alternates (by context)**
 
 - *Security that never sleeps.* — ops / reliability framing
