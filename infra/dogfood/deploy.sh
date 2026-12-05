@@ -59,6 +59,20 @@ if [ -z "$VERSION" ]; then
 fi
 VERSION="${VERSION#v}"
 TAG="v${VERSION}"
+IS_PREVIEW=0
+case "$VERSION" in
+  0.0.0-pr.*)
+    IMAGE_TAG="pr-${VERSION#0.0.0-pr.}"
+    IS_PREVIEW=1
+    ;;
+  0.0.0-sha-*)
+    IMAGE_TAG="sha-${VERSION#0.0.0-sha-}"
+    IS_PREVIEW=1
+    ;;
+  *)
+    IMAGE_TAG="$VERSION"
+    ;;
+esac
 
 if [ "$WAIT" -eq 1 ]; then
   # The release-triggered run reports the tag as its head branch.
@@ -103,7 +117,7 @@ HELM_ARGS=(
   --version "$VERSION"
   --namespace "$NAMESPACE"
   --values "$VALUES"
-  --set-string "hibou.image.tag=${VERSION}"
+  --set-string "hibou.image.tag=${IMAGE_TAG}"
   # Not in values-dogfood.yaml; drop these and the image reverts on charts
   # published before the default was fixed. Keep the tag in the digest-pinned
   # form of chart/hibou/values.yaml (seaweedfs.image.tag), or the pin is lost.
@@ -196,6 +210,10 @@ record_deployment() {
   done
   echo "warn: deployment not recorded: ${output}" >&2
 }
-record_deployment
+if [ "$IS_PREVIEW" -eq 0 ]; then
+  record_deployment
+else
+  info "Skipping release deployment recording for preview ${VERSION}"
+fi
 
 info "Done: ${VERSION}"

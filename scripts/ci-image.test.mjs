@@ -90,17 +90,40 @@ function bake(run) {
 }
 
 test('base image stays in the devcontainer; runtime publishing uses host Docker without DinD', () => {
+    const publishArtifactsCond = /if: github\.event_name != 'pull_request' \|\| \(github\.event\.pull_request\.head\.repo\.full_name == github\.repository && contains\(github\.event\.pull_request\.labels\.\*\.name, 'publish-artifacts'\)\)/
     const base = step('Publish base image')
     assert.match(base, /uses: \.\/\.github\/actions\/devcontainer-ci/)
-    assert.match(base, /if: github\.event_name != 'pull_request'/)
+    assert.match(base, publishArtifactsCond)
     assert.match(base, /apko publish --lockfile apko\.lock\.json/)
     assert.match(base, /printf '%s\\n' "\$\{BASE_IMAGE\}" > apko-base-image\.txt/)
     const image = step('Build and push image')
-    assert.match(image, /if: github\.event_name != 'pull_request'/)
+    assert.match(image, publishArtifactsCond)
     assert.doesNotMatch(image, /uses:|docker-init|sudo|apko publish|GITHUB_TOKEN/)
+    const chart = step('Publish Helm chart')
+    assert.match(chart, publishArtifactsCond)
+    const signImage = step('Sign image')
+    assert.match(signImage, /if: github\.event_name != 'pull_request'/)
+    const signChart = step('Sign Helm chart')
+    assert.match(signChart, /if: github\.event_name != 'pull_request'/)
     assert.match(workflow, /node --test scripts\/ci-image\.test\.mjs/)
     assert.ok(workflow.indexOf('- name: Log in to GHCR') < workflow.indexOf('- name: Build and push image'))
     assert.ok(workflow.indexOf('- name: Publish base image') < workflow.indexOf('- name: Build and push image'))
+})
+
+test('same-repo PR with publish-artifacts label publishes floating pr-<num> tag without cache writes', t => {
+    const env = bake(publish(t, {
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_REF: 'refs/pull/42/merge',
+        GIT_BRANCH: 'feat/demo',
+        GIT_TARGET_BRANCH: 'main',
+        IS_RELEASE: 'false',
+        REF_NAME: '42/merge',
+        PR_NUMBER: '42',
+    }))
+    assert.equal(env.SHA_TAG, 'pr-42')
+    assert.equal(env.CACHE_PUSH, 'false')
+    assert.equal(env.RELEASE_VERSION, undefined)
+    assert.equal(env.INCLUDE_EXTRA_CLI_BINARIES, 'false')
 })
 
 test('prereleases publish version tags without stable tags or cache writes', t => {

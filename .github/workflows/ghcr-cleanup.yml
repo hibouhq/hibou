@@ -1,0 +1,69 @@
+name: GHCR Cleanup
+
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    # Weekly on Sunday at 04:00 UTC.
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  packages: write
+
+jobs:
+  cleanup-pr:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OWNER: ${{ github.repository_owner }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Delete PR image and chart versions
+        run: |
+          set -euo pipefail
+          if [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+            echo "invalid PR_NUMBER: ${PR_NUMBER}" >&2
+            exit 1
+          fi
+
+          delete_tagged() {
+            local pkg="$1"
+            local tag="$2"
+            local ids
+            ids="$(gh api --paginate "/orgs/${OWNER}/packages/container/${pkg}/versions?per_page=100" \
+              --jq ".[] | select((.metadata.container.tags // []) | index(\"${tag}\")) | .id" 2>/dev/null || true)"
+            for id in ${ids}; do
+              echo "Deleting ${pkg} version ${id} (tag ${tag})"
+              gh api -X DELETE "/orgs/${OWNER}/packages/container/${pkg}/versions/${id}" || true
+            done
+          }
+
+          delete_tagged "hibou" "pr-${PR_NUMBER}"
+          delete_tagged "charts%2Fhibou" "0.0.0-pr.${PR_NUMBER}"
+
+  prune-untagged:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OWNER: ${{ github.repository_owner }}
+      RETENTION_DAYS: "14"
+    steps:
+      - name: Prune untagged manifests older than 14 days
+        run: |
+          set -euo pipefail
+          cutoff="$(date -u -d "${RETENTION_DAYS} days ago" +%Y-%m-%dT%H:%M:%SZ)"
+          echo "Pruning untagged GHCR versions updated before ${cutoff}"
+
+          for pkg in "hibou" "hibou-cache" "charts%2Fhibou"; do
+            ids="$(gh api --paginate "/orgs/${OWNER}/packages/container/${pkg}/versions?per_page=100" \
+              --jq ".[] | select(((.metadata.container.tags // []) | length) == 0 and .updated_at < \"${cutoff}\") | .id" 2>/dev/null || true)"
+            count=0
+            for id in ${ids}; do
+              gh api -X DELETE "/orgs/${OWNER}/packages/container/${pkg}/versions/${id}" >/dev/null || true
+              count=$((count + 1))
+            done
+            echo "Pruned ${count} untagged versions from ${pkg}"
+          done

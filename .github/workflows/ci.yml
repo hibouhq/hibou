@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled]
   release:
     types: [published]
 
@@ -31,7 +32,7 @@ jobs:
 
       # Read from git before any container step can touch .git.
       - name: Get commit info
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'publish-artifacts'))
         id: commit
         run: |
           echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
@@ -142,10 +143,10 @@ jobs:
                 node scripts/sbom-license.mjs go-sbom.cdx.json go "${GITHUB_SHA}"
                 node scripts/sbom-license.mjs frontend-sbom.cdx.json frontend "${GITHUB_SHA}"
 
-      # --- Publishing (push to main, or a published release; never a PR) ---
+      # --- Publishing (push to main, published release, or same-repo PR with `publish-artifacts` label) ---
 
       - name: Publish base image
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'publish-artifacts'))
         uses: ./.github/actions/devcontainer-ci
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -170,7 +171,7 @@ jobs:
       # Use the runner's already-initialized daemon and GHCR login. Building
       # the runtime image from prebuilt binaries does not need Docker in Docker.
       - name: Build and push image
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'publish-artifacts'))
         env:
           REPO: ${{ github.repository }}
           SOURCE_DATE_EPOCH: ${{ steps.commit.outputs.epoch }}
@@ -180,6 +181,7 @@ jobs:
           GIT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           IS_RELEASE: ${{ github.event_name == 'release' && 'true' || 'false' }}
           REF_NAME: ${{ github.event.release.tag_name || github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           repo="${REPO,,}"
@@ -198,9 +200,13 @@ jobs:
 
           sanitize() { echo "$1" | sed 's/[^a-zA-Z0-9._-]/-/g'; }
           # Only an exact main push writes SHA tags and the build cache.
+          # Same-repo PRs with the `publish-artifacts` label publish a floating pr-<num> tag without cache writes.
           if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             export SHA_TAG="sha-${GITHUB_SHA:0:7}"
             export CACHE_PUSH=true
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+            export SHA_TAG="pr-${PR_NUMBER}"
+            export CACHE_PUSH=false
           else
             export SHA_TAG=""
             export CACHE_PUSH=false
@@ -348,13 +354,15 @@ jobs:
             node scripts/sbom-license.mjs image-sbom.cdx.json image "${RELEASE_VERSION}"
 
       - name: Publish Helm chart
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'publish-artifacts'))
         uses: ./.github/actions/devcontainer-ci
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
           REPO_OWNER: ${{ github.repository_owner }}
           REF_NAME: ${{ github.event.release.tag_name || github.ref_name }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_SHA: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ steps.commit.outputs.epoch }}
         with:
@@ -365,6 +373,15 @@ jobs:
             echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
             echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 
+            # Compute tags and versions
+            sha_tag="sha-${GITHUB_SHA:0:7}"
+            if [[ "${REF_NAME}" == v* ]]; then
+              chart_version="${REF_NAME#v}"
+              app_version="${REF_NAME#v}"
+              tags="${chart_version}"
+            elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+              chart_version="0.0.0-pr.${PR_NUMBER}"
+              app_version="pr-${PR_NUMBER
             # Compute tags and versions
             sha_tag="sha-${GITHUB_SHA:0:7}"
             if [[ "${REF_NAME}" == v* ]]; then
