@@ -4,8 +4,10 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -119,10 +121,76 @@ func (s *Statement) SubjectSHA256() []string {
 	return out
 }
 
+// envelopeVerifier verifies a DSSE PAE message against a single decoded signature.
+// Algorithm dispatch lives behind this seam so future stdlib post-quantum
+// signature types (ML-DSA / SLH-DSA) can be added without changing callers.
+type envelopeVerifier func(message, sig []byte) bool
+
+func verifierForPublicKey(public crypto.PublicKey) (envelopeVerifier, error) {
+	switch key := public.(type) {
+	case *ecdsa.PublicKey:
+		hash, err := ecdsaCurveHash(key.Curve)
+		if err != nil {
+			return nil, err
+		}
+		return func(message, sig []byte) bool {
+			digest := sumHash(hash, message)
+			return ecdsa.VerifyASN1(key, digest, sig)
+		}, nil
+	case ed25519.PublicKey:
+		return func(message, sig []byte) bool {
+			return ed25519.Verify(key, message, sig)
+		}, nil
+	case *rsa.PublicKey:
+		hashes := []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
+		return func(message, sig []byte) bool {
+			for _, h := range hashes {
+				digest := sumHash(h, message)
+				if rsa.VerifyPKCS1v15(key, h, digest, sig) == nil || rsa.VerifyPSS(key, h, digest, sig, nil) == nil {
+					return true
+				}
+			}
+			return false
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported key type %T", public)
+	}
+}
+
+func ecdsaCurveHash(curve elliptic.Curve) (crypto.Hash, error) {
+	switch curve {
+	case elliptic.P256():
+		return crypto.SHA256, nil
+	case elliptic.P384():
+		return crypto.SHA384, nil
+	case elliptic.P521():
+		return crypto.SHA512, nil
+	default:
+		return 0, fmt.Errorf("unsupported ECDSA curve %v", curve)
+	}
+}
+
+func sumHash(h crypto.Hash, message []byte) []byte {
+	switch h {
+	case crypto.SHA256:
+		d := sha256.Sum256(message)
+		return d[:]
+	case crypto.SHA384:
+		d := sha512.Sum384(message)
+		return d[:]
+	case crypto.SHA512:
+		d := sha512.Sum512(message)
+		return d[:]
+	default:
+		return nil
+	}
+}
+
 // VerifyEnvelope checks the envelope's signatures against a PEM-encoded
-// public key (PKIX: ECDSA with SHA-256, Ed25519, or RSA PKCS#1 v1.5 and
-// PSS with SHA-256). One valid signature is enough, as DSSE specifies;
-// the error names what was tried when none is.
+// public key (PKIX: ECDSA P-256/SHA-256, P-384/SHA-384, P-521/SHA-512;
+// Ed25519; or RSA PKCS#1 v1.5 and PSS with SHA-256/384/512). One valid
+// signature is enough, as DSSE specifies; the error names what was tried when
+// none is.
 func VerifyEnvelope(envelope *Envelope, pemKey []byte) error {
 	if envelope == nil {
 		return errors.New("no envelope")
@@ -138,12 +206,15 @@ func VerifyEnvelope(envelope *Envelope, pemKey []byte) error {
 	if err != nil {
 		return fmt.Errorf("parse public key: %w", err)
 	}
+	verify, err := verifierForPublicKey(public)
+	if err != nil {
+		return err
+	}
 	payload, err := decodeBase64(envelope.Payload)
 	if err != nil {
 		return fmt.Errorf("envelope payload: %w", err)
 	}
 	message := pae(envelope.PayloadType, payload)
-	digest := sha256.Sum256(message)
 	var last error
 	for _, signature := range envelope.Signatures {
 		sig, err := decodeBase64(signature.Sig)
@@ -151,21 +222,8 @@ func VerifyEnvelope(envelope *Envelope, pemKey []byte) error {
 			last = fmt.Errorf("signature %q: %w", signature.KeyID, err)
 			continue
 		}
-		switch key := public.(type) {
-		case *ecdsa.PublicKey:
-			if ecdsa.VerifyASN1(key, digest[:], sig) {
-				return nil
-			}
-		case ed25519.PublicKey:
-			if ed25519.Verify(key, message, sig) {
-				return nil
-			}
-		case *rsa.PublicKey:
-			if rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], sig) == nil || rsa.VerifyPSS(key, crypto.SHA256, digest[:], sig, nil) == nil {
-				return nil
-			}
-		default:
-			return fmt.Errorf("unsupported key type %T", public)
+		if verify(message, sig) {
+			return nil
 		}
 		last = errors.New("no signature matches the key")
 	}

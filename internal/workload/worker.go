@@ -24,7 +24,7 @@ func NewWorkerTransport(endpoint, token, ca, podUID string) (*WorkerTransport, e
 		len(strings.TrimPrefix(u.Path, "/v1/workloads/")) != 32 || !boundedString(token, 128) || !boundedString(podUID, 128) {
 		return nil, errors.New("invalid worker capability configuration")
 	}
-	h, err := tlsClient(ca)
+	h, err := brokerTLSClient(ca)
 	if err != nil {
 		return nil, err
 	}

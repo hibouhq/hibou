@@ -577,6 +577,9 @@ ingress:
   # -- Ingress class name (e.g., "nginx", "traefik").
   className: ""
   # -- Additional annotations (e.g., cert-manager.io/cluster-issuer).
+  # Prefer ECDSA P-384 (cert-manager.io/private-key-algorithm: ECDSA,
+  # cert-manager.io/private-key-size: "384") or RSA >= 3072 and verify the
+  # issuing CA chain does not use an ECDSA P-256 key (ADR-058).
   annotations: {}
   # -- Path configuration.
   path: /

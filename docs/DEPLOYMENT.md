@@ -431,6 +431,8 @@ metadata:
   name: hibou
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
+    cert-manager.io/private-key-algorithm: ECDSA
+    cert-manager.io/private-key-size: "384"
 spec:
   ingressClassName: nginx
   rules:
@@ -449,6 +451,18 @@ spec:
         - hibou.example.com
       secretName: hibou-tls
 ```
+
+**TLS and post-quantum readiness (ADR-058):**
+
+- **Avoid ECDSA P-256 (`secp256r1`) certificates and CA chains.** Chrome stops
+  trusting CAs using ECDSA P-256 keys starting **March 15, 2027**. Use ECDSA
+  P-384 (`cert-manager.io/private-key-size: "384"`) or RSA ≥ 3072 keys and
+  verify that your ACME or internal CA chain does not use a P-256 CA key.
+- **Keep hybrid ML-KEM (`X25519MLKEM768`) enabled on TLS 1.3.** Do not restrict
+  ingress `curvePreferences` to classical-only curves; modern Go/OpenSSL
+  ingress controllers negotiate `X25519MLKEM768` automatically.
+- **Track Merkle Tree Certificates (MTCs).** Monitor your CA and ingress
+  controller for MTC support as post-quantum web authentication rolls out.
 
 Hibou handles the rest. Requests from IPs outside the configured forge allowlist get 403 on that forge's webhook route automatically.
 

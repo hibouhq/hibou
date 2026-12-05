@@ -150,7 +150,7 @@ var workloadControllerCmd = &cobra.Command{
 			}
 			brokerListener = ln
 			tlsConfig = &tls.Config{
-				MinVersion:   tls.VersionTLS12,
+				MinVersion:   tls.VersionTLS13,
 				Certificates: []tls.Certificate{pair},
 			}
 			exePath, exeErr := os.Executable()
@@ -196,7 +196,7 @@ var workloadControllerCmd = &cobra.Command{
 				return fmt.Errorf("load workload broker TLS keypair: %w", err)
 			}
 			tlsConfig = &tls.Config{
-				MinVersion:     tls.VersionTLS12,
+				MinVersion:     tls.VersionTLS13,
 				GetCertificate: reloader.GetCertificate,
 			}
 			runner = k8sRunner
@@ -284,7 +284,7 @@ var workloadControllerCmd = &cobra.Command{
 }
 
 func generateLoopbackCertPEM(hosts ...string) (tls.Certificate, string, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, "", err
 	}
@@ -434,7 +434,7 @@ func startDevNPMMirror(managed config.ManagedExecutionConfig) (*http.Server, err
 	srv := &http.Server{
 		Addr:              u.Host,
 		Handler:           handler,
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		WriteTimeout:      2 * time.Minute,
