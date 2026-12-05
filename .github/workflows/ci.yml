@@ -199,16 +199,19 @@ jobs:
             --driver-opt="image=moby/buildkit:v${BUILDKIT_VERSION}"
 
           sanitize() { echo "$1" | sed 's/[^a-zA-Z0-9._-]/-/g'; }
-          # Only an exact main push writes SHA tags and the build cache.
+          # Only an exact main push writes SHA + floating main tags and the build cache.
           # Same-repo PRs with the `publish-artifacts` label publish a floating pr-<num> tag without cache writes.
           if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             export SHA_TAG="sha-${GITHUB_SHA:0:7}"
+            export BRANCH_TAG="main"
             export CACHE_PUSH=true
           elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
             export SHA_TAG="pr-${PR_NUMBER}"
+            export BRANCH_TAG=""
             export CACHE_PUSH=false
           else
             export SHA_TAG=""
+            export BRANCH_TAG=""
             export CACHE_PUSH=false
           fi
           export REPO="ghcr.io/${repo}"
@@ -386,7 +389,7 @@ jobs:
             else
               chart_version="0.0.0-${sha_tag}"
               app_version="${sha_tag}"
-              tags="${chart_version}"
+              tags="${chart_version},0.0.0-main"
             fi
             created="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
 

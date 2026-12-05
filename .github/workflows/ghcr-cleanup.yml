@@ -50,6 +50,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       OWNER: ${{ github.repository_owner }}
       RETENTION_DAYS: "14"
+      KEEP_SHA_COUNT: "10"
     steps:
       - name: Prune untagged manifests older than 14 days
         run: |
@@ -67,3 +68,37 @@ jobs:
             done
             echo "Pruned ${count} untagged versions from ${pkg}"
           done
+
+      - name: Prune old main SHA manifests (keep newest 10, older than 14 days)
+        run: |
+          set -euo pipefail
+          cutoff="$(date -u -d "${RETENTION_DAYS} days ago" +%Y-%m-%dT%H:%M:%SZ)"
+          echo "Pruning SHA-only GHCR versions updated before ${cutoff} (keeping newest ${KEEP_SHA_COUNT})"
+
+          prune_sha() {
+            local pkg="$1"
+            local pattern="$2"
+            local ids
+            # Only delete versions whose tags are exclusively SHA tags (never release/main/latest).
+            ids="$(gh api --paginate "/orgs/${OWNER}/packages/container/${pkg}/versions?per_page=100" \
+              --slurp --jq "
+                [ .[][]
+                  | select(((.metadata.container.tags // []) | length) > 0)
+                  | select((.metadata.container.tags // []) | all(test(\"${pattern}\")))
+                ]
+                | sort_by(.updated_at) | reverse
+                | .[${KEEP_SHA_COUNT}:]
+                | .[]
+                | select(.updated_at < \"${cutoff}\")
+                | .id
+              " 2>/dev/null || true)"
+            local count=0
+            for id in ${ids}; do
+              gh api -X DELETE "/orgs/${OWNER}/packages/container/${pkg}/versions/${id}" >/dev/null || true
+              count=$((count + 1))
+            done
+            echo "Pruned ${count} old SHA versions from ${pkg}"
+          }
+
+          prune_sha "hibou" '^sha-[0-9a-f]+$'
+          prune_sha "charts%2Fhibou" '^0\\.0\\.0-sha-[0-9a-f]+$'

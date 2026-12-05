@@ -38,6 +38,10 @@ variable "SHA_TAG" {
     default = ""
 }
 
+variable "BRANCH_TAG" {
+    default = ""
+}
+
 variable "CACHE_REPO" {
     default = ""
 }
@@ -71,6 +75,7 @@ target "default" {
         RELEASE_VERSION != "" && STABLE_RELEASE ? "${REPO}:${join(".", slice(split(".", RELEASE_VERSION), 0, 2))}" : "",
         RELEASE_VERSION != "" && STABLE_RELEASE && LATEST ? "${REPO}:latest" : "",
         SHA_TAG != "" ? "${REPO}:${SHA_TAG}" : "",
+        BRANCH_TAG != "" ? "${REPO}:${BRANCH_TAG}" : "",
     ])
     labels = {
         "org.opencontainers.image.licenses" = "AGPL-3.0-only"

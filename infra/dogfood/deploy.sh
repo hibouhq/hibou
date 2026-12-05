@@ -69,6 +69,10 @@ case "$VERSION" in
     IMAGE_TAG="sha-${VERSION#0.0.0-sha-}"
     IS_PREVIEW=1
     ;;
+  0.0.0-main)
+    IMAGE_TAG="main"
+    IS_PREVIEW=1
+    ;;
   *)
     IMAGE_TAG="$VERSION"
     ;;
