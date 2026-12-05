@@ -7,6 +7,7 @@
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 [![Status: Alpha](https://img.shields.io/badge/status-alpha-yellow)](https://github.com/hibouhq/hibou/releases)
 [![Go + Vue](https://img.shields.io/badge/built_with-Go_%2B_Vue-42b883)](#architecture)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hibouhq/hibou/badge)](https://scorecard.dev/viewer/?uri=github.com/hibouhq/hibou)
 
 [Self-Host](#self-host) · [Documentation](docs/src/content/docs/getting-started/introduction.mdx) · [Releases](https://github.com/hibouhq/hibou/releases) · [Discussions](https://github.com/hibouhq/hibou/discussions) · [Comparison](docs/COMPARISON.md)
 
