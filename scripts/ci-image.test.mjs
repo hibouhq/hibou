@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -21,12 +21,17 @@ function publish(t, overrides = {}, baseImage = digest, workloadBaseImage = dige
     t.after(() => rmSync(root, { recursive: true, force: true }))
     const bin = join(root, 'bin')
     mkdirSync(bin)
+    const scripts = join(root, '.github', 'scripts')
+    mkdirSync(scripts, { recursive: true })
+    for (const name of ['check-workload-image.sh', 'check-workload-npm.cjs']) {
+        copyFileSync(new URL(`../.github/scripts/${name}`, import.meta.url), join(scripts, name))
+    }
     writeFileSync(join(root, 'apko-base-image.txt'), `${baseImage}\n`)
     writeFileSync(join(root, 'apko-workload-node22-base-image.txt'), `${workloadBaseImage}\n`)
     for (const command of ['docker', 'git']) {
         const path = join(bin, command)
         writeFileSync(path, `#!${process.execPath}
-const { appendFileSync } = require('node:fs')
+const { appendFileSync, readFileSync } = require('node:fs')
 const args = process.argv.slice(2)
 if (${JSON.stringify(command)} === 'git') {
     if (args[0] !== 'tag') process.exit(1)
@@ -37,8 +42,11 @@ if (${JSON.stringify(command)} === 'git') {
         'STABLE_RELEASE', 'LATEST', 'SHA_TAG', 'CACHE_PUSH', 'PUSH',
         'INCLUDE_EXTRA_CLI_BINARIES', 'SOURCE_DATE_EPOCH', 'GITHUB_SHA']
     appendFileSync(process.env.TEST_CALLS, JSON.stringify({
-        args, env: Object.fromEntries(names.map(name => [name, process.env[name]]))
+        args, env: Object.fromEntries(names.map(name => [name, process.env[name]])),
+        input: args[0] === 'run' && args.includes('--workdir') ? readFileSync(0, 'utf8') : undefined
     }) + '\\n')
+    if (args[0] === 'run' && args.includes('/usr/bin/npm') && process.env.TEST_FAIL_NPM === 'true') process.exit(1)
+    if (args[0] === 'run' && args.includes('--workdir') && process.env.TEST_FAIL_INSTALL === 'true') process.exit(1)
 }
 `)
         chmodSync(path, 0o755)
@@ -50,6 +58,8 @@ if (${JSON.stringify(command)} === 'git') {
         PATH: `${bin}:${process.env.PATH}`,
         TEST_CALLS: join(root, 'calls.jsonl'),
         TEST_TAGS: 'v1.2.0\nv1.1.0\n',
+        TEST_FAIL_NPM: '',
+        TEST_FAIL_INSTALL: '',
         REPO: 'HibouHQ/Hibou',
         GITHUB_SHA: '1234567890abcdef',
         GITHUB_EVENT_NAME: 'release',
@@ -196,4 +206,44 @@ test('workload image builds in parallel from locked apko base and signs in paral
     assert.notEqual(run.result.status, 0)
     assert.match(run.result.stdout + run.result.stderr, /workload base image digest reference/)
     assert.throws(run.calls, /ENOENT/)
+})
+
+test('workload tools run on both architectures before the image is published', t => {
+    const run = publish(t)
+    bake(run)
+    const calls = run.calls()
+    const toolChecks = calls.filter(call => call.args[0] === 'run' && call.args.includes('--version'))
+    assert.deepEqual(toolChecks.map(({ args }) => [
+        args[args.indexOf('--platform') + 1],
+        args[args.indexOf('--entrypoint') + 1],
+    ]), [
+        ['linux/amd64', '/usr/bin/node'],
+        ['linux/amd64', '/usr/bin/npm'],
+        ['linux/arm64', '/usr/bin/node'],
+        ['linux/arm64', '/usr/bin/npm'],
+    ])
+    const installChecks = calls.filter(call => call.args[0] === 'run' && call.args.includes('--workdir'))
+    assert.deepEqual(installChecks.map(({ args }) => args[args.indexOf('--platform') + 1]), ['linux/amd64', 'linux/arm64'])
+    for (const check of installChecks) {
+        assert.ok(check.args.includes('-i'))
+        assert.equal(check.args.at(-1), '-')
+        assert.equal(check.input, readFileSync(new URL('../.github/scripts/check-workload-npm.cjs', import.meta.url), 'utf8'))
+    }
+    assert.ok(calls.indexOf(installChecks.at(-1)) < calls.findIndex(call => call.args[0] === 'buildx' && call.args[1] === 'bake'))
+})
+
+test('unusable npm prevents image publishing', t => {
+    const run = publish(t, { TEST_FAIL_NPM: 'true' })
+    assert.notEqual(run.result.status, 0)
+    const calls = run.calls()
+    assert.ok(calls.some(call => call.args[0] === 'run' && call.args.includes('/usr/bin/npm')))
+    assert.ok(!calls.some(call => call.args[0] === 'buildx' && call.args[1] === 'bake'))
+})
+
+test('a failed npm install prevents image publishing', t => {
+    const run = publish(t, { TEST_FAIL_INSTALL: 'true' })
+    assert.notEqual(run.result.status, 0)
+    const calls = run.calls()
+    assert.ok(calls.some(call => call.args[0] === 'run' && call.args.includes('--workdir')))
+    assert.ok(!calls.some(call => call.args[0] === 'buildx' && call.args[1] === 'bake'))
 })

@@ -137,7 +137,7 @@ jobs:
               run-cmd: |
                 set -euo pipefail
                 node --test scripts/sbom-license.test.mjs scripts/security-scan.test.mjs
-                node --test scripts/ci-image.test.mjs
+                node --test scripts/ci-image.test.mjs scripts/dogfood-deploy.test.mjs
                 gosec -track-suppressions -exclude-generated -fmt sarif -out gosec.sarif ./... || true
                 node scripts/security-scan.mjs
                 node scripts/sbom-license.mjs go-sbom.cdx.json go "${GITHUB_SHA}"
@@ -210,6 +210,8 @@ jobs:
           fi
           export BASE_IMAGE
           export TOOLCHAIN_IMAGE
+
+          bash .github/scripts/check-workload-image.sh "${TOOLCHAIN_IMAGE}"
 
           # renovate: datasource=github-releases depName=moby/buildkit packageName=moby/buildkit
           BUILDKIT_VERSION='0.30.0'

@@ -239,7 +239,13 @@ PKI, and digest-pinned workload image are in place:
 
 1. **Qualify the cluster runtime:** verify k3s is Kubernetes 1.33+ with
    `hostUsers: false` user-namespace support and install/qualify a sandbox
-   `RuntimeClass` (for example `gvisor` or `kata`).
+   `RuntimeClass` (for example `gvisor` or `kata`). Back up the database,
+   artifact volumes, and k3s datastore before upgrading the single-node host;
+   qualify admission, filesystem, and network-policy enforcement on the actual
+   cluster before setting `runtimeValidated: true`.
+   The Scaleway `k3s_version` default still pins 1.31.4. Update the IaC pin
+   after qualification and review the plan carefully: changing cloud-init may
+   replace the stateful server.
 2. **Provision the internal broker PKI (ECDSA P-384):**
 
 ```bash
@@ -257,11 +263,32 @@ docker run --rm --entrypoint /usr/bin/node ghcr.io/hibouhq/hibou-workload-node22
 docker run --rm --entrypoint /usr/bin/npm ghcr.io/hibouhq/hibou-workload-node22:main --version
 ```
 
+Both commands must succeed. Earlier workload images can report the Node version
+but fail to start npm because `/usr/bin/env` is missing; rebuild and publish the
+fixed image and pin its new digest rather than reusing one of those images.
+
 4. **Apply the managed remediation overlay:** copy
    `infra/dogfood/values-managed-remediation.example.yaml`, fill in
    `workload.runtimeClassName`, `workload.caBundle`, and the exact image digest
    and Node/npm versions from step 3, then pass it alongside
    `values-dogfood.yaml` in `helm upgrade` or your Argo CD `Application`.
+   When using `infra/dogfood/deploy.sh`, pass the overlay on every rollout:
+
+```bash
+HIBOU_DOGFOOD_REMEDIATION_VALUES=/path/to/remediation-values.yaml \
+  ./infra/dogfood/deploy.sh --no-wait <chart-version>
+```
+
+The script refuses to omit the overlay when managed remediation is already
+enabled. To disable it intentionally, pass a values file setting
+`managedRemediation.enabled: false`.
+
+5. **Enable publication separately:** restrict the GitHub App to the intended
+   repositories and apply the `hibou/*` confinement rules described in
+   [deployment guidance](../../docs/DEPLOYMENT.md). Configure its forge entry
+   with `tier: propose`, confirm contents and pull-request write permissions,
+   and have an organization-wide administrator grant remediation consent.
+   Generation and PR publication have separate authorization checks.
 
 ## Phase 5: GitHub Login and App Setup
 

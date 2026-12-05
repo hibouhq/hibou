@@ -10,6 +10,7 @@
 #   ./deploy.sh 0.1.0-alpha.45     # explicit version (leading "v" ok)
 #   ./deploy.sh --no-wait          # chart is already published, just deploy
 #   ./deploy.sh -n                 # dry run: print the helm command only
+#   HIBOU_DOGFOOD_REMEDIATION_VALUES=/path/to/values.yaml ./deploy.sh
 #
 set -euo pipefail
 
@@ -28,6 +29,7 @@ HIBOU_ENVIRONMENT="${HIBOU_ENVIRONMENT:-production}"
 [ -n "${HIBOU_API_TOKEN:-}" ] && export HIBOU_TOKEN="${HIBOU_TOKEN:-$HIBOU_API_TOKEN}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VALUES="${ROOT}/infra/dogfood/values-dogfood.yaml"
+REMEDIATION_VALUES="${HIBOU_DOGFOOD_REMEDIATION_VALUES:-}"
 : "${KUBECONFIG:=${ROOT}/infra/scaleway/kubeconfig.yaml}"
 export KUBECONFIG
 
@@ -51,6 +53,8 @@ info() { echo "==> $*"; }
 command -v gh >/dev/null || die "gh not found"
 command -v helm >/dev/null || die "helm not found"
 [ -f "$VALUES" ] || die "values file not found: $VALUES"
+[ -z "$REMEDIATION_VALUES" ] || [ -f "$REMEDIATION_VALUES" ] \
+  || die "remediation values file not found: $REMEDIATION_VALUES"
 
 if [ -z "$VERSION" ]; then
   VERSION="$(gh release list -R "$REPO" -L 1 --json tagName --jq '.[0].tagName')"
@@ -116,11 +120,22 @@ fi
 kubectl version --request-timeout=5s >/dev/null 2>&1 \
   || die "cluster unreachable (KUBECONFIG=${KUBECONFIG})"
 
+if [ -z "$REMEDIATION_VALUES" ]; then
+  MANAGED_ENABLED="$(kubectl get configmap hibou -n "$NAMESPACE" --ignore-not-found \
+    -o 'jsonpath={.data.HIBOU_REMEDIATION_ENABLED}')" \
+    || die "could not read the current managed remediation setting"
+  [ "$MANAGED_ENABLED" != "true" ] \
+    || die "deployment would disable managed remediation; set HIBOU_DOGFOOD_REMEDIATION_VALUES to its values file"
+fi
+
 HELM_ARGS=(
   upgrade --install hibou "$CHART"
   --version "$VERSION"
   --namespace "$NAMESPACE"
   --values "$VALUES"
+)
+[ -z "$REMEDIATION_VALUES" ] || HELM_ARGS+=(--values "$REMEDIATION_VALUES")
+HELM_ARGS+=(
   --set-string "hibou.image.tag=${IMAGE_TAG}"
   # Not in values-dogfood.yaml; drop these and the image reverts on charts
   # published before the default was fixed. Keep the tag in the digest-pinned

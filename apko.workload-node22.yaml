@@ -8,6 +8,7 @@ contents:
     - tzdata
     - wolfi-baselayout
     - git
+    - coreutils # provides /usr/bin/env for npm's shebang without adding a shell
     # NO SHELL IN THIS IMAGE — deliberate. hibou workload-execute invokes node
     # and npm directly with --ignore-scripts and never spawns /bin/sh.
     # Tool pins use =~ (apk fuzzy match) like apko.yaml so Renovate tracks
