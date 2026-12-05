@@ -1,0 +1,40 @@
+contents:
+  keyring:
+    - https://packages.wolfi.dev/os/wolfi-signing.rsa.pub
+  repositories:
+    - https://packages.wolfi.dev/os
+  packages:
+    - ca-certificates-bundle
+    - tzdata
+    - wolfi-baselayout
+    - git
+    # NO SHELL IN THIS IMAGE — deliberate. hibou workload-execute invokes node
+    # and npm directly with --ignore-scripts and never spawns /bin/sh.
+    # Tool pins use =~ (apk fuzzy match) like apko.yaml so Renovate tracks
+    # upstream releases while the Wolfi -rX rebuild suffix floats.
+    # renovate: datasource=github-releases depName=nodejs/node extractVersion=^v(?<version>.+)$
+    - nodejs-22=~22.23.2
+    # renovate: datasource=github-releases depName=npm/cli extractVersion=^v(?<version>.+)$
+    - npm-12=~12.2.3
+
+accounts:
+  groups:
+    - groupname: nonroot
+      gid: 65532
+  users:
+    - username: nonroot
+      uid: 65532
+      gid: 65532
+  run-as: 65532
+
+archs:
+  - amd64
+  - arm64
+
+entrypoint:
+  command: /usr/local/bin/hibou
+
+annotations:
+  org.opencontainers.image.title: "hibou-workload-node22-base"
+  org.opencontainers.image.description: "Minimal Wolfi base with Node.js 22, npm, and git for Hibou ADR-056 managed remediation workloads"
+  org.opencontainers.image.source: "https://github.com/hibouhq/hibou"

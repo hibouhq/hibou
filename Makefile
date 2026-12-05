@@ -178,7 +178,8 @@ base-image: ## Build Wolfi base image from apko.yaml (locked)
 .PHONY: base-image-lock
 base-image-lock: ## Resolve and lock Wolfi package versions
 	apko lock apko.yaml
-	@echo "==> Lock file written: apko.lock.json"
+	apko lock apko.workload-node22.yaml
+	@echo "==> Lock files written: apko.lock.json, apko.workload-node22.lock.json"
 
 .PHONY: docker-build
 docker-build: build-all base-image ## Build reproducible Docker image

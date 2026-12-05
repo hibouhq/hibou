@@ -1,0 +1,62 @@
+# Internal cert-manager PKI for the ADR-056 workload controller broker on dogfood.
+# Apply in the Hibou namespace before enabling managedRemediation:
+#   kubectl apply -f infra/dogfood/workload-broker-tls.yaml
+# Then extract the public CA PEM for workload.caBundle:
+#   kubectl get secret hibou-workload-ca -n hibou -o jsonpath='{.data.ca\.crt}' | base64 -d
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: hibou-workload-selfsigned
+  namespace: hibou
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hibou-workload-ca
+  namespace: hibou
+spec:
+  isCA: true
+  commonName: hibou-workload-ca
+  secretName: hibou-workload-ca
+  duration: 43800h # 5 years
+  renewBefore: 720h # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
+  issuerRef:
+    name: hibou-workload-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: hibou-workload-ca
+  namespace: hibou
+spec:
+  ca:
+    secretName: hibou-workload-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hibou-workload-tls
+  namespace: hibou
+spec:
+  secretName: hibou-workload-tls
+  duration: 2160h # 90 days
+  renewBefore: 360h # 15 days
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
+  usages:
+    - server auth
+  dnsNames:
+    - hibou-workload-controller.hibou.svc
+    - hibou-workload-controller.hibou.svc.cluster.local
+  issuerRef:
+    name: hibou-workload-ca
+    kind: Issuer

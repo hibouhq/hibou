@@ -232,6 +232,37 @@ This removes the old Argo CD password-injection blocker without committing the p
 
 Important: set `postgresql.persistence.storageClass` and `seaweedfs.storage.storageClass` in `infra/dogfood/values-dogfood.yaml` to a retained CSI/block-backed class for the cluster instead of relying on the default local-path storage. If those values stay empty, a single-node rebuild can still wipe both the database and stored artifacts.
 
+## Phase 4.6: Enable Managed Remediation (ADR-056)
+
+Managed remediation is disabled by default until the cluster runtime, broker
+PKI, and digest-pinned workload image are in place:
+
+1. **Qualify the cluster runtime:** verify k3s is Kubernetes 1.33+ with
+   `hostUsers: false` user-namespace support and install/qualify a sandbox
+   `RuntimeClass` (for example `gvisor` or `kata`).
+2. **Provision the internal broker PKI (ECDSA P-384):**
+
+```bash
+kubectl apply -f "$(git rev-parse --show-toplevel)/infra/dogfood/workload-broker-tls.yaml"
+kubectl wait --for=condition=Ready certificate/hibou-workload-tls -n "$HIBOU_NAMESPACE" --timeout=120s
+kubectl get secret hibou-workload-ca -n "$HIBOU_NAMESPACE" -o jsonpath='{.data.ca\.crt}' | base64 -d
+```
+
+3. **Inspect the published workload image digest and exact tool versions:**
+
+```bash
+docker pull ghcr.io/hibouhq/hibou-workload-node22:main
+docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/hibouhq/hibou-workload-node22:main
+docker run --rm --entrypoint /usr/bin/node ghcr.io/hibouhq/hibou-workload-node22:main --version
+docker run --rm --entrypoint /usr/bin/npm ghcr.io/hibouhq/hibou-workload-node22:main --version
+```
+
+4. **Apply the managed remediation overlay:** copy
+   `infra/dogfood/values-managed-remediation.example.yaml`, fill in
+   `workload.runtimeClassName`, `workload.caBundle`, and the exact image digest
+   and Node/npm versions from step 3, then pass it alongside
+   `values-dogfood.yaml` in `helm upgrade` or your Argo CD `Application`.
+
 ## Phase 5: GitHub Login and App Setup
 
 Hibou uses a single GitHub App for both login and repository operations. You do not need a separate OAuth App. GitHub Apps ignore OAuth scopes, so login never requests broad `repo` access; the user-to-server token is governed by the App's declared permissions.

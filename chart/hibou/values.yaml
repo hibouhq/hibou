@@ -71,6 +71,8 @@ workload:
 
 managedRemediation:
   enabled: false
+  # Allow public npm/Maven/PyPI registries (default false for air-gapped mirrors).
+  allowPublicRegistries: false
   # Approved npm mirror. Credentials and private CA are mounted only on the
   # controller; workloads receive neither and can use only its scoped broker.
   registry:

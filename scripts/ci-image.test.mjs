@@ -9,18 +9,20 @@ const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta
 const digest = `ghcr.io/hibouhq/hibou-cache@sha256:${'a'.repeat(64)}`
 
 function step(name) {
-    const marker = `      - name: ${name}\n`
-    const start = workflow.indexOf(marker)
-    assert.notEqual(start, -1, `missing workflow step: ${name}`)
-    return workflow.slice(start + marker.length).split(/^      - /m)[0]
+    const match = workflow.match(new RegExp(`^( {6}| {10})- name: ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n`, 'm'))
+    assert.ok(match, `missing workflow step: ${name}`)
+    const indent = match[1]
+    const start = match.index + match[0].length
+    return workflow.slice(start).split(new RegExp(`^${indent}- |^      - `, 'm'))[0]
 }
 
-function publish(t, overrides = {}, baseImage = digest) {
+function publish(t, overrides = {}, baseImage = digest, workloadBaseImage = digest) {
     const root = mkdtempSync(join(tmpdir(), 'hibou-ci-image-test-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))
     const bin = join(root, 'bin')
     mkdirSync(bin)
     writeFileSync(join(root, 'apko-base-image.txt'), `${baseImage}\n`)
+    writeFileSync(join(root, 'apko-workload-node22-base-image.txt'), `${workloadBaseImage}\n`)
     for (const command of ['docker', 'git']) {
         const path = join(bin, command)
         writeFileSync(path, `#!${process.execPath}
@@ -30,7 +32,7 @@ if (${JSON.stringify(command)} === 'git') {
     if (args[0] !== 'tag') process.exit(1)
     process.stdout.write(process.env.TEST_TAGS)
 } else {
-    const names = ['BASE_IMAGE', 'REPO', 'CACHE_REPO', 'GIT_BRANCH',
+    const names = ['BASE_IMAGE', 'TOOLCHAIN_IMAGE', 'REPO', 'WORKLOAD_REPO', 'CACHE_REPO', 'GIT_BRANCH',
         'GIT_TARGET_BRANCH', 'GIT_DEFAULT_BRANCH', 'RELEASE_VERSION',
         'STABLE_RELEASE', 'LATEST', 'SHA_TAG', 'CACHE_PUSH', 'PUSH',
         'INCLUDE_EXTRA_CLI_BINARIES', 'SOURCE_DATE_EPOCH', 'GITHUB_SHA']
@@ -79,9 +81,11 @@ function bake(run) {
     assert.equal(run.result.status, 0, run.result.stderr)
     const call = run.calls().find(call => call.args[0] === 'buildx' && call.args[1] === 'bake')
     assert.ok(call, 'must build the image')
-    assert.deepEqual(call.args, ['buildx', 'bake', '-f', 'docker-bake.hcl', '--metadata-file', 'bake-metadata.json'])
+    assert.deepEqual(call.args, ['buildx', 'bake', '-f', 'docker-bake.hcl', 'default', 'workload-node22', '--metadata-file', 'bake-metadata.json'])
     assert.equal(call.env.BASE_IMAGE, digest)
+    assert.equal(call.env.TOOLCHAIN_IMAGE, digest)
     assert.equal(call.env.REPO, 'ghcr.io/hibouhq/hibou')
+    assert.equal(call.env.WORKLOAD_REPO, 'ghcr.io/hibouhq/hibou-workload-node22')
     assert.equal(call.env.CACHE_REPO, 'ghcr.io/hibouhq/hibou-cache')
     assert.equal(call.env.PUSH, 'true')
     assert.equal(call.env.SOURCE_DATE_EPOCH, '1234567890')
@@ -179,4 +183,17 @@ test('unapproved or mutable base image references fail before invoking Docker', 
         assert.match(run.result.stdout + run.result.stderr, /digest reference/)
         assert.throws(run.calls, /ENOENT/)
     }
+})
+
+test('workload image builds in parallel from locked apko base and signs in parallel', t => {
+    const base = step('Publish base image')
+    assert.match(base, /apko publish --lockfile apko\.workload-node22\.lock\.json apko\.workload-node22\.yaml/)
+    assert.match(base, /wait "\$\{pid_base\}"/)
+    assert.match(base, /wait "\$\{pid_workload\}"/)
+    const signWorkload = step('Sign workload image')
+    assert.match(signWorkload, /if: github\.event_name != 'pull_request'/)
+    const run = publish(t, {}, digest, 'ghcr.io/hibouhq/hibou-cache:apko-workload-node22-base')
+    assert.notEqual(run.result.status, 0)
+    assert.match(run.result.stdout + run.result.stderr, /workload base image digest reference/)
+    assert.throws(run.calls, /ENOENT/)
 })

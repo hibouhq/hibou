@@ -157,16 +157,29 @@ jobs:
             set -euo pipefail
             repo="${REPO,,}"
 
-            # Publish apko base image. The runtime image is built FROM the
-            # digest apko just pushed (its last stdout line), never from the
-            # mutable apko-base tag.
+            # Publish both apko base images in parallel. Each runtime image is
+            # built FROM the digest apko just pushed, never a mutable tag.
             echo "${GITHUB_TOKEN}" | apko login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-            BASE_IMAGE="$(apko publish --lockfile apko.lock.json apko.yaml "ghcr.io/${repo}-cache:apko-base" | tail -n1)"
-            if [[ ! "${BASE_IMAGE}" =~ ^ghcr\.io/${repo}-cache@sha256:[0-9a-f]{64}$ ]]; then
-              echo "ERROR: apko publish did not print a digest reference: '${BASE_IMAGE}'"
-              exit 1
-            fi
-            printf '%s\n' "${BASE_IMAGE}" > apko-base-image.txt
+            (
+              BASE_IMAGE="$(apko publish --lockfile apko.lock.json apko.yaml "ghcr.io/${repo}-cache:apko-base" | tail -n1)"
+              if [[ ! "${BASE_IMAGE}" =~ ^ghcr\.io/${repo}-cache@sha256:[0-9a-f]{64}$ ]]; then
+                echo "ERROR: apko publish did not print a digest reference: '${BASE_IMAGE}'"
+                exit 1
+              fi
+              printf '%s\n' "${BASE_IMAGE}" > apko-base-image.txt
+            ) &
+            pid_base=$!
+            (
+              WORKLOAD_BASE_IMAGE="$(apko publish --lockfile apko.workload-node22.lock.json apko.workload-node22.yaml "ghcr.io/${repo}-cache:apko-workload-node22-base" | tail -n1)"
+              if [[ ! "${WORKLOAD_BASE_IMAGE}" =~ ^ghcr\.io/${repo}-cache@sha256:[0-9a-f]{64}$ ]]; then
+                echo "ERROR: apko publish did not print a workload digest reference: '${WORKLOAD_BASE_IMAGE}'"
+                exit 1
+              fi
+              printf '%s\n' "${WORKLOAD_BASE_IMAGE}" > apko-workload-node22-base-image.txt
+            ) &
+            pid_workload=$!
+            wait "${pid_base}"
+            wait "${pid_workload}"
 
       # Use the runner's already-initialized daemon and GHCR login. Building
       # the runtime image from prebuilt binaries does not need Docker in Docker.
@@ -190,7 +203,13 @@ jobs:
             echo "::error::invalid apko base image digest reference: '${BASE_IMAGE}'"
             exit 1
           fi
+          TOOLCHAIN_IMAGE="$(cat apko-workload-node22-base-image.txt)"
+          if [[ ! "${TOOLCHAIN_IMAGE}" =~ ^ghcr\.io/${repo}-cache@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::invalid apko workload base image digest reference: '${TOOLCHAIN_IMAGE}'"
+            exit 1
+          fi
           export BASE_IMAGE
+          export TOOLCHAIN_IMAGE
 
           # renovate: datasource=github-releases depName=moby/buildkit packageName=moby/buildkit
           BUILDKIT_VERSION='0.30.0'
@@ -215,6 +234,7 @@ jobs:
             export CACHE_PUSH=false
           fi
           export REPO="ghcr.io/${repo}"
+          export WORKLOAD_REPO="ghcr.io/${repo}-workload-node22"
           export CACHE_REPO="ghcr.io/${repo}-cache"
           export GIT_BRANCH="$(sanitize "${GIT_BRANCH}")"
           export GIT_TARGET_BRANCH="$(sanitize "${GIT_TARGET_BRANCH}")"
@@ -235,8 +255,9 @@ jobs:
             fi
           fi
 
-          # The host signs and attests the pushed index digest below.
-          docker buildx bake -f docker-bake.hcl --metadata-file bake-metadata.json
+          # BuildKit builds and pushes both multi-arch targets in parallel.
+          # The host signs and attests the pushed index digests below.
+          docker buildx bake -f docker-bake.hcl default workload-node22 --metadata-file bake-metadata.json
 
       - name: Upload security artifacts
         if: always() && vars.UPLOAD_GITHUB_SECURITY_ARTIFACTS == 'true'
@@ -282,27 +303,51 @@ jobs:
             echo "::error::no image digest in bake-metadata.json"
             exit 1
           fi
+          workload_digest="$(jq -r '.["workload-node22"]["containerimage.digest"] // empty' bake-metadata.json)"
+          if [[ ! "${workload_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no workload image digest in bake-metadata.json"
+            exit 1
+          fi
           echo "name=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "workload_name=ghcr.io/${REPO,,}-workload-node22" >> "$GITHUB_OUTPUT"
+          echo "workload_digest=${workload_digest}" >> "$GITHUB_OUTPUT"
 
-      # Signs the pushed index: the release tags, or the sha-* tag on main.
-      - name: Sign image
-        if: github.event_name != 'pull_request' && !github.event.repository.private
-        env:
-          IMAGE: ${{ steps.image.outputs.name }}
-          DIGEST: ${{ steps.image.outputs.digest }}
-        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      # Signs and attests both pushed indexes in parallel.
+      - parallel:
+          - name: Sign image
+            if: github.event_name != 'pull_request' && !github.event.repository.private
+            env:
+              IMAGE: ${{ steps.image.outputs.name }}
+              DIGEST: ${{ steps.image.outputs.digest }}
+            run: cosign sign --yes "${IMAGE}@${DIGEST}"
 
-      # GitHub artifact attestations require a public repository (or
-      # Enterprise Cloud): skipped while private instead of failing the build.
-      - name: Attest image provenance
-        if: github.event_name != 'pull_request' && !github.event.repository.private
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ steps.image.outputs.name }}
-          subject-digest: ${{ steps.image.outputs.digest }}
-          push-to-registry: true
-          create-storage-record: false
+          # GitHub artifact attestations require a public repository (or
+          # Enterprise Cloud): skipped while private instead of failing the build.
+          - name: Attest image provenance
+            if: github.event_name != 'pull_request' && !github.event.repository.private
+            uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+            with:
+              subject-name: ${{ steps.image.outputs.name }}
+              subject-digest: ${{ steps.image.outputs.digest }}
+              push-to-registry: true
+              create-storage-record: false
+
+          - name: Sign workload image
+            if: github.event_name != 'pull_request' && !github.event.repository.private
+            env:
+              IMAGE: ${{ steps.image.outputs.workload_name }}
+              DIGEST: ${{ steps.image.outputs.workload_digest }}
+            run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+          - name: Attest workload image provenance
+            if: github.event_name != 'pull_request' && !github.event.repository.private
+            uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+            with:
+              subject-name: ${{ steps.image.outputs.workload_name }}
+              subject-digest: ${{ steps.image.outputs.workload_digest }}
+              push-to-registry: true
+              create-storage-record: false
 
       # SHA256SUMS was computed by "Snapshot built binaries", over the copies
       # taken before any later container step ran.

@@ -1,0 +1,36 @@
+# Overlay values to enable ADR-056 managed remediation on dogfood.
+# Copy this file, fill in the qualified cluster RuntimeClass, broker CA PEM,
+# and published workload image digest + exact Node/npm versions, then pass it
+# after values-dogfood.yaml (or merge into your Argo CD Application values).
+#
+# Prerequisites (see infra/dogfood/RUNBOOK-SCALEWAY.md Phase 4.6):
+#   1. k3s >= 1.33 with hostUsers: false user namespaces and a qualified sandbox RuntimeClass
+#   2. kubectl apply -f infra/dogfood/workload-broker-tls.yaml
+#   3. Copy public CA PEM from secret/hibou-workload-ca (key: ca.crt) into workload.caBundle
+#   4. Copy digest + exact node/npm versions from ghcr.io/hibouhq/hibou-workload-node22
+
+workload:
+  admission:
+    create: true
+  runtimeClassName: REPLACE_WITH_QUALIFIED_RUNTIME_CLASS # e.g. gvisor or kata
+  runtimeValidated: true # set true only after qualifying hostUsers:false on the cluster
+  tls:
+    existingSecret: hibou-workload-tls
+  caBundle: |
+    -----BEGIN CERTIFICATE-----
+    REPLACE_WITH_HIBOU_WORKLOAD_CA_PEM
+    -----END CERTIFICATE-----
+
+managedRemediation:
+  enabled: true
+  allowPublicRegistries: true
+  registry:
+    url: https://registry.npmjs.org
+  profiles:
+    - id: node22-npm12
+      image: ghcr.io/hibouhq/hibou-workload-node22@sha256:REPLACE_WITH_64_HEX_DIGEST
+      nodePath: /usr/bin/node
+      nodeVersion: "v22.23.2" # verify against `node --version` inside the image
+      npmPath: /usr/bin/npm
+      npmVersion: "12.2.3" # verify against `npm --version` inside the image
+      toolPath: /usr/bin:/bin

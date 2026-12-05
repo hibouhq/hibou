@@ -106,6 +106,7 @@
       "required": ["enabled", "registry", "profiles", "maintenanceBranchAllowlist"],
       "properties": {
         "enabled": {"type": "boolean"},
+        "allowPublicRegistries": {"type": "boolean"},
         "maintenanceBranchAllowlist": {
           "type": "array",
           "items": {"type": "string"}
