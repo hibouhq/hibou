@@ -41,21 +41,46 @@ type safeRegistryTransport struct {
 	allowHTTP    bool
 	allowedHosts []string
 	maxBodyBytes int64
+	checkRequest func(context.Context, *url.URL) error
+}
+
+func isLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
 }
 
 func (t safeRegistryTransport) isAllowedURL(u *url.URL) bool {
 	if u == nil || u.User != nil {
 		return false
 	}
-	if u.Scheme != "https" && (!t.allowHTTP || u.Scheme != "http") {
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
 		return false
 	}
-	return slices.Contains(t.allowedHosts, u.Hostname())
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !t.allowHTTP || !isLoopbackHost(host) {
+			return false
+		}
+	default:
+		return false
+	}
+	return slices.Contains(t.allowedHosts, host)
 }
 
 func (t safeRegistryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !t.isAllowedURL(req.URL) {
 		return nil, fmt.Errorf("registry request to unapproved host %q is forbidden", req.URL.Hostname())
+	}
+	if t.checkRequest != nil {
+		if err := t.checkRequest(req.Context(), req.URL); err != nil {
+			return nil, err
+		}
 	}
 	clone := req.Clone(req.Context())
 	// Strip credentials so ~/.m2/settings.xml or ambient auth never leaves the host.
@@ -106,13 +131,22 @@ func (b *boundedReadCloser) Read(p []byte) (int, error) {
 
 func (b *boundedReadCloser) Close() error { return b.rc.Close() }
 
-func wrapRegistryHTTPClient(provided *http.Client, baseURL string, extraAllowedHosts ...string) (*http.Client, error) {
+func wrapRegistryHTTPClient(provided *http.Client, baseURL string, checkRequest func(context.Context, *url.URL) error, extraAllowedHosts ...string) (*http.Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Hostname() == "" || u.User != nil {
 		return nil, errors.New("invalid registry base URL")
 	}
-	allowedHosts := append([]string{u.Hostname()}, extraAllowedHosts...)
-	allowHTTP := provided != nil && u.Scheme == "http"
+	allowedHosts := make([]string, 0, 1+len(extraAllowedHosts))
+	allowedHosts = append(allowedHosts, strings.ToLower(u.Hostname()))
+	for _, h := range extraAllowedHosts {
+		if lh := strings.ToLower(strings.TrimSpace(h)); lh != "" {
+			allowedHosts = append(allowedHosts, lh)
+		}
+	}
+	allowHTTP := provided != nil && u.Scheme == "http" && isLoopbackHost(u.Hostname())
+	if u.Scheme == "http" && !allowHTTP {
+		return nil, errors.New("HTTPS registry URL required")
+	}
 	var baseTransport http.RoundTripper
 	timeout := 30 * time.Second
 	if provided != nil {
@@ -137,6 +171,7 @@ func wrapRegistryHTTPClient(provided *http.Client, baseURL string, extraAllowedH
 		allowHTTP:    allowHTTP,
 		allowedHosts: allowedHosts,
 		maxBodyBytes: remediation.MaxInputBytes,
+		checkRequest: checkRequest,
 	}
 	return &http.Client{
 		Timeout:   timeout,
@@ -166,7 +201,12 @@ func PlanNPMManifest(ctx context.Context, root string, unit remediation.Unit, re
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(unit.Manifest)))
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer fsRoot.Close()
+	data, err := fsRoot.ReadFile(unit.Manifest)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +247,11 @@ func PlanMavenManifest(ctx context.Context, root string, unit remediation.Unit, 
 	if mavenURL == "" {
 		mavenURL = "https://repo.maven.apache.org/maven2"
 	}
-	safeClient, err := wrapRegistryHTTPClient(httpClient, mavenURL)
+	var mavenCheck func(context.Context, *url.URL) error
+	if me, ok := enricherClient.(remediation.MatchEnricher); ok && me.Match != nil {
+		mavenCheck = newMavenURLNamespaceGuard(mavenURL, me.Match)
+	}
+	safeClient, err := wrapRegistryHTTPClient(httpClient, mavenURL, mavenCheck)
 	if err != nil {
 		return nil, err
 	}
@@ -233,6 +277,47 @@ func PlanMavenManifest(ctx context.Context, root string, unit remediation.Unit, 
 	return runFixVulns(ctx, opts, unit, level, guard)
 }
 
+func newMavenURLNamespaceGuard(baseURL string, match remediation.MatchPackages) func(context.Context, *url.URL) error {
+	basePath := ""
+	if parsed, err := url.Parse(baseURL); err == nil {
+		basePath = strings.TrimRight(parsed.Path, "/")
+	}
+	var mu sync.Mutex
+	checked := map[string]bool{}
+	return func(ctx context.Context, u *url.URL) error {
+		rel := strings.TrimPrefix(u.Path, basePath)
+		segs := strings.Split(strings.Trim(rel, "/"), "/")
+		var group, artifact string
+		switch {
+		case len(segs) >= 3 && segs[len(segs)-1] == "maven-metadata.xml":
+			artifact = segs[len(segs)-2]
+			group = strings.Join(segs[:len(segs)-2], ".")
+		case len(segs) >= 4:
+			artifact = segs[len(segs)-3]
+			group = strings.Join(segs[:len(segs)-3], ".")
+		default:
+			return errors.New("invalid maven registry path")
+		}
+		if group == "" || artifact == "" || strings.Contains(group, "..") || strings.Contains(artifact, "..") {
+			return errors.New("invalid maven artifact coordinate")
+		}
+		pkgPURL := purl.NewPackageURL(purl.TypeMaven, group, artifact, "0.0.0", nil, "").ToString()
+		mu.Lock()
+		ok := checked[pkgPURL]
+		mu.Unlock()
+		if ok {
+			return nil
+		}
+		if err := remediation.CheckPackageNamespace(ctx, match, pkgPURL); err != nil {
+			return err
+		}
+		mu.Lock()
+		checked[pkgPURL] = true
+		mu.Unlock()
+		return nil
+	}
+}
+
 // PlanPythonManifest resolves vulnerability upgrades in a Python requirements*.txt manifest using OSV-SCALIBR.
 func PlanPythonManifest(ctx context.Context, root string, unit remediation.Unit, pypiURL string, httpClient *http.Client, enricherClient enricher.Enricher) ([]remediation.Update, error) {
 	if unit.Manager != "python" || !remediation.IsPythonRequirementsName(filepath.Base(unit.Manifest)) {
@@ -248,7 +333,7 @@ func PlanPythonManifest(ctx context.Context, root string, unit remediation.Unit,
 	if pypiURL == "" {
 		pypiURL = "https://pypi.org/simple"
 	}
-	safeClient, err := wrapRegistryHTTPClient(httpClient, pypiURL, "files.pythonhosted.org")
+	safeClient, err := wrapRegistryHTTPClient(httpClient, pypiURL, nil, "files.pythonhosted.org")
 	if err != nil {
 		return nil, err
 	}

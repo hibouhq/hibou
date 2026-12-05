@@ -462,7 +462,11 @@ func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadR
 
 func (s *Server) managedCheckout(ctx context.Context, repo *store.Repository, job *store.RemediationJob, scratch string) (*secretscan.ManifestCheckout, error) {
 	ctx, provider, live, err := s.managedLiveTarget(ctx, repo)
-	if err != nil || live.CloneURL == "" {
+	if err != nil {
+		return nil, permanentManaged(errors.New("managed immutable source unavailable"))
+	}
+	cloneURL, err := trustedCloneURL(provider, live.Owner, live.Name, live.CloneURL)
+	if err != nil {
 		return nil, permanentManaged(errors.New("managed immutable source unavailable"))
 	}
 	var token string
@@ -472,7 +476,7 @@ func (s *Server) managedCheckout(ctx context.Context, repo *store.Repository, jo
 			return nil, err
 		}
 	}
-	checkout, err := secretscan.CheckoutManifests(ctx, scratch, live.CloneURL, job.SourceRef, job.BaseSHA, token, remediation.IsInputPath)
+	checkout, err := secretscan.CheckoutManifests(ctx, scratch, cloneURL, job.SourceRef, job.BaseSHA, token, remediation.IsInputPath)
 	if err != nil {
 		return nil, err
 	}

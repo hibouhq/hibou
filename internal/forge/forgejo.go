@@ -43,12 +43,23 @@ func (f *Forgejo) CloneToken(context.Context, string, string) (string, error) {
 // CloneURL implements CloneURLProvider: Forgejo's apiURL is the web base
 // (request paths append /api/v1), so the clone URL derives directly from it.
 func (f *Forgejo) CloneURL(owner, name string) string {
-	owner = strings.TrimSpace(owner)
-	name = strings.TrimSpace(name)
-	if owner == "" || name == "" {
+	escOwner, ok := safeClonePathSegment(owner)
+	if !ok {
 		return ""
 	}
-	return f.apiURL + "/" + owner + "/" + name + ".git"
+	escName, ok := safeClonePathSegment(name)
+	if !ok {
+		return ""
+	}
+	return f.apiURL + "/" + escOwner + "/" + escName + ".git"
+}
+
+func safeClonePathSegment(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\\x00") {
+		return "", false
+	}
+	return url.PathEscape(s), true
 }
 
 func NewForgejo(apiURL, clientID, clientSecret, webhookSecret, token string) *Forgejo {
@@ -127,12 +138,16 @@ func (f *Forgejo) ListBranches(ctx context.Context, owner, repo string) ([]Branc
 }
 
 func (f *Forgejo) GetBranch(ctx context.Context, owner, repo, branch string) (*Branch, error) {
+	escapedBranch, err := escapeRefPath(branch)
+	if err != nil {
+		return nil, err
+	}
 	var payload forgejoBranch
 	path := fmt.Sprintf(
 		"/api/v1/repos/%s/%s/branches/%s",
 		url.PathEscape(owner),
 		url.PathEscape(repo),
-		url.PathEscape(branch),
+		escapedBranch,
 	)
 	if err := f.doJSON(ctx, http.MethodGet, path, nil, &payload); err != nil {
 		return nil, err

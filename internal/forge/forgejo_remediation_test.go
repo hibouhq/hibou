@@ -267,3 +267,24 @@ func TestForgejoRemediationSecurityAndPaginationGuards(t *testing.T) {
 		t.Fatal("expected InspectMaintenanceTarget to fail when total_commits is omitted")
 	}
 }
+
+func TestForgejoCloneURLAndEscapeRefPath(t *testing.T) {
+	fj := NewForgejo("https://forge.example", "", "", "", "tok")
+	if got := fj.CloneURL("my org", "my repo"); got != "https://forge.example/my%20org/my%20repo.git" {
+		t.Fatalf("CloneURL = %q", got)
+	}
+	for _, bad := range [][2]string{{"..", "repo"}, {"org", ".."}, {".", "repo"}, {"a/b", "repo"}, {"", "repo"}} {
+		if got := fj.CloneURL(bad[0], bad[1]); got != "" {
+			t.Errorf("CloneURL(%q, %q) = %q, want empty", bad[0], bad[1], got)
+		}
+	}
+
+	if got, err := escapeRefPath("release/1.0"); err != nil || got != "release/1.0" {
+		t.Fatalf("escapeRefPath(release/1.0) = %q, %v", got, err)
+	}
+	for _, bad := range []string{"", "..", "release/..", "release/.", "release//1.0", "release/a\\b", "release/a\x00b"} {
+		if got, err := escapeRefPath(bad); err == nil {
+			t.Errorf("escapeRefPath(%q) = %q, want error", bad, got)
+		}
+	}
+}

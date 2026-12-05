@@ -401,6 +401,10 @@ func (s *Server) handleRemediationPrepare(w http.ResponseWriter, r *http.Request
 	if target == "" {
 		target = live.DefaultBranch
 	}
+	if err := forge.ValidateMaintenanceRef(target); err != nil {
+		api.JSONError(w, http.StatusBadRequest, "invalid target branch")
+		return
+	}
 	head, err := provider.GetBranch(ctx, live.Owner, live.Name, target)
 	if err != nil || head == nil {
 		api.JSONError(w, http.StatusConflict, "select an existing target branch")

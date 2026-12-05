@@ -105,8 +105,7 @@ func (b MavenBackend) Generate(ctx context.Context, root string, u Unit) (UnitRe
 	if err := b.Validate(u); err != nil {
 		return UnitResult{}, err
 	}
-	manifestPath := filepath.Join(root, filepath.FromSlash(u.Manifest))
-	beforeRaw, err := os.ReadFile(manifestPath)
+	beforeRaw, err := readFileInRoot(root, u.Manifest)
 	if err != nil {
 		return UnitResult{}, err
 	}
@@ -196,7 +195,7 @@ func (b MavenBackend) Generate(ctx context.Context, root string, u Unit) (UnitRe
 			return UnitResult{}, err
 		}
 	}
-	afterRaw, err := os.ReadFile(manifestPath)
+	afterRaw, err := readFileInRoot(root, u.Manifest)
 	if err != nil {
 		return UnitResult{}, err
 	}
@@ -216,7 +215,7 @@ func (b MavenBackend) Verify(ctx context.Context, root string, u Unit, result Un
 	if err := b.Validate(u); err != nil {
 		return Verification{}, err
 	}
-	afterRaw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(u.Manifest)))
+	afterRaw, err := readFileInRoot(root, u.Manifest)
 	if err != nil {
 		return Verification{}, err
 	}

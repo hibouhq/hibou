@@ -279,14 +279,14 @@ seed_hibou_data() {
     HIBOU_FORGE_0_CLIENT_ID= \
     HIBOU_FORGE_0_CLIENT_SECRET= \
     HIBOU_FORGE_0_WEBHOOK_SECRET= \
-    "$TMPDIR_BASE/hibou-server" serve >/tmp/hibou-seed-real.log 2>&1 &
+    "$TMPDIR_BASE/hibou-server" serve >"$TMPDIR_BASE/hibou-seed-real.log" 2>&1 &
   HIBOU_PID=$!
 
   # Give the server a moment to crash if port is still busy
   sleep 1
   if ! kill -0 "$HIBOU_PID" 2>/dev/null; then
     echo "ERROR: Hibou failed to start. Log:" >&2
-    tail -5 /tmp/hibou-seed-real.log >&2
+    tail -5 "$TMPDIR_BASE/hibou-seed-real.log" >&2
     exit 1
   fi
 
@@ -298,10 +298,11 @@ seed_hibou_data() {
   # Fix provider for devtools org if seeded before the forgejo switch,
   # ensure k9s repo exists, fix default_branch, pre-create the Forgejo admin
   # user, and add all Forgejo users to orgs/teams so OAuth login sees them.
-  local forgejo_admin_id
+  local forgejo_admin_id forgejo_admin_user_sql
   forgejo_admin_id=$(curl -sf "$FORGEJO_URL/api/v1/user" \
     -u "$FORGEJO_ADMIN_USER:$FORGEJO_ADMIN_PASS" | \
     python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+  forgejo_admin_user_sql="${FORGEJO_ADMIN_USER//\'/\'\'}"
 
   docker compose exec -T postgres psql -U hibou -d hibou -tAc "
     UPDATE organizations SET provider = 'forgejo' WHERE slug = 'devtools' AND provider != 'forgejo';
@@ -316,7 +317,7 @@ seed_hibou_data() {
         AND org_id = (SELECT id FROM organizations WHERE slug = 'devtools');
     -- Pre-create the Forgejo admin user so org membership works before first OAuth login
     INSERT INTO users (email, display_name, provider, provider_id)
-      VALUES ('$FORGEJO_ADMIN_USER@hibou.local', '$FORGEJO_ADMIN_USER', 'forgejo', '$forgejo_admin_id')
+      VALUES ('${forgejo_admin_user_sql}@hibou.local', '${forgejo_admin_user_sql}', 'forgejo', '$forgejo_admin_id')
       ON CONFLICT (provider, provider_id) DO NOTHING;
     -- Add all Forgejo users to every org as admin (for dev convenience)
     INSERT INTO org_members (org_id, user_id, role)

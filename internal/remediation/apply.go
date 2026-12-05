@@ -63,7 +63,7 @@ func Apply(ctx context.Context, repository string, artifact Artifact) (*ApplyRes
 				return nil, fmt.Errorf("affected path %q has an unsafe parent", change.Path)
 			}
 		}
-		data, err := os.ReadFile(filepath.Join(repository, filepath.FromSlash(change.Path)))
+		data, err := readFileInRoot(repository, change.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -94,7 +94,7 @@ func Apply(ctx context.Context, repository string, artifact Artifact) (*ApplyRes
 		return nil, fmt.Errorf("apply outcome requires inspection; do not retry blindly: %w", err)
 	}
 	for _, change := range artifact.Changes {
-		data, err := os.ReadFile(filepath.Join(repository, filepath.FromSlash(change.Path)))
+		data, err := readFileInRoot(repository, change.Path)
 		if err != nil || digest(data) != change.After {
 			return nil, fmt.Errorf("apply outcome requires inspection for %q", change.Path)
 		}
@@ -154,7 +154,7 @@ func verifyPatchContents(ctx context.Context, source, home string, artifact Arti
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 != 0 || info.Size() > MaxFileBytes {
 			return nil, fmt.Errorf("artifact output %q is unsafe", change.Path)
 		}
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(change.Path)))
+		data, err := readFileInRoot(root, change.Path)
 		if err != nil || digest(data) != change.After {
 			return nil, fmt.Errorf("artifact output hash mismatch for %q", change.Path)
 		}

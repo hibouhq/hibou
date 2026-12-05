@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"deps.dev/util/resolve"
+	"deps.dev/util/semver"
 	"github.com/google/osv-scalibr/clients/datasource"
 	"github.com/google/osv-scalibr/clients/resolution"
 	purl "github.com/package-url/packageurl-go"
@@ -853,9 +854,22 @@ func pyPackageFromFilename(filename string) string {
 			}
 			return ""
 		}
-		// Sdist names are <pkg>-<version> where version begins with a digit.
-		for i := 0; i < len(stem)-1; i++ {
-			if stem[i] == '-' && stem[i+1] >= '0' && stem[i+1] <= '9' {
+		// Sdist names are <pkg>-<pep440-version>. Match the version suffix from
+		// the right so package names containing hyphen-digit segments (e.g.
+		// foo-2bar-1.0.0.tar.gz) are not truncated at the first -<digit>.
+		for i := len(stem) - 1; i > 0; i-- {
+			if stem[i] == '-' && i+1 < len(stem) && stem[i+1] >= '0' && stem[i+1] <= '9' {
+				candidate := stem[:i]
+				versionPart := stem[i+1:]
+				if pyPkgNameRE.MatchString(candidate) {
+					if _, err := semver.PyPI.Parse(versionPart); err == nil {
+						return candidate
+					}
+				}
+			}
+		}
+		for i := len(stem) - 1; i > 0; i-- {
+			if stem[i] == '-' && i+1 < len(stem) && stem[i+1] >= '0' && stem[i+1] <= '9' {
 				candidate := stem[:i]
 				if pyPkgNameRE.MatchString(candidate) {
 					return candidate

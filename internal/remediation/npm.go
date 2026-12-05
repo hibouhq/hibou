@@ -419,7 +419,7 @@ func (b NPMBackend) strictCheck(ctx context.Context, root string, u Unit) error 
 			}
 			return errors.New("npm verification requires a complete module boundary")
 		}
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+		data, err := readFileInRoot(root, file)
 		if err != nil {
 			return err
 		}
@@ -685,14 +685,19 @@ func replaceLockRootPackageJSON(lockData, encodedRoot []byte) ([]byte, bool) {
 }
 
 func readNPMProject(root string, u Unit, tool Tool) ([]npmPackage, error) {
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(u.Manifest)))
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer fsRoot.Close()
+	data, err := fsRoot.ReadFile(u.Manifest)
 	if err != nil {
 		return nil, err
 	}
 	files := map[string][]byte{u.Manifest: data}
 	for _, file := range u.RequiredFiles {
 		if toolchain.RuntimeFile(filepath.Base(file)) {
-			pin, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+			pin, err := fsRoot.ReadFile(file)
 			if err != nil {
 				return nil, err
 			}
@@ -702,7 +707,7 @@ func readNPMProject(root string, u Unit, tool Tool) ([]npmPackage, error) {
 	if err := toolchain.Check(files, u.Manifest, tool.RuntimeVersionOutput, tool.VersionOutput); err != nil {
 		return nil, err
 	}
-	lockData, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(u.Lockfile)))
+	lockData, err := fsRoot.ReadFile(u.Lockfile)
 	if err != nil {
 		return nil, err
 	}

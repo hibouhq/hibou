@@ -10,12 +10,18 @@ import (
 	"strings"
 )
 
-func escapeRefPath(ref string) string {
+func escapeRefPath(ref string) (string, error) {
+	if ref == "" {
+		return "", errors.New("empty ref")
+	}
 	parts := strings.Split(ref, "/")
 	for i, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "\\\x00") {
+			return "", fmt.Errorf("invalid ref segment %q", part)
+		}
 		parts[i] = url.PathEscape(part)
 	}
-	return strings.Join(parts, "/")
+	return strings.Join(parts, "/"), nil
 }
 
 // CheckRemediationPublication verifies that the configured Forgejo token can
@@ -141,7 +147,11 @@ func (f *Forgejo) PublishRemediation(ctx context.Context, owner, repo string, r 
 }
 
 func (f *Forgejo) getBranchIfExists(ctx context.Context, owner, repo, branch string) (*Branch, error) {
-	requestPath := fmt.Sprintf("/api/v1/repos/%s/%s/branches/%s", url.PathEscape(owner), url.PathEscape(repo), escapeRefPath(branch))
+	escapedBranch, err := escapeRefPath(branch)
+	if err != nil {
+		return nil, err
+	}
+	requestPath := fmt.Sprintf("/api/v1/repos/%s/%s/branches/%s", url.PathEscape(owner), url.PathEscape(repo), escapedBranch)
 	req, err := f.newRequest(ctx, http.MethodGet, requestPath, nil)
 	if err != nil {
 		return nil, err
@@ -268,7 +278,11 @@ func (f *Forgejo) confirmedMaintenanceTagSHA(ctx context.Context, prefix, tag, e
 	if !maintenanceCommitSHA.MatchString(expected) {
 		return "", errors.New("full pinned release SHA required")
 	}
-	req, err := f.newRequest(ctx, http.MethodGet, prefix+"/tags/"+escapeRefPath(tag), nil)
+	escapedTag, err := escapeRefPath(tag)
+	if err != nil {
+		return "", err
+	}
+	req, err := f.newRequest(ctx, http.MethodGet, prefix+"/tags/"+escapedTag, nil)
 	if err != nil {
 		return "", err
 	}

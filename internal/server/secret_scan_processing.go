@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -365,10 +366,39 @@ func (s *Server) resolveSecretScanTarget(ctx context.Context, provider forge.Pro
 			return secretScanTarget{}, err
 		}
 	}
-	if target.cloneURL == "" {
-		return secretScanTarget{}, fmt.Errorf("no clone url resolvable for repository %s", repo.Slug)
+	cloneURL, err := trustedCloneURL(provider, target.owner, target.name, target.cloneURL)
+	if err != nil {
+		return secretScanTarget{}, fmt.Errorf("resolve clone url for repository %s: %w", repo.Slug, err)
 	}
+	target.cloneURL = cloneURL
 	return target, nil
+}
+
+// trustedCloneURL derives the canonical clone URL from provider when it
+// implements forge.CloneURLProvider and verifies any candidate URL shares the
+// exact configured scheme and host (with no embedded credentials) before a
+// clone token is ever attached.
+func trustedCloneURL(provider forge.Provider, owner, name, candidate string) (string, error) {
+	if derivable, ok := provider.(forge.CloneURLProvider); ok {
+		derived := derivable.CloneURL(owner, name)
+		if derived == "" {
+			return "", errors.New("unable to derive trusted clone URL from forge provider")
+		}
+		if candidate != "" {
+			du, derr := url.Parse(derived)
+			cu, cerr := url.Parse(candidate)
+			if derr != nil || cerr != nil || cu.User != nil ||
+				!strings.EqualFold(du.Scheme, cu.Scheme) ||
+				!strings.EqualFold(du.Host, cu.Host) {
+				return "", fmt.Errorf("clone URL %q does not match trusted forge origin", candidate)
+			}
+		}
+		return derived, nil
+	}
+	if strings.TrimSpace(candidate) == "" {
+		return "", errors.New("repository has no clone URL")
+	}
+	return candidate, nil
 }
 
 func secretScanOwnerBound(org *store.Organization, repo *store.Repository, owner string) error {

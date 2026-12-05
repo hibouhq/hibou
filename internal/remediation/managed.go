@@ -458,9 +458,11 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 		switch unit.Manager {
 		case "maven", "python":
 			parseDeps := parsePythonRequirementsDeps
+			verifyManifest := verifyPythonManifestMutationOnlyDeps
 			var verifier Backend = PythonBackend{Match: backend.Match}
 			if unit.Manager == "maven" {
 				parseDeps = parseMavenPOMDeps
+				verifyManifest = verifyMavenManifestMutationOnlyDeps
 				verifier = MavenBackend{Match: backend.Match}
 			}
 			beforeDeps, err := parseDeps(blobs[unit.Manifest])
@@ -470,9 +472,12 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 			if err := writeCandidateFiles(); err != nil {
 				return err
 			}
-			afterRaw, err := os.ReadFile(filepath.Join(unitDir, filepath.FromSlash(unit.Manifest)))
+			afterRaw, err := readFileInRoot(unitDir, unit.Manifest)
 			if err != nil {
 				return err
+			}
+			if err := verifyManifest(blobs[unit.Manifest], afterRaw); err != nil {
+				return fmt.Errorf("independent verification of %s: %w", unit.ID, err)
 			}
 			afterDeps, err := parseDeps(afterRaw)
 			if err != nil {
@@ -496,6 +501,13 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 			}
 			if err := writeCandidateFiles(); err != nil {
 				return err
+			}
+			afterManifestRaw, err := readFileInRoot(unitDir, unit.Manifest)
+			if err != nil {
+				return err
+			}
+			if err := verifyNPMManifestMutationOnlyDeps(blobs[unit.Manifest], afterManifestRaw); err != nil {
+				return fmt.Errorf("independent verification of %s: %w", unit.ID, err)
 			}
 			after, err := readNPMProject(unitDir, unit, backend.Tool)
 			if err != nil {

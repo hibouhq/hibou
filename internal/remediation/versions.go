@@ -497,8 +497,12 @@ func BuildPackageVersionCandidates(
 			}
 		}
 		decision := m.Decision
+		reason := m.Reason
 		if decision == "" {
-			decision = "allow"
+			decision = "hold"
+			if reason == "" {
+				reason = "package policy evidence is unavailable"
+			}
 		}
 		out = append(out, PackageVersionCandidate{
 			Version:         entry.raw,
@@ -510,7 +514,7 @@ func BuildPackageVersionCandidates(
 			IntroducedIDs:   introducedIDs,
 			FixesSelected:   fixesSelected,
 			PolicyDecision:  decision,
-			PolicyReason:    m.Reason,
+			PolicyReason:    reason,
 			Recommended:     pkg.RecommendedVersion != "" && entry.raw == pkg.RecommendedVersion,
 		})
 		if entry.parsed.Compare(curParsed) > 0 && !entry.prerelease && decision == "allow" && fixesSelected {

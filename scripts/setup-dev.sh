@@ -292,7 +292,9 @@ print_credentials() {
   fi
 
   if ! grep -q "^HIBOU_FORGE_0_TYPE=" .env 2>/dev/null; then
-    cat >> .env <<FORGE_EOF
+    (
+      umask 077
+      cat >> .env <<FORGE_EOF
 
 # Local Hibou development mode
 HIBOU_DEVELOPMENT=true
@@ -306,8 +308,11 @@ HIBOU_FORGE_0_CLIENT_SECRET=$client_secret
 HIBOU_FORGE_0_WEBHOOK_SECRET=$WEBHOOK_SECRET
 HIBOU_FORGE_0_TOKEN=$SERVER_TOKEN
 FORGE_EOF
+      chmod 600 .env
+    )
     echo "    Forge config appended to .env"
   else
+    chmod 600 .env 2>/dev/null || true
     echo "    Forge config already in .env"
   fi
 }
@@ -365,17 +370,24 @@ print(json.dumps([{
 PY
 )
 
-  cat >> "$env_file" <<REM_EOF
+  local profiles_json_escaped
+  profiles_json_escaped="${profiles_json//\'/\'\\\'\'}"
+
+  (
+    umask 077
+    cat >> "$env_file" <<REM_EOF
 
 # Local managed remediation (zero-mock subprocess runner + loopback npm mirror)
 HIBOU_REMEDIATION_ENABLED=true
 HIBOU_REMEDIATION_NPM_REGISTRY=https://127.0.0.1:18443
 HIBOU_REMEDIATION_REGISTRY_CA_FILE="$workspace_dir/tmp/dev/remediation-tls/mirror-ca.pem"
-HIBOU_REMEDIATION_PROFILES='$profiles_json'
+HIBOU_REMEDIATION_PROFILES='$profiles_json_escaped'
 HIBOU_REMEDIATION_MAINTENANCE_BRANCH_ALLOWLIST=release/*,support/*
 HIBOU_WORKLOAD_RUNNER=local
 HIBOU_REMEDIATION_DEV_MIRROR=true
 REM_EOF
+    chmod 600 "$env_file"
+  )
   echo "    Local remediation config appended to .env"
 }
 
