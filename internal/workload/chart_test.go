@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -35,6 +36,45 @@ func chartValues() map[string]any {
 	}
 }
 
+// chartDirForTest returns the Helm chart path, staging a temporary copy with
+// stub subcharts when gitignored chart/hibou/charts/ has not been populated
+// (e.g. on a clean CI checkout before `helm dependency build`).
+func chartDirForTest(t *testing.T) string {
+	t.Helper()
+	src := filepath.Join("..", "..", "chart", "hibou")
+	if entries, err := os.ReadDir(filepath.Join(src, "charts")); err == nil && len(entries) > 0 {
+		return src
+	}
+	dst := filepath.Join(t.TempDir(), "hibou")
+	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+		t.Fatalf("copy chart for test: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dst, "Chart.yaml"))
+	if err != nil {
+		t.Fatalf("read Chart.yaml: %v", err)
+	}
+	var meta struct {
+		Dependencies []struct {
+			Name    string `yaml:"name"`
+			Version string `yaml:"version"`
+		} `yaml:"dependencies"`
+	}
+	if err := yaml.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse Chart.yaml: %v", err)
+	}
+	for _, dep := range meta.Dependencies {
+		depDir := filepath.Join(dst, "charts", dep.Name)
+		if err := os.MkdirAll(depDir, 0o755); err != nil {
+			t.Fatalf("mkdir stub subchart %s: %v", dep.Name, err)
+		}
+		stub := "apiVersion: v2\nname: " + dep.Name + "\nversion: " + dep.Version + "\n"
+		if err := os.WriteFile(filepath.Join(depDir, "Chart.yaml"), []byte(stub), 0o600); err != nil {
+			t.Fatalf("write stub subchart %s: %v", dep.Name, err)
+		}
+	}
+	return dst
+}
+
 func renderChart(t *testing.T, values map[string]any, version string) ([]byte, error) {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
@@ -45,7 +85,7 @@ func renderChart(t *testing.T, values map[string]any, version string) ([]byte, e
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(helm, "template", "security-test", filepath.Join("..", "..", "chart", "hibou"), "--namespace", "application", "--kube-version", version, "--values", "-")
+	cmd := exec.Command(helm, "template", "security-test", chartDirForTest(t), "--namespace", "application", "--kube-version", version, "--values", "-")
 	cmd.Stdin = bytes.NewReader(data)
 	return cmd.CombinedOutput()
 }
@@ -60,7 +100,7 @@ func lintChart(t *testing.T, values map[string]any) ([]byte, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(helm, "lint", filepath.Join("..", "..", "chart", "hibou"), "--namespace", "application", "--kube-version", "1.37.0", "--values", "-")
+	cmd := exec.Command(helm, "lint", chartDirForTest(t), "--namespace", "application", "--kube-version", "1.37.0", "--values", "-")
 	cmd.Stdin = bytes.NewReader(data)
 	return cmd.CombinedOutput()
 }
