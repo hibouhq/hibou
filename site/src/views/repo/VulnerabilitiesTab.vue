@@ -55,6 +55,15 @@
         <KeyRound class="h-3.5 w-3.5" />
         {{ secretScanRunning ? 'Queueing...' : lastSecretScanJob?.status === 'failed' ? 'Retry secret scan' : 'Scan secrets' }}
       </button>
+      <RouterLink
+        v-if="remediationAvailable && !route.query.snapshot"
+        :to="{ name: 'repo-remediation', params: { provider, slug, repoSlug }, query: activeBranch ? { branch: activeBranch } : undefined }"
+        class="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent transition hover:bg-accent/20"
+        title="Prepare a batched dependency remediation patch for this branch"
+      >
+        <Wrench class="h-3.5 w-3.5" />
+        Remediate
+      </RouterLink>
       <span
         v-if="secretScanMessage"
         class="text-xs text-emerald-300"
@@ -517,12 +526,12 @@
 
 <script setup lang="ts">
 import { createExploitedPreset } from '@/lib/exploitedPreset'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, inject, reactive, ref, watch, type Ref } from 'vue'
 import { type LocationQueryRaw, type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 
-import { Archive, Clock, EyeOff, Flame, KeyRound, TriangleAlert } from 'lucide-vue-next'
+import { Archive, Clock, EyeOff, Flame, KeyRound, TriangleAlert, Wrench } from 'lucide-vue-next'
 
-import { api, type FindingCWE, type AcceptanceReasonKind, type FindingAcceptance, type FindingDispute, type ScanRule, type SecretScanJob, type VexJustification, type Vulnerability, type VulnerabilityFacets } from '@/api/client'
+import { api, type FindingCWE, type AcceptanceReasonKind, type EnhancedRef, type FindingAcceptance, type FindingDispute, type Repository, type ScanRule, type SecretScanJob, type VexJustification, type Vulnerability, type VulnerabilityFacets } from '@/api/client'
 import FilterBar from '@/components/FilterBar.vue'
 import SearchPresetMenu from '@/components/SearchPresetMenu.vue'
 import FindingOriginBadge from '@/components/FindingOriginBadge.vue'
@@ -540,6 +549,7 @@ import { EXPLOITED_VALUES, riskFilterDefs } from '@/lib/riskFilters'
 import { appendBarToken, withHiddenDefaults } from '@/lib/filterBarQuery'
 import { triageMakesStatement, triageState, type TriageConfirmPayload } from '@/lib/triage'
 import { incidentsApi } from '@/api/incidents'
+import { remediationApi, remediationPath } from '@/api/remediation'
 import { sameFilterValues, sameListQueryState } from '@/lib/listQueryState'
 import { migrateRiskOnlyQuery, OPEN_RISK_MALWARE_QUERY } from '@/lib/openRiskPreset'
 import { barQueryText, barStateFromQuery, BUILTIN_FINDINGS_PRESETS } from '@/lib/searchPresets'
@@ -596,7 +606,37 @@ const secretScanStatusLine = computed(() => {
   }
 })
 
-watch([provider, slug, repoSlug], () => { void refreshSecretScanStatus() }, { immediate: true })
+const repo = inject<Ref<Repository | null>>('repo', ref(null))
+const refs = inject<Ref<EnhancedRef[]>>('refs', ref([]))
+const activeBranch = computed(() => {
+  const refName = typeof route.query.ref === 'string' && route.query.ref ? route.query.ref : undefined
+  if (!refName) return undefined
+  const match = refs.value.find((r) => r.name === refName)
+  if (match) return match.ref_type === 'branch' ? refName : undefined
+  if (repo.value?.default_branch && refName === repo.value.default_branch) return refName
+  return undefined
+})
+const remediationAvailable = ref(false)
+let remediationRequestID = 0
+
+async function refreshRemediationCapability() {
+  const reqID = ++remediationRequestID
+  if (!provider.value || !slug.value || !repoSlug.value) {
+    remediationAvailable.value = false
+    return
+  }
+  try {
+    const caps = await remediationApi.capabilities(remediationPath(provider.value, slug.value, repoSlug.value))
+    if (reqID === remediationRequestID) remediationAvailable.value = caps.available
+  } catch {
+    if (reqID === remediationRequestID) remediationAvailable.value = false
+  }
+}
+
+watch([provider, slug, repoSlug], () => {
+  void refreshSecretScanStatus()
+  void refreshRemediationCapability()
+}, { immediate: true })
 
 async function runSecretScan() {
   if (secretScanRunning.value) return

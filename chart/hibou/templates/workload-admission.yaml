@@ -1,0 +1,135 @@
+{{- if and .Values.managedRemediation.enabled .Values.workload.admission.create }}
+{{- $root := . }}
+{{- range $kind := list "Job" "Pod" }}
+{{- $spec := "object.spec" }}
+{{- $meta := "object.metadata" }}
+{{- if eq $kind "Job" }}
+{{- $spec = "object.spec.template.spec" }}
+{{- $meta = "object.spec.template.metadata" }}
+{{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "hibou.workloadController" $root }}-{{ $root.Release.Namespace }}-{{ lower $kind }}
+  labels:
+    {{- include "hibou.labels" $root | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [{{ if eq $kind "Job" }}"batch"{{ else }}""{{ end }}]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: [{{ if eq $kind "Job" }}"jobs"{{ else }}"pods", "pods/ephemeralcontainers"{{ end }}]
+  variables:
+    - name: p
+      expression: {{ $spec | quote }}
+    - name: m
+      expression: {{ $meta | quote }}
+    - name: c
+      expression: "variables.p.containers[0]"
+  validations:
+    - expression: >-
+        request.operation != 'UPDATE' || (object.spec == oldObject.spec && object.metadata.labels == oldObject.metadata.labels)
+      message: Workload specifications are immutable.
+    {{- if eq $kind "Job" }}
+    - expression: >-
+        (request.operation != 'CREATE' || request.userInfo.username == {{ printf "system:serviceaccount:%s:%s" $root.Release.Namespace (include "hibou.workloadController" $root) | toJson }}) &&
+        object.spec.backoffLimit == 0 && object.spec.parallelism == 1 && object.spec.completions == 1 &&
+        object.spec.activeDeadlineSeconds == {{ $root.Values.workload.deadlineSeconds }} &&
+        object.spec.ttlSecondsAfterFinished == 300 &&
+        (!has(object.spec.suspend) || !object.spec.suspend) &&
+        object.metadata.name == 'hibou-' + variables.m.labels['workload.hibou.dev/attempt'] &&
+        object.metadata.labels['workload.hibou.dev/attempt'] == variables.m.labels['workload.hibou.dev/attempt'] &&
+        object.metadata.labels['workload.hibou.dev/fence'] == variables.m.labels['workload.hibou.dev/fence']
+      message: Only single-attempt remediation Jobs created by the controller are permitted.
+    {{- else }}
+    - expression: >-
+        has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1 &&
+        object.metadata.ownerReferences[0].kind == 'Job' && object.metadata.ownerReferences[0].controller &&
+        object.metadata.ownerReferences[0].name == 'hibou-' + variables.m.labels['workload.hibou.dev/attempt'] &&
+        size(object.metadata.ownerReferences[0].uid) > 0
+      message: Workload Pods require a single Job controller owner.
+    {{- end }}
+    - expression: >-
+        has(variables.m.labels) &&
+        variables.m.labels['workload.hibou.dev/class'] == 'remediation' &&
+        variables.m.labels['workload.hibou.dev/attempt'].matches('^[a-f0-9]{32}$') &&
+        variables.m.labels['workload.hibou.dev/fence'].matches('^[a-f0-9]{40}$') &&
+        variables.m.labels['workload.hibou.dev/controller'] == {{ printf "%s/%s/%s" $root.Release.Namespace (include "hibou.workloadNamespace" $root) (include "hibou.workloadServiceAccount" $root) | sha256sum | trunc 40 | toJson }} &&
+        has(variables.p.hostUsers) && !variables.p.hostUsers &&
+        (!has(variables.p.hostNetwork) || !variables.p.hostNetwork) &&
+        (!has(variables.p.hostPID) || !variables.p.hostPID) &&
+        (!has(variables.p.hostIPC) || !variables.p.hostIPC) &&
+        has(variables.p.automountServiceAccountToken) && !variables.p.automountServiceAccountToken &&
+        variables.p.serviceAccountName == {{ include "hibou.workloadServiceAccount" $root | toJson }} &&
+        variables.p.runtimeClassName == {{ $root.Values.workload.runtimeClassName | toJson }} &&
+        variables.p.restartPolicy == 'Never' &&
+        variables.p.activeDeadlineSeconds == {{ $root.Values.workload.deadlineSeconds }} &&
+        variables.p.terminationGracePeriodSeconds == 10 &&
+        has(variables.p.enableServiceLinks) && !variables.p.enableServiceLinks
+      message: Isolated user-namespace Pods running on the qualified RuntimeClass are required.
+    - expression: >-
+        variables.p.securityContext.runAsNonRoot &&
+        variables.p.securityContext.runAsUser == 65532 &&
+        variables.p.securityContext.runAsGroup == 65532 &&
+        variables.p.securityContext.fsGroup == 65532 &&
+        variables.p.securityContext.seccompProfile.type == 'RuntimeDefault' &&
+        size(variables.p.containers) == 1 &&
+        (!has(variables.p.initContainers) || size(variables.p.initContainers) == 0) &&
+        (!has(variables.p.ephemeralContainers) || size(variables.p.ephemeralContainers) == 0) &&
+        {{- if eq (len $root.Values.workload.imagePullSecrets) 0 }}
+        (!has(variables.p.imagePullSecrets) || size(variables.p.imagePullSecrets) == 0) &&
+        {{- else }}
+        has(variables.p.imagePullSecrets) && size(variables.p.imagePullSecrets) == {{ len $root.Values.workload.imagePullSecrets }} &&
+        {{- range $index, $secret := $root.Values.workload.imagePullSecrets }}
+        variables.p.imagePullSecrets[{{ $index }}].name == {{ $secret.name | toJson }} &&
+        {{- end }}
+        {{- end }}
+        variables.c.name == 'workload' &&
+        variables.c.image in {{ include "hibou.workloadImages" $root }} &&
+        variables.c.command == ['/usr/local/bin/hibou', 'workload-execute'] &&
+        (!has(variables.c.args) || size(variables.c.args) == 0) &&
+        variables.c.workingDir == '/scratch' &&
+        (!has(variables.c.envFrom) || size(variables.c.envFrom) == 0) &&
+        has(variables.c.securityContext.allowPrivilegeEscalation) && !variables.c.securityContext.allowPrivilegeEscalation &&
+        variables.c.securityContext.readOnlyRootFilesystem &&
+        (!has(variables.c.securityContext.privileged) || !variables.c.securityContext.privileged) &&
+        variables.c.securityContext.capabilities.drop == ['ALL']
+      message: Only the hardened, pinned single remediation launcher container is allowed.
+    - expression: >-
+        size(variables.p.volumes) == 1 && variables.p.volumes[0].name == 'scratch' &&
+        has(variables.p.volumes[0].emptyDir) &&
+        quantity(string(variables.p.volumes[0].emptyDir.sizeLimit)) == quantity({{ index $root.Values.workload.job.resources.requests "ephemeral-storage" | toString | toJson }}) &&
+        size(variables.c.volumeMounts) == 1 && variables.c.volumeMounts[0].name == 'scratch' && variables.c.volumeMounts[0].mountPath == '/scratch' &&
+        size(variables.c.env) == 4 &&
+        variables.c.env[0].name == 'HIBOU_WORKLOAD_URL' &&
+        variables.c.env[0].value == {{ printf "%s/v1/workloads/" (include "hibou.workloadBrokerURL" $root) | toJson }} + variables.m.labels['workload.hibou.dev/attempt'] &&
+        variables.c.env[1].name == 'HIBOU_WORKLOAD_TOKEN' && variables.c.env[1].value.matches('^[a-f0-9]{64}$') &&
+        variables.c.env[2].name == 'HIBOU_WORKLOAD_CA' && variables.c.env[2].value == {{ $root.Values.workload.caBundle | toJson }} &&
+        variables.c.env[3].name == 'HIBOU_WORKLOAD_POD_UID' && variables.c.env[3].valueFrom.fieldRef.fieldPath == 'metadata.uid' &&
+        size(variables.c.resources.requests) == 3 && size(variables.c.resources.limits) == 3 &&
+        quantity(string(variables.c.resources.requests['cpu'])) == quantity({{ $root.Values.workload.job.resources.requests.cpu | toString | toJson }}) &&
+        quantity(string(variables.c.resources.requests['memory'])) == quantity({{ $root.Values.workload.job.resources.requests.memory | toString | toJson }}) &&
+        quantity(string(variables.c.resources.requests['ephemeral-storage'])) == quantity({{ index $root.Values.workload.job.resources.requests "ephemeral-storage" | toString | toJson }}) &&
+        quantity(string(variables.c.resources.limits['cpu'])) == quantity({{ $root.Values.workload.job.resources.limits.cpu | toString | toJson }}) &&
+        quantity(string(variables.c.resources.limits['memory'])) == quantity({{ $root.Values.workload.job.resources.limits.memory | toString | toJson }}) &&
+        quantity(string(variables.c.resources.limits['ephemeral-storage'])) == quantity({{ index $root.Values.workload.job.resources.limits "ephemeral-storage" | toString | toJson }})
+      message: Scoped /scratch storage, broker env, and resource bounds are mandatory.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "hibou.workloadController" $root }}-{{ $root.Release.Namespace }}-{{ lower $kind }}
+  labels:
+    {{- include "hibou.labels" $root | nindent 4 }}
+spec:
+  policyName: {{ include "hibou.workloadController" $root }}-{{ $root.Release.Namespace }}-{{ lower $kind }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ include "hibou.workloadNamespace" $root | quote }}
+{{- end }}
+{{- end }}

@@ -210,16 +210,19 @@ func appendUniqueRepositories(target []Repository, repositories []Repository, se
 // CloneURL implements CloneURLProvider without an API call: github.com's web
 // host is fixed, and a GHES web host is the API URL minus its /api/v3 suffix.
 func (g *GitHub) CloneURL(owner, name string) string {
-	owner = strings.TrimSpace(owner)
-	name = strings.TrimSpace(name)
-	if owner == "" || name == "" {
+	escOwner, ok := safeClonePathSegment(owner)
+	if !ok {
+		return ""
+	}
+	escName, ok := safeClonePathSegment(name)
+	if !ok {
 		return ""
 	}
 	base := "https://github.com"
 	if g.apiURL != "" && g.apiURL != defaultGitHubAPIURL {
 		base = strings.TrimSuffix(strings.TrimRight(g.apiURL, "/"), "/api/v3")
 	}
-	return base + "/" + owner + "/" + name + ".git"
+	return base + "/" + escOwner + "/" + escName + ".git"
 }
 
 func (g *GitHub) GetRepository(ctx context.Context, owner, name string) (*Repository, error) {

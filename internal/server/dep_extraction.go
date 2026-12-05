@@ -187,11 +187,13 @@ func (s *Server) executeDepExtractionJob(ctx context.Context, job *store.DepExtr
 		if live.Archived {
 			return nil, errors.New("repository was archived after SCA enrollment")
 		}
-		if live.CloneURL == "" {
-			return nil, errors.New("verified repository has no clone URL")
-		}
 		target.owner, target.name, target.cloneURL = live.Owner, live.Name, live.CloneURL
 	}
+	cloneURL, err := trustedCloneURL(provider, target.owner, target.name, target.cloneURL)
+	if err != nil {
+		return nil, fmt.Errorf("verified repository clone URL rejected: %w", err)
+	}
+	target.cloneURL = cloneURL
 	var token string
 	if auth, ok := provider.(forge.CloneAuthProvider); ok {
 		token, err = auth.CloneToken(ctx, target.owner, target.name)

@@ -1,0 +1,35 @@
+{{- include "hibou.validateWorkload" . -}}
+{{- if .Values.managedRemediation.enabled }}
+{{- if .Values.workload.namespace.create }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "hibou.workloadNamespace" . }}
+  labels:
+    {{- include "hibou.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.33
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.33
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.33
+---
+{{- end }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "hibou.workloadServiceAccount" . }}
+  namespace: {{ include "hibou.workloadNamespace" . }}
+  labels:
+    {{- include "hibou.labels" . | nindent 4 }}
+spec:
+  hard:
+    count/jobs.batch: {{ .Values.workload.quota.jobs | quote }}
+    pods: {{ .Values.workload.quota.pods | quote }}
+    requests.cpu: {{ include "hibou.multiplyQty" (dict "qty" .Values.workload.job.resources.requests.cpu "factor" .Values.workload.quota.pods) | quote }}
+    limits.cpu: {{ include "hibou.multiplyQty" (dict "qty" .Values.workload.job.resources.limits.cpu "factor" .Values.workload.quota.pods) | quote }}
+    requests.memory: {{ include "hibou.multiplyQty" (dict "qty" .Values.workload.job.resources.requests.memory "factor" .Values.workload.quota.pods) | quote }}
+    limits.memory: {{ include "hibou.multiplyQty" (dict "qty" .Values.workload.job.resources.limits.memory "factor" .Values.workload.quota.pods) | quote }}
+    requests.ephemeral-storage: {{ include "hibou.multiplyQty" (dict "qty" (index .Values.workload.job.resources.requests "ephemeral-storage") "factor" .Values.workload.quota.pods) | quote }}
+    limits.ephemeral-storage: {{ include "hibou.multiplyQty" (dict "qty" (index .Values.workload.job.resources.limits "ephemeral-storage") "factor" .Values.workload.quota.pods) | quote }}
+{{- end }}

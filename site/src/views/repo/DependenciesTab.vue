@@ -9,15 +9,26 @@
           :components="components.length"
           :findings="components.reduce((total, component) => total + component.vuln_count, 0)"
         />
-        <button
-          v-if="canManage && !selectedSnapshot && needsDependencyExtraction(extraction?.sca, components.length)"
-          type="button"
-          class="rounded-lg border border-accent/40 px-3 py-1.5 text-xs font-medium text-accent disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="repo?.slug !== repoSlug || extracting || extractionPending || extraction?.enabled === false || !canEnableSca(repo?.status, extraction?.sca)"
-          @click="requestExtraction"
-        >
-          {{ extracting ? 'Requesting…' : scaAction(true, extraction?.sca) }}
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <RouterLink
+            v-if="remediationAvailable && !selectedSnapshot"
+            :to="{ name: 'repo-remediation', params: { provider, slug, repoSlug }, query: activeBranch ? { branch: activeBranch } : undefined }"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent transition hover:bg-accent/20"
+            title="Prepare a batched dependency remediation patch for this branch"
+          >
+            <Wrench class="h-3.5 w-3.5" />
+            Remediate
+          </RouterLink>
+          <button
+            v-if="canManage && !selectedSnapshot && needsDependencyExtraction(extraction?.sca, components.length)"
+            type="button"
+            class="rounded-lg border border-accent/40 px-3 py-1.5 text-xs font-medium text-accent disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="repo?.slug !== repoSlug || extracting || extractionPending || extraction?.enabled === false || !canEnableSca(repo?.status, extraction?.sca)"
+            @click="requestExtraction"
+          >
+            {{ extracting ? 'Requesting…' : scaAction(true, extraction?.sca) }}
+          </button>
+        </div>
       </div>
       <p
         v-if="!canManage && !selectedSnapshot && needsDependencyExtraction(extraction?.sca, components.length)"
@@ -592,11 +603,12 @@
 </template>
 
 <script setup lang="ts">
-import { Archive, Clock, EyeOff, RefreshCw, ShieldCheck, ShieldOff, TriangleAlert, Workflow } from 'lucide-vue-next'
+import { Archive, Clock, EyeOff, RefreshCw, ShieldCheck, ShieldOff, TriangleAlert, Workflow, Wrench } from 'lucide-vue-next'
 import { computed, inject, onUnmounted, ref, watch, type Ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
-import { api, type ComponentGraph, type ComponentGraphNode, type ComponentWithVulns, type DepExtractionStatus, type Repository, type ShippingInfo } from '@/api/client'
+import { api, type ComponentGraph, type ComponentGraphNode, type ComponentWithVulns, type DepExtractionStatus, type EnhancedRef, type Repository, type ShippingInfo } from '@/api/client'
+import { remediationApi, remediationPath } from '@/api/remediation'
 import ScaStatus from '@/components/ScaStatus.vue'
 import { inventoryProvenanceTitle } from '@/lib/componentProvenance'
 import { canEnableSca, hasInventory, inventoryKnownCount, needsDependencyExtraction, scaAction, scaAssessed, scaErrorMessage, scaKnownCount, scaLabel, scaPending, scaResultCoverage } from '@/lib/sca'
@@ -622,6 +634,15 @@ const repoSlug = computed(() => route.params.repoSlug as string)
 const selectedRef = computed(() => typeof route.query.ref === 'string' ? route.query.ref : undefined)
 const selectedSnapshot = computed(() => typeof route.query.snapshot === 'string' ? route.query.snapshot : undefined)
 const repo = inject<Ref<Repository | null>>('repo', ref(null))
+const refs = inject<Ref<EnhancedRef[]>>('refs', ref([]))
+const activeBranch = computed(() => {
+  const refName = selectedRef.value
+  if (!refName) return undefined
+  const match = refs.value.find((r) => r.name === refName)
+  if (match) return match.ref_type === 'branch' ? refName : undefined
+  if (repo.value?.default_branch && refName === repo.value.default_branch) return refName
+  return undefined
+})
 const orgStore = useOrgStore()
 const canManage = computed(() => orgStore.currentOrg?.provider === provider.value && orgStore.currentOrg?.slug === slug.value && orgStore.currentOrg?.role === 'admin')
 const scope = computed(() => `${provider.value}/${slug.value}/${repoSlug.value}/${selectedRef.value ?? ''}/${selectedSnapshot.value ?? ''}`)
@@ -630,6 +651,22 @@ let loadRequest = 0
 let extractionRequest = 0
 let extractionPolls = 0
 let disposed = false
+const remediationAvailable = ref(false)
+let remediationRequestID = 0
+
+async function refreshRemediationCapability() {
+  const reqID = ++remediationRequestID
+  if (!provider.value || !slug.value || !repoSlug.value) {
+    remediationAvailable.value = false
+    return
+  }
+  try {
+    const caps = await remediationApi.capabilities(remediationPath(provider.value, slug.value, repoSlug.value))
+    if (!disposed && reqID === remediationRequestID) remediationAvailable.value = caps.available
+  } catch {
+    if (!disposed && reqID === remediationRequestID) remediationAvailable.value = false
+  }
+}
 
 const components = ref<ComponentWithVulns[]>([])
 // Built-in extraction state for an empty ref (ADR-045 §4.1.1), polled while
@@ -1140,6 +1177,10 @@ watch(
   },
   { immediate: true },
 )
+
+watch([provider, slug, repoSlug], () => {
+  void refreshRemediationCapability()
+}, { immediate: true })
 
 // The component modal is deep-linkable (?component=<purl>) so the findings
 // view, PR comments and search can land on it open.

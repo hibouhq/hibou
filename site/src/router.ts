@@ -61,6 +61,7 @@ const router = createRouter({
                 { path: 'integrations', name: 'org-settings-integrations', component: () => import('@/views/org/settings/IntegrationsSettings.vue') },
                 { path: 'notifications', name: 'org-settings-notifications', component: () => import('@/views/org/settings/NotificationsSettings.vue') },
                 { path: 'incidents', name: 'org-settings-incidents', component: () => import('@/views/org/settings/IncidentSettings.vue') },
+                { path: 'remediation', name: 'org-settings-remediation', component: () => import('@/views/org/settings/RemediationSettings.vue') },
                 { path: 'audit', name: 'org-settings-audit', component: () => import('@/views/org/settings/AuditSettings.vue') },
               ],
             },
@@ -127,6 +128,11 @@ const router = createRouter({
               path: 'releases',
               name: 'repo-releases',
               component: () => import('@/views/repo/ReleasesTab.vue'),
+            },
+            {
+              path: 'remediation',
+              name: 'repo-remediation',
+              component: () => import('@/views/repo/RemediationView.vue'),
             },
             {
               // The organization's incident list narrowed to this repository (ADR-053).

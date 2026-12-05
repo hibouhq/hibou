@@ -113,7 +113,7 @@ npm --prefix site install
 make dev-local
 ```
 
-This starts PostgreSQL and Trivy, then the API and Vite frontend. Open **http://localhost:3000** and select **Dev Login**. The API listens on **http://localhost:8585**. Database migrations run automatically when the server starts.
+This starts PostgreSQL and Trivy, then the API and Vite frontend. Open **http://localhost:8586** and select **Dev Login**. The API listens on **http://localhost:8585**. Database migrations run automatically when the server starts.
 
 To populate the local instance with example snapshots, findings, coverage, and pull requests, run `make seed` in a second terminal once PostgreSQL is ready.
 

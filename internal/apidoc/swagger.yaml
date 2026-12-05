@@ -1,5 +1,23 @@
 basePath: /api/v1
 definitions:
+  advisorydb.Range:
+    properties:
+      ecosystem:
+        type: string
+      fixed:
+        type: string
+      introduced:
+        type: string
+      last_affected:
+        type: string
+      package:
+        type: string
+      release:
+        description: |-
+          Release scopes a distribution range (ADR-038); empty for language
+          ecosystems.
+        type: string
+    type: object
   api.Error:
     properties:
       code:
@@ -635,6 +653,47 @@ definitions:
     - ConfinementInfo
     - ConfinementWarning
     - ConfinementError
+  forge.MaintenanceCreated:
+    properties:
+      created:
+        type: boolean
+      reconciled:
+        type: boolean
+      source_sha:
+        type: string
+      source_tag:
+        type: string
+      target_branch:
+        type: string
+    type: object
+  forge.MaintenanceEvidence:
+    properties:
+      exists:
+        type: boolean
+      head_sha:
+        type: string
+      source_ancestor:
+        type: boolean
+      source_sha:
+        type: string
+      source_tag:
+        type: string
+      tag_confirmed:
+        type: boolean
+      tag_sha:
+        type: string
+      target_branch:
+        type: string
+    type: object
+  forge.PullRequest:
+    properties:
+      html_url:
+        type: string
+      number:
+        type: integer
+      title:
+        type: string
+    type: object
   incident.Regime:
     properties:
       label:
@@ -679,6 +738,191 @@ definitions:
       slug:
         type: string
       status:
+        type: string
+    type: object
+  remediation.Change:
+    properties:
+      after_sha256:
+        type: string
+      before_sha256:
+        type: string
+      path:
+        type: string
+    type: object
+  remediation.DirectPackage:
+    properties:
+      advisories:
+        items:
+          $ref: '#/definitions/remediation.PackageAdvisory'
+        type: array
+      can_select_version:
+        type: boolean
+      declared:
+        type: string
+      min_safe_version:
+        type: string
+      name:
+        type: string
+      recommendation_fetched_at:
+        type: string
+      recommended_version:
+        type: string
+      version:
+        type: string
+    type: object
+  remediation.ManagedModule:
+    properties:
+      manifest:
+        type: string
+      unavailable:
+        type: string
+      unit:
+        $ref: '#/definitions/remediation.Unit'
+    type: object
+  remediation.PackageAdvisory:
+    properties:
+      cvss_score:
+        type: number
+      fixed_versions:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+      is_malware:
+        type: boolean
+      severity:
+        type: string
+      title:
+        type: string
+      via:
+        type: string
+    type: object
+  remediation.PackageVersionCandidate:
+    properties:
+      bump:
+        description: '"current" | "patch" | "minor" | "major"'
+        type: string
+      fixes_selected:
+        type: boolean
+      introduced_ids:
+        items:
+          type: string
+        type: array
+      introduced_vulns:
+        type: integer
+      minimal_fix:
+        type: boolean
+      policy_decision:
+        description: '"allow" | "hold" | "deny"'
+        type: string
+      policy_reason:
+        type: string
+      prerelease:
+        type: boolean
+      recommended:
+        type: boolean
+      remaining_ids:
+        items:
+          type: string
+        type: array
+      remaining_vulns:
+        type: integer
+      version:
+        type: string
+    type: object
+  remediation.Unit:
+    properties:
+      advisories:
+        items:
+          $ref: '#/definitions/remediation.PackageAdvisory'
+        type: array
+      direct_packages:
+        items:
+          $ref: '#/definitions/remediation.DirectPackage'
+        type: array
+      id:
+        type: string
+      input_sha256:
+        additionalProperties:
+          type: string
+        description: |-
+          InputSHA256 binds discovery to the committed file set, including files
+          whose absence influences manager detection.
+        type: object
+      lockfile:
+        type: string
+      manager:
+        type: string
+      manifest:
+        type: string
+      required_files:
+        items:
+          type: string
+        type: array
+      toolchain:
+        $ref: '#/definitions/toolchain.Selection'
+      upgrade_level:
+        type: string
+      version_targets:
+        items:
+          $ref: '#/definitions/remediation.VersionTarget'
+        type: array
+      vulns:
+        items:
+          type: string
+        type: array
+      writable_files:
+        items:
+          type: string
+        type: array
+    type: object
+  remediation.UnitResult:
+    properties:
+      id:
+        type: string
+      requested_targets:
+        items:
+          $ref: '#/definitions/remediation.VersionTarget'
+        type: array
+      toolchain:
+        $ref: '#/definitions/toolchain.Selection'
+      updates:
+        items:
+          $ref: '#/definitions/remediation.Update'
+        type: array
+    type: object
+  remediation.Update:
+    properties:
+      from:
+        type: string
+      name:
+        type: string
+      to:
+        type: string
+    type: object
+  remediation.Verification:
+    properties:
+      dependency_files_consistent:
+        description: All three are mandatory. Build/test execution is deliberately
+          separate.
+        type: boolean
+      no_introduced_vulns:
+        type: boolean
+      selected_vulns_addressed:
+        type: boolean
+    type: object
+  remediation.VersionTarget:
+    properties:
+      allow_partial:
+        type: boolean
+      allow_prerelease:
+        type: boolean
+      mode:
+        type: string
+      name:
+        type: string
+      version:
         type: string
     type: object
   sbom.ComponentDelta:
@@ -981,6 +1225,200 @@ definitions:
       state:
         type: string
     type: object
+  server.ManagedMaintenanceCreateRequest:
+    properties:
+      mapping_id:
+        type: string
+      release_id:
+        type: string
+      source_sha:
+        type: string
+      source_tag:
+        type: string
+      target_branch:
+        type: string
+    type: object
+  server.ManagedMaintenanceSettingsResponse:
+    properties:
+      branch_pr_consent:
+        type: boolean
+      can_configure:
+        type: boolean
+      creation_available:
+        type: boolean
+      creation_reason:
+        type: string
+      settings:
+        $ref: '#/definitions/server.managedMaintenanceSettings'
+    type: object
+  server.ManagedMaintenanceSuggestionsResponse:
+    properties:
+      creation_reason:
+        type: string
+      reason:
+        type: string
+      source:
+        $ref: '#/definitions/server.managedReleaseSource'
+      suggestions:
+        items:
+          $ref: '#/definitions/server.managedMaintenanceSuggestion'
+        type: array
+    type: object
+  server.ManagedRemediationArtifactResponse:
+    properties:
+      base_sha:
+        type: string
+      changes:
+        items:
+          $ref: '#/definitions/remediation.Change'
+        type: array
+      patch:
+        type: string
+        x-nullable: true
+      sha256:
+        type: string
+      units:
+        items:
+          $ref: '#/definitions/remediation.UnitResult'
+        type: array
+      verification:
+        items:
+          $ref: '#/definitions/remediation.Verification'
+        type: array
+    type: object
+  server.ManagedRemediationCancelResponse:
+    properties:
+      state:
+        enum:
+        - cancelled
+        type: string
+    type: object
+  server.ManagedRemediationCapabilitiesResponse:
+    properties:
+      available:
+        type: boolean
+      can_consent:
+        type: boolean
+      can_generate:
+        type: boolean
+      generation_reason:
+        type: string
+      limits:
+        items:
+          type: string
+        type: array
+      maintenance_creation_available:
+        type: boolean
+      maintenance_creation_reason:
+        type: string
+      profile:
+        type: string
+      publication_available:
+        type: boolean
+      publication_reason:
+        type: string
+      reason:
+        type: string
+      target_suggestions_reason:
+        type: string
+      target_suggestions_url:
+        type: string
+    type: object
+  server.ManagedRemediationConsent:
+    properties:
+      enabled:
+        type: boolean
+    type: object
+  server.ManagedRemediationGenerateRequest:
+    properties:
+      revision:
+        type: integer
+      units:
+        items:
+          $ref: '#/definitions/server.managedSelection'
+        type: array
+    type: object
+  server.ManagedRemediationJobResponse:
+    properties:
+      base_sha:
+        type: string
+      error:
+        type: string
+      expires_at:
+        type: string
+      id:
+        type: string
+      repo_id:
+        type: string
+      result:
+        $ref: '#/definitions/server.ManagedRemediationResultResponse'
+      revision:
+        type: integer
+      source_ref:
+        type: string
+      state:
+        enum:
+        - queued_prepare
+        - preparing
+        - awaiting_selection
+        - queued_generate
+        - generating
+        - ready
+        - failed
+        - cancelled
+        - expired
+        type: string
+      target_branch:
+        type: string
+    type: object
+  server.ManagedRemediationPrepareRequest:
+    properties:
+      expected_head_sha:
+        type: string
+      maintenance_target:
+        type: boolean
+      release_id:
+        type: string
+      target_branch:
+        type: string
+      vulns:
+        items:
+          type: string
+        type: array
+    type: object
+  server.ManagedRemediationResultResponse:
+    properties:
+      artifact:
+        $ref: '#/definitions/server.ManagedRemediationArtifactResponse'
+      error:
+        type: string
+      modules:
+        items:
+          $ref: '#/definitions/remediation.ManagedModule'
+        type: array
+      unavailable:
+        type: string
+    type: object
+  server.ManagedRemediationRevisionRequest:
+    properties:
+      revision:
+        type: integer
+    type: object
+  server.ManagedRemediationVersionsResponse:
+    properties:
+      current:
+        type: string
+      package:
+        type: string
+      unit:
+        type: string
+      versions:
+        items:
+          $ref: '#/definitions/remediation.PackageVersionCandidate'
+        type: array
+      warning:
+        type: string
+    type: object
   server.addReleaseClientRequest:
     properties:
       client_slug:
@@ -992,6 +1430,11 @@ definitions:
     type: object
   server.advisoryMatchRequest:
     properties:
+      include_ranges:
+        description: |-
+          Remediation needs the complete affected intervals, not a guessed target
+          based on the first fixed boundary.
+        type: boolean
       purls:
         items:
           type: string
@@ -2596,8 +3039,65 @@ definitions:
         - $ref: '#/definitions/storageusage.Sample'
         description: Sample is null until the sampler's first pass has completed.
     type: object
+  server.managedMaintenanceMapping:
+    properties:
+      id:
+        type: string
+      tag_pattern:
+        type: string
+      target_template:
+        type: string
+    type: object
+  server.managedMaintenanceSettings:
+    properties:
+      allow_creation:
+        type: boolean
+      mappings:
+        items:
+          $ref: '#/definitions/server.managedMaintenanceMapping'
+        type: array
+    type: object
+  server.managedMaintenanceSuggestion:
+    properties:
+      can_create:
+        type: boolean
+      evidence:
+        $ref: '#/definitions/forge.MaintenanceEvidence'
+      mapping:
+        $ref: '#/definitions/server.managedMaintenanceMapping'
+      reason:
+        type: string
+      target_branch:
+        type: string
+    type: object
+  server.managedReleaseSource:
+    properties:
+      release_id:
+        type: string
+      sha:
+        type: string
+      tag:
+        type: string
+      version:
+        type: string
+    type: object
+  server.managedSelection:
+    properties:
+      id:
+        type: string
+      upgrade_level:
+        type: string
+      version_targets:
+        items:
+          $ref: '#/definitions/remediation.VersionTarget'
+        type: array
+    type: object
   server.matchedAdvisoryResponse:
     properties:
+      affected_ranges:
+        items:
+          $ref: '#/definitions/advisorydb.Range'
+        type: array
       canonical_id:
         type: string
       cvss:
@@ -3105,6 +3605,8 @@ definitions:
           Decision is the package policy's verdict (allow, hold, deny) with
           its reason, when the policy evaluator is configured.
         type: string
+      private_namespace:
+        type: boolean
       purl:
         type: string
       reason:
@@ -5130,6 +5632,21 @@ definitions:
       created_at:
         type: string
       reason:
+        type: string
+    type: object
+  toolchain.Selection:
+    properties:
+      fingerprint:
+        type: string
+      id:
+        type: string
+      input_sha256:
+        additionalProperties:
+          type: string
+        type: object
+      node_version:
+        type: string
+      npm_version:
         type: string
     type: object
   uuid.NullUUID:
@@ -8784,6 +9301,181 @@ paths:
       summary: Update quality gate
       tags:
       - quality-gates
+  /orgs/{provider}/{slug}/remediation/consent:
+    put:
+      consumes:
+      - application/json
+      description: Updates explicit organization-wide consent required before publishing
+        remediation pull requests or maintenance branches.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Explicit consent state
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/server.ManagedRemediationConsent'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedRemediationConsent'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Set organization managed remediation consent
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/remediation/maintenance-settings:
+    get:
+      description: Reads organization release-tag to maintenance-branch mappings and
+        current creation readiness.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedMaintenanceSettingsResponse'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Get explicit release-line maintenance mappings
+      tags:
+      - remediation
+    put:
+      consumes:
+      - application/json
+      description: Saves up to 50 explicit tag glob patterns and safe branch templates
+        for organization maintenance branches.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Organization maintenance policy, separate from dependencies.branches
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/server.managedMaintenanceSettings'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedMaintenanceSettingsResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Configure explicit release-line maintenance mappings
+      tags:
+      - remediation
   /orgs/{provider}/{slug}/repos:
     get:
       description: List repositories in an organization visible to organization members
@@ -10125,6 +10817,724 @@ paths:
       summary: Resolve release divergence
       tags:
       - releases
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}:
+    get:
+      description: Returns preparation/generation status, discovered units, and verified
+        artifact summaries.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Managed draft UUID
+        in: path
+        name: jobID
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedRemediationJobResponse'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Get a managed remediation draft
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/cancel:
+    post:
+      description: Revokes any active claim, cancels the draft, and deletes stored
+        private artifacts.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Managed draft UUID
+        in: path
+        name: jobID
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedRemediationCancelResponse'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Cancel a managed remediation draft
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/generate:
+    post:
+      consumes:
+      - application/json
+      description: Selects server-discovered unit IDs and upgrade ceilings to run
+        isolated candidate generation and verification.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Prepared managed draft UUID
+        in: path
+        name: jobID
+        required: true
+        type: string
+      - description: Current revision and selected normalized units
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/server.ManagedRemediationGenerateRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedRemediationJobResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Generate and verify selected remediation units
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/patch:
+    get:
+      description: Returns raw UTF-8 unified diff bytes for a verified ready remediation
+        draft.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Ready managed draft UUID
+        in: path
+        name: jobID
+        required: true
+        type: string
+      produces:
+      - text/x-diff
+      - application/json
+      responses:
+        "200":
+          description: Raw verified UTF-8 unified dependency patch
+          headers:
+            Cache-Control:
+              description: private, no-store
+              type: string
+            Content-Disposition:
+              description: attachment; filename=hibou-remediation.patch
+              type: string
+          schema:
+            type: string
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Download a verified dependency patch
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/publish:
+    post:
+      consumes:
+      - application/json
+      description: Atomically commits verified dependency files to a deterministic
+        hibou/ branch and opens or reconciles a pull request.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Ready managed draft UUID
+        in: path
+        name: jobID
+        required: true
+        type: string
+      - description: Reviewed current draft revision
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/server.ManagedRemediationRevisionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/forge.PullRequest'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Publish a managed remediation pull request
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}/versions:
+    get:
+      description: Returns available registry versions for a package in a prepared
+        remediation draft, annotated with semver bump distance, remaining advisories,
+        and policy status.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Prepared managed draft UUID
+        in: path
+        name: jobID
+        required: true
+        type: string
+      - description: Unit ID
+        in: query
+        name: unit
+        required: true
+        type: string
+      - description: Direct package name
+        in: query
+        name: package
+        required: true
+        type: string
+      - description: Include prerelease versions
+        in: query
+        name: prereleases
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedRemediationVersionsResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: List candidate versions for a remediation package
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/capabilities:
+    get:
+      description: Reports Kubernetes workload readiness, profile constraints, and
+        caller permissions for dependency remediation and PR publication.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedRemediationCapabilitiesResponse'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Get managed remediation capabilities
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/maintenance-targets:
+    get:
+      description: Evaluates declared organization mappings against live release tag
+        and branch ancestry evidence.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Release UUID with an exact shipped snapshot
+        in: query
+        name: release_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedMaintenanceSuggestionsResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: List maintenance branch suggestions for a release
+      tags:
+      - remediation
+    post:
+      consumes:
+      - application/json
+      description: Creates a missing maintenance branch at a confirmed release tag
+        and source SHA after verifying consent, mappings, and operator allowlists.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Confirmed mapped target and exact shipped source
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/server.ManagedMaintenanceCreateRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/forge.MaintenanceCreated'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Create a mapped maintenance target at a confirmed release SHA
+      tags:
+      - remediation
+  /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/prepare:
+    post:
+      consumes:
+      - application/json
+      description: Enqueues module discovery pinned to an existing target branch head
+        or exact shipped release snapshot.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Immutable source and optional advisory selection
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/server.ManagedRemediationPrepareRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.ManagedRemediationJobResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Prepare a managed dependency remediation draft
+      tags:
+      - remediation
   /orgs/{provider}/{slug}/repos/{repoSlug}/removal-preview:
     get:
       description: Count data affected by removal. Requires repository admin access.

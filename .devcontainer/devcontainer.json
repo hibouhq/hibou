@@ -21,7 +21,7 @@
   "postStartCommand": ".devcontainer/scripts/post-start.sh",
   "forwardPorts": [
     3030,
-    3000,
+    8586,
     4321,
     4322,
     4954,
@@ -32,7 +32,8 @@
   "portsAttributes": {
     "3030": {
       "label": "Forgejo",
-      "onAutoForward": "silent"
+      "onAutoForward": "silent",
+      "requireLocalPort": true
     },
     "4321": {
       "label": "Astro Docs",
@@ -50,9 +51,10 @@
       "label": "PostgreSQL",
       "onAutoForward": "silent"
     },
-    "3000": {
+    "8586": {
       "label": "Hibou Frontend (Vite)",
-      "onAutoForward": "notify"
+      "onAutoForward": "notify",
+      "requireLocalPort": true
     },
     "8585": {
       "label": "Hibou API Server",
@@ -84,19 +86,22 @@
   "customizations": {
     "vscode": {
       "extensions": [
-        "golang.Go",
-        "Vue.volar",
-        "vitest.explorer",
-        "bradlc.vscode-tailwindcss",
-        "dbaeumer.vscode-eslint",
-        "eamodio.gitlens",
-        "ms-ossdata.vscode-pgsql",
         "astro-build.astro-vscode",
+        "dbaeumer.vscode-eslint",
+        "bradlc.vscode-tailwindcss",
+        "docker.docker",
+        "eamodio.gitlens",
         "editorconfig.editorconfig",
         "github.vscode-github-actions",
-        "docker.docker",
+        "golang.Go",
+        "google.google-antigravity",
         "HashiCorp.terraform",
+        "hibouhq.hibou",
+        "ms-ossdata.vscode-pgsql",
         "redhat.vscode-yaml",
+        "shd101wyy.markdown-preview-enhanced",
+        "vitest.explorer",
+        "Vue.volar",
       ],
       "settings": {
         "terminal.integrated.defaultProfile.linux": "zsh",

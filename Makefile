@@ -65,7 +65,7 @@ setup: up dev-bin ## Quick dev setup: start postgres + seed sample data
 	tmp/dev/hibou-server seed
 	@echo ""
 	@echo "==> Setup complete! Run 'make dev' to start the app."
-	@echo "    Then open http://localhost:3000 and click 'Dev Login'."
+	@echo "    Then open http://localhost:8586 and click 'Dev Login'."
 
 .PHONY: setup-full
 setup-full: up-all ## Full setup with Forgejo OAuth (for OAuth testing)
@@ -85,6 +85,12 @@ start-quick: setup build-frontend ## Quick start with fake seed data
 .PHONY: seed
 seed: dev-bin ## Re-seed the database with sample data
 	tmp/dev/hibou-server seed
+
+.PHONY: seed-real
+seed-real: up-all ## Seed Forgejo + Hibou with real repositories (k9s, hibou, remediation-demo)
+	@echo "Waiting for PostgreSQL..."
+	@until docker compose exec -T postgres pg_isready -U hibou -d hibou >/dev/null 2>&1; do sleep 1; done
+	@./scripts/seed-real.sh
 
 .PHONY: reset
 reset: dev-bin ## Reset database and re-seed
@@ -273,7 +279,7 @@ dev-bin: ## Build dev binary + hibou-server symlink (tmp/dev)
 	@ln -sf $(BINARY) tmp/dev/hibou-server
 
 .PHONY: dev
-dev: dev-bin ## Run backend + Vite dev server concurrently
+dev: dev-bin ## Run backend, Vite, and local workload controller (if enabled)
 	@bash scripts/dev.sh
 
 .PHONY: dev-local

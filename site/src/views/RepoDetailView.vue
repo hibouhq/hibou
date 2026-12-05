@@ -652,6 +652,7 @@ const isFencedTabActive = computed(() => {
     || route.name === 'repo-incidents'
     || route.name === 'repo-deployments'
     || route.name === 'repo-insights'
+    || route.name === 'repo-remediation'
     || route.name.startsWith('repo-settings')
   )
 })

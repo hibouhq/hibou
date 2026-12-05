@@ -8,7 +8,7 @@ FORGEJO_ADMIN_USER="${FORGEJO_ADMIN_USER:-hibou-admin}"
 FORGEJO_ADMIN_PASS="${FORGEJO_ADMIN_PASS:-hibou-admin}"
 FORGEJO_ADMIN_EMAIL="${FORGEJO_ADMIN_EMAIL:-admin@localhost}"
 HIBOU_CALLBACK_URL="${HIBOU_CALLBACK_URL:-http://localhost:8585/api/v1/auth/callback?provider=forgejo}"
-HIBOU_CALLBACK_URL_VITE="${HIBOU_CALLBACK_URL_VITE:-http://localhost:3000/api/v1/auth/callback?provider=forgejo}"
+HIBOU_CALLBACK_URL_VITE="${HIBOU_CALLBACK_URL_VITE:-http://localhost:8586/api/v1/auth/callback?provider=forgejo}"
 WEBHOOK_SECRET="${WEBHOOK_SECRET:-hibou-webhook-dev-secret}"
 WEBHOOK_URL="${WEBHOOK_URL:-http://host.docker.internal:8585/api/v1/webhooks/forgejo}"
 
@@ -147,6 +147,20 @@ for app in apps:
         print(json.dumps(app))
         break
 ")
+    local app_id has_uris
+    app_id=$(printf '%s' "$APP_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))")
+    has_uris=$(printf '%s' "$APP_JSON" | CB1="$HIBOU_CALLBACK_URL" CB2="$HIBOU_CALLBACK_URL_VITE" python3 -c "import os,sys,json; uris=set(json.load(sys.stdin).get('redirect_uris') or []); print('1' if os.environ['CB1'] in uris and os.environ['CB2'] in uris else '0')")
+    if [ "$has_uris" != "1" ] && [ -n "$app_id" ]; then
+      echo "    Updating OAuth2 app 'hibou' redirect URIs..."
+      APP_JSON=$(curl -sf -X PATCH "$FORGEJO_URL/api/v1/user/applications/oauth2/$app_id" \
+        -H "Authorization: token $ADMIN_TOKEN" \
+        -H "Content-Type: application/json" \
+        -d "{
+          \"name\": \"hibou\",
+          \"confidential_client\": true,
+          \"redirect_uris\": [\"$HIBOU_CALLBACK_URL\", \"$HIBOU_CALLBACK_URL_VITE\"]
+        }")
+    fi
   else
     APP_JSON=$(curl -sf "$FORGEJO_URL/api/v1/user/applications/oauth2" \
       -H "Authorization: token $ADMIN_TOKEN" \
@@ -278,7 +292,9 @@ print_credentials() {
   fi
 
   if ! grep -q "^HIBOU_FORGE_0_TYPE=" .env 2>/dev/null; then
-    cat >> .env <<FORGE_EOF
+    (
+      umask 077
+      cat >> .env <<FORGE_EOF
 
 # Local Hibou development mode
 HIBOU_DEVELOPMENT=true
@@ -292,10 +308,87 @@ HIBOU_FORGE_0_CLIENT_SECRET=$client_secret
 HIBOU_FORGE_0_WEBHOOK_SECRET=$WEBHOOK_SECRET
 HIBOU_FORGE_0_TOKEN=$SERVER_TOKEN
 FORGE_EOF
+      chmod 600 .env
+    )
     echo "    Forge config appended to .env"
   else
+    chmod 600 .env 2>/dev/null || true
     echo "    Forge config already in .env"
   fi
+}
+
+ensure_local_remediation_env() {
+  local workspace_dir env_file
+  workspace_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+  env_file="$workspace_dir/.env"
+  if [ ! -f "$env_file" ]; then
+    return
+  fi
+  if grep -q "^HIBOU_REMEDIATION_ENABLED=" "$env_file" 2>/dev/null; then
+    echo "    Local remediation config already in .env"
+    return
+  fi
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "    node/npm not found; skipping local managed remediation auto-config in .env"
+    return
+  fi
+
+  local node_path npm_path node_ver npm_ver profiles_json
+  node_path=$(command -v node)
+  npm_path=$(command -v npm)
+  node_ver=$("$node_path" --version)
+  npm_ver=$("$npm_path" --version)
+
+  profiles_json=$(NODE_PATH_ENV="$node_path" NODE_VER_ENV="$node_ver" NPM_PATH_ENV="$npm_path" NPM_VER_ENV="$npm_ver" python3 - <<'PY'
+import json
+import os
+import re
+
+node_path = os.environ["NODE_PATH_ENV"]
+node_ver = os.environ["NODE_VER_ENV"]
+npm_path = os.environ["NPM_PATH_ENV"]
+npm_ver = os.environ["NPM_VER_ENV"]
+
+major_match = re.match(r"^v?([0-9]+)", node_ver)
+npm_match = re.match(r"^([0-9]+)", npm_ver)
+profile_id = f"node{major_match.group(1) if major_match else 'dev'}-npm{npm_match.group(1) if npm_match else 'dev'}"
+
+dirs = []
+for d in (os.path.dirname(node_path), os.path.dirname(npm_path), "/usr/local/bin", "/usr/bin", "/bin"):
+    if d and d not in dirs:
+        dirs.append(d)
+
+print(json.dumps([{
+    "id": profile_id,
+    "image": "mirror.local/hibou-workload@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "npmPath": npm_path,
+    "npmVersion": npm_ver,
+    "nodePath": node_path,
+    "nodeVersion": node_ver,
+    "toolPath": ":".join(dirs),
+}], separators=(",", ":")))
+PY
+)
+
+  local profiles_json_escaped
+  profiles_json_escaped="${profiles_json//\'/\'\\\'\'}"
+
+  (
+    umask 077
+    cat >> "$env_file" <<REM_EOF
+
+# Local managed remediation (zero-mock subprocess runner + loopback npm mirror)
+HIBOU_REMEDIATION_ENABLED=true
+HIBOU_REMEDIATION_NPM_REGISTRY=https://127.0.0.1:18443
+HIBOU_REMEDIATION_REGISTRY_CA_FILE="$workspace_dir/tmp/dev/remediation-tls/mirror-ca.pem"
+HIBOU_REMEDIATION_PROFILES='$profiles_json_escaped'
+HIBOU_REMEDIATION_MAINTENANCE_BRANCH_ALLOWLIST=release/*,support/*
+HIBOU_WORKLOAD_RUNNER=local
+HIBOU_REMEDIATION_DEV_MIRROR=true
+REM_EOF
+    chmod 600 "$env_file"
+  )
+  echo "    Local remediation config appended to .env"
 }
 
 cleanup_token() {
@@ -313,6 +406,7 @@ main() {
   create_oauth_app
   setup_webhooks
   print_credentials
+  ensure_local_remediation_env
   cleanup_token
 }
 

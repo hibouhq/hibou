@@ -4,7 +4,7 @@
 
 Licence detector: licenseclassifier/v2@v2.0.0.
 
-200 shipped components, 11 licences, 1 component with gaps.
+225 shipped components, 11 licences, 1 component with gaps.
 
 ## Gaps
 
@@ -238,6 +238,13 @@ These components are listed below, but their notice is incomplete.
 - (c) You must retain, in the Source form of any Derivative Works
 - Licence text: Apache-2.0 (43070e2d4e53)
 
+### deps.dev/util/pypi 0.0.0-20260422013440-90c27f84dd6f
+
+- Package: `pkg:golang/deps.dev/util/pypi@0.0.0-20260422013440-90c27f84dd6f`
+- Licence: Apache-2.0
+- (c) You must retain, in the Source form of any Derivative Works
+- Licence text: Apache-2.0 (43070e2d4e53)
+
 ### deps.dev/util/resolve 0.0.0-20260422013440-90c27f84dd6f
 
 - Package: `pkg:golang/deps.dev/util/resolve@0.0.0-20260422013440-90c27f84dd6f`
@@ -272,6 +279,13 @@ These components are listed below, but their notice is incomplete.
 - Licence: MIT
 - Copyright (c) 2025 Anchore, Inc
 - Licence text: MIT (42501624f3c3)
+
+### github.com/atotto/clipboard 0.1.4
+
+- Package: `pkg:golang/github.com/atotto/clipboard@0.1.4`
+- Licence: BSD-3-Clause
+- Copyright (c) 2013 Ato Araki. All rights reserved.
+- Licence text: BSD-3-Clause (0e1f61fe679e)
 
 ### github.com/aws/aws-sdk-go-v2 1.42.0
 
@@ -411,6 +425,13 @@ These components are listed below, but their notice is incomplete.
 - Licence text: Apache-2.0 (4cd13f7a31e9)
 - NOTICE: see "NOTICE files" below
 
+### github.com/aymanbagabas/go-osc52/v2 2.0.1
+
+- Package: `pkg:golang/github.com/aymanbagabas/go-osc52/v2@2.0.1`
+- Licence: MIT
+- Copyright (c) 2022 Ayman Bagabas
+- Licence text: MIT (2124bc1a2343)
+
 ### github.com/beorn7/perks 1.0.1
 
 - Package: `pkg:golang/github.com/beorn7/perks@1.0.1`
@@ -452,6 +473,69 @@ These components are listed below, but their notice is incomplete.
 - Licence: MIT
 - Copyright (c) 2016 Caleb Spare
 - Licence text: MIT (2ee65d7fcc47)
+
+### github.com/charmbracelet/bubbles 0.21.0
+
+- Package: `pkg:golang/github.com/charmbracelet/bubbles@0.21.0`
+- Licence: MIT
+- Copyright (c) 2020-2023 Charmbracelet, Inc
+- Licence text: MIT (3e99bed8e103)
+
+### github.com/charmbracelet/bubbletea 1.3.10
+
+- Package: `pkg:golang/github.com/charmbracelet/bubbletea@1.3.10`
+- Licence: MIT
+- Copyright (c) 2020-2025 Charmbracelet, Inc
+- Licence text: MIT (f629ab539fa2)
+
+### github.com/charmbracelet/colorprofile 0.4.3
+
+- Package: `pkg:golang/github.com/charmbracelet/colorprofile@0.4.3`
+- Licence: MIT
+- Copyright (c) 2020-2024 Charmbracelet, Inc
+- Licence text: MIT (b16952769340)
+
+### github.com/charmbracelet/lipgloss 1.1.0
+
+- Package: `pkg:golang/github.com/charmbracelet/lipgloss@1.1.0`
+- Licence: MIT
+- Copyright (c) 2021-2023 Charmbracelet, Inc
+- Licence text: MIT (78fdd568f89a)
+
+### github.com/charmbracelet/x/ansi 0.11.7
+
+- Package: `pkg:golang/github.com/charmbracelet/x/ansi@0.11.7`
+- Licence: MIT
+- Copyright (c) 2023 Charmbracelet, Inc.
+- Licence text: MIT (711a58faf624)
+
+### github.com/charmbracelet/x/cellbuf 0.0.15
+
+- Package: `pkg:golang/github.com/charmbracelet/x/cellbuf@0.0.15`
+- Licence: MIT
+- Copyright (c) 2023 Charmbracelet, Inc.
+- Licence text: MIT (711a58faf624)
+
+### github.com/charmbracelet/x/term 0.2.2
+
+- Package: `pkg:golang/github.com/charmbracelet/x/term@0.2.2`
+- Licence: MIT
+- Copyright (c) 2023 Charmbracelet, Inc.
+- Licence text: MIT (711a58faf624)
+
+### github.com/clipperhouse/displaywidth 0.11.0
+
+- Package: `pkg:golang/github.com/clipperhouse/displaywidth@0.11.0`
+- Licence: MIT
+- Copyright (c) 2025 Matt Sherman
+- Licence text: MIT (b2ae011bca45)
+
+### github.com/clipperhouse/uax29/v2 2.7.0
+
+- Package: `pkg:golang/github.com/clipperhouse/uax29/v2@2.7.0`
+- Licence: MIT
+- Copyright (c) 2020 Matt Sherman
+- Licence text: MIT (9f8e640fa576)
 
 ### github.com/coder/websocket 1.8.14
 
@@ -828,6 +912,13 @@ These components are listed below, but their notice is incomplete.
 - Copyright (c) 2011-2013, 'pq' Contributors. Portions Copyright (c) 2011 Blake Mizerany
 - Licence text: MIT (36fabc7f0bf0)
 
+### github.com/lucasb-eyer/go-colorful 1.4.0
+
+- Package: `pkg:golang/github.com/lucasb-eyer/go-colorful@1.4.0`
+- Licence: MIT
+- Copyright (c) 2013 Lucas Beyer
+- Licence text: MIT (5798d9959dcb)
+
 ### github.com/lunixbochs/struc 0.0.0-20241101090106-8d528fa2c543
 
 - Package: `pkg:golang/github.com/lunixbochs/struc@0.0.0-20241101090106-8d528fa2c543`
@@ -863,6 +954,20 @@ These components are listed below, but their notice is incomplete.
 - Copyright (c) Yasuhiro MATSUMOTO <mattn.jp@gmail.com>
 - Licence text: MIT (d89fcc814b3a)
 
+### github.com/mattn/go-runewidth 0.0.23
+
+- Package: `pkg:golang/github.com/mattn/go-runewidth@0.0.23`
+- Licence: MIT
+- Copyright (c) 2016 Yasuhiro Matsumoto
+- Licence text: MIT (e665e3668bf5)
+
+### github.com/michaelkedar/xml 0.0.0-20250626233154-4ec9e090d1cd
+
+- Package: `pkg:golang/github.com/michaelkedar/xml@0.0.0-20250626233154-4ec9e090d1cd`
+- Licence: BSD-3-Clause
+- Copyright 2009 The Go Authors.
+- Licence text: BSD-3-Clause (22975ebe4136)
+
 ### github.com/mitchellh/go-homedir 1.1.0
 
 - Package: `pkg:golang/github.com/mitchellh/go-homedir@1.1.0`
@@ -890,6 +995,34 @@ These components are listed below, but their notice is incomplete.
 - Licence: Apache-2.0
 - (c) You must retain, in the Source form of any Derivative Works
 - Licence text: Apache-2.0 (43070e2d4e53)
+
+### github.com/muesli/ansi 0.0.0-20230316100256-276c6243b2f6
+
+- Package: `pkg:golang/github.com/muesli/ansi@0.0.0-20230316100256-276c6243b2f6`
+- Licence: MIT
+- Copyright (c) 2021 Christian Muehlhaeuser
+- Licence text: MIT (4437a6dec0cd)
+
+### github.com/muesli/cancelreader 0.2.2
+
+- Package: `pkg:golang/github.com/muesli/cancelreader@0.2.2`
+- Licence: MIT
+- Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser
+- Licence text: MIT (1d8b3ff84b64)
+
+### github.com/muesli/reflow 0.3.0
+
+- Package: `pkg:golang/github.com/muesli/reflow@0.3.0`
+- Licence: MIT
+- Copyright (c) 2019 Christian Muehlhaeuser
+- Licence text: MIT (b22089c0c982)
+
+### github.com/muesli/termenv 0.16.0
+
+- Package: `pkg:golang/github.com/muesli/termenv@0.16.0`
+- Licence: MIT
+- Copyright (c) 2019 Christian Muehlhaeuser
+- Licence text: MIT (b22089c0c982)
 
 ### github.com/munnerz/goautoneg 0.0.0-20191010083416-a7dc8b61c822
 
@@ -929,6 +1062,13 @@ These components are listed below, but their notice is incomplete.
 - Licence: MIT
 - Copyright (c) the purl authors
 - Licence text: MIT (8e442c79545a)
+
+### github.com/pandatix/go-cvss 0.6.2
+
+- Package: `pkg:golang/github.com/pandatix/go-cvss@0.6.2`
+- Licence: MIT
+- Copyright (c) 2022 Lucas TESSON - PandatiX <lucastesson@protonmail.com>
+- Licence text: MIT (af9bd29c8bef)
 
 ### github.com/pelletier/go-toml/v2 2.2.4
 
@@ -1004,6 +1144,13 @@ These components are listed below, but their notice is incomplete.
 - Copyright (c) 2012 The Go Authors. All rights reserved.
 - Licence text: BSD-3-Clause (fa5d72757c7d)
 
+### github.com/rivo/uniseg 0.4.7
+
+- Package: `pkg:golang/github.com/rivo/uniseg@0.4.7`
+- Licence: MIT
+- Copyright (c) 2019 Oliver Kuederle
+- Licence text: MIT (4e123808e23b)
+
 ### github.com/rs/zerolog 1.35.1
 
 - Package: `pkg:golang/github.com/rs/zerolog@1.35.1`
@@ -1024,6 +1171,13 @@ These components are listed below, but their notice is incomplete.
 - Licence: MIT
 - Copyright (c) 2023 Márk Sági-Kazár <mark.sagikazar@gmail.com>
 - Licence text: MIT (948c1e3be803)
+
+### github.com/sahilm/fuzzy 0.1.2
+
+- Package: `pkg:golang/github.com/sahilm/fuzzy@0.1.2`
+- Licence: MIT
+- Copyright (c) 2017 Sahil Muthoo
+- Licence text: MIT (01c825c5754f)
 
 ### github.com/santhosh-tekuri/jsonschema/v6 6.0.2
 
@@ -1145,6 +1299,13 @@ These components are listed below, but their notice is incomplete.
 - Copyright (c) 2017 Josh Baker
 - Licence text: MIT (e71198cd0ad4)
 
+### github.com/tidwall/sjson 1.2.5
+
+- Package: `pkg:golang/github.com/tidwall/sjson@1.2.5`
+- Licence: MIT
+- Copyright (c) 2016 Josh Baker
+- Licence text: MIT (9e3c827be14c)
+
 ### github.com/ulikunitz/xz 0.5.15
 
 - Package: `pkg:golang/github.com/ulikunitz/xz@0.5.15`
@@ -1158,6 +1319,13 @@ These components are listed below, but their notice is incomplete.
 - Licence: BSD-3-Clause
 - Copyright (c) 2015 Vincent Batts, Raleigh, NC, USA
 - Licence text: BSD-3-Clause (08e32289aec6)
+
+### github.com/xo/terminfo 0.0.0-20220910002029-abceb7e1c41e
+
+- Package: `pkg:golang/github.com/xo/terminfo@0.0.0-20220910002029-abceb7e1c41e`
+- Licence: MIT
+- Copyright (c) 2016 Anmol Sethi
+- Licence text: MIT (33ff72a8e9e3)
 
 ### github.com/yosida95/uritemplate/v3 3.0.2
 
@@ -1280,6 +1448,13 @@ These components are listed below, but their notice is incomplete.
 ### golang.org/x/sys 0.44.0
 
 - Package: `pkg:golang/golang.org/x/sys@0.44.0`
+- Licence: BSD-3-Clause
+- Copyright 2009 The Go Authors.
+- Licence text: BSD-3-Clause (22975ebe4136)
+
+### golang.org/x/term 0.43.0
+
+- Package: `pkg:golang/golang.org/x/term@0.43.0`
 - Licence: BSD-3-Clause
 - Copyright 2009 The Go Authors.
 - Licence text: BSD-3-Clause (22975ebe4136)
@@ -2122,7 +2297,7 @@ Used by: github.com/docker/cli 28.2.2+incompatible.
 
 ### Apache-2.0 (43070e2d4e53)
 
-Used by: cloud.google.com/go/compute/metadata 0.9.0, deps.dev/api/v3 3.0.0-20260422013440-90c27f84dd6f, deps.dev/util/maven 0.0.0-20260528042559-b92437de09fd, deps.dev/util/resolve 0.0.0-20260422013440-90c27f84dd6f, deps.dev/util/semver 0.0.0-20260529052642-cf1e78d92744, github.com/aws/aws-sdk-go-v2 1.42.0, github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream 1.7.13, github.com/aws/aws-sdk-go-v2/config 1.32.25, github.com/aws/aws-sdk-go-v2/credentials 1.19.24, github.com/aws/aws-sdk-go-v2/feature/ec2/imds 1.18.29, github.com/aws/aws-sdk-go-v2/feature/s3/manager 1.22.28, github.com/aws/aws-sdk-go-v2/internal/configsources 1.4.29, github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 2.7.29, github.com/aws/aws-sdk-go-v2/internal/v4a 1.4.30, github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding 1.13.12, github.com/aws/aws-sdk-go-v2/service/internal/checksum 1.9.22, github.com/aws/aws-sdk-go-v2/service/internal/presigned-url 1.13.29, github.com/aws/aws-sdk-go-v2/service/internal/s3shared 1.19.29, github.com/aws/aws-sdk-go-v2/service/s3 1.104.0, github.com/aws/aws-sdk-go-v2/service/signin 1.2.0, github.com/aws/aws-sdk-go-v2/service/sso 1.31.3, github.com/aws/aws-sdk-go-v2/service/ssooidc 1.36.6, github.com/aws/aws-sdk-go-v2/service/sts 1.43.3, github.com/containerd/stargz-snapshotter/estargz 0.16.3, github.com/go-logr/stdr 1.2.2, github.com/go-openapi/jsonpointer 0.22.4, github.com/go-openapi/jsonreference 0.21.4, github.com/go-openapi/spec 0.22.3, github.com/go-openapi/swag/conv 0.25.4, github.com/go-openapi/swag/jsonname 0.25.4, github.com/go-openapi/swag/jsonutils 0.25.4, github.com/go-openapi/swag/loading 0.25.4, github.com/go-openapi/swag/stringutils 0.25.4, github.com/go-openapi/swag/typeutils 0.25.4, github.com/go-openapi/swag/yamlutils 0.25.4, github.com/google/go-containerregistry 0.20.6, github.com/google/licenseclassifier/v2 2.0.0, github.com/moby/docker-image-spec 1.3.1, github.com/moby/moby/api 1.55.0, github.com/moby/moby/client 0.5.0, github.com/ossf/osv-schema/bindings/go 0.0.0-20260424063704-83285ce2a866, github.com/prometheus/client_golang 1.23.2, github.com/prometheus/client_model 0.6.2, github.com/prometheus/common 0.66.1, github.com/prometheus/procfs 0.16.1, go.opentelemetry.io/auto/sdk 1.2.1, google.golang.org/genproto/googleapis/api 0.0.0-20260511170946-3700d4141b60, google.golang.org/genproto/googleapis/rpc 0.0.0-20260511170946-3700d4141b60, google.golang.org/grpc 1.81.0.
+Used by: cloud.google.com/go/compute/metadata 0.9.0, deps.dev/api/v3 3.0.0-20260422013440-90c27f84dd6f, deps.dev/util/maven 0.0.0-20260528042559-b92437de09fd, deps.dev/util/pypi 0.0.0-20260422013440-90c27f84dd6f, deps.dev/util/resolve 0.0.0-20260422013440-90c27f84dd6f, deps.dev/util/semver 0.0.0-20260529052642-cf1e78d92744, github.com/aws/aws-sdk-go-v2 1.42.0, github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream 1.7.13, github.com/aws/aws-sdk-go-v2/config 1.32.25, github.com/aws/aws-sdk-go-v2/credentials 1.19.24, github.com/aws/aws-sdk-go-v2/feature/ec2/imds 1.18.29, github.com/aws/aws-sdk-go-v2/feature/s3/manager 1.22.28, github.com/aws/aws-sdk-go-v2/internal/configsources 1.4.29, github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 2.7.29, github.com/aws/aws-sdk-go-v2/internal/v4a 1.4.30, github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding 1.13.12, github.com/aws/aws-sdk-go-v2/service/internal/checksum 1.9.22, github.com/aws/aws-sdk-go-v2/service/internal/presigned-url 1.13.29, github.com/aws/aws-sdk-go-v2/service/internal/s3shared 1.19.29, github.com/aws/aws-sdk-go-v2/service/s3 1.104.0, github.com/aws/aws-sdk-go-v2/service/signin 1.2.0, github.com/aws/aws-sdk-go-v2/service/sso 1.31.3, github.com/aws/aws-sdk-go-v2/service/ssooidc 1.36.6, github.com/aws/aws-sdk-go-v2/service/sts 1.43.3, github.com/containerd/stargz-snapshotter/estargz 0.16.3, github.com/go-logr/stdr 1.2.2, github.com/go-openapi/jsonpointer 0.22.4, github.com/go-openapi/jsonreference 0.21.4, github.com/go-openapi/spec 0.22.3, github.com/go-openapi/swag/conv 0.25.4, github.com/go-openapi/swag/jsonname 0.25.4, github.com/go-openapi/swag/jsonutils 0.25.4, github.com/go-openapi/swag/loading 0.25.4, github.com/go-openapi/swag/stringutils 0.25.4, github.com/go-openapi/swag/typeutils 0.25.4, github.com/go-openapi/swag/yamlutils 0.25.4, github.com/google/go-containerregistry 0.20.6, github.com/google/licenseclassifier/v2 2.0.0, github.com/moby/docker-image-spec 1.3.1, github.com/moby/moby/api 1.55.0, github.com/moby/moby/client 0.5.0, github.com/ossf/osv-schema/bindings/go 0.0.0-20260424063704-83285ce2a866, github.com/prometheus/client_golang 1.23.2, github.com/prometheus/client_model 0.6.2, github.com/prometheus/common 0.66.1, github.com/prometheus/procfs 0.16.1, go.opentelemetry.io/auto/sdk 1.2.1, google.golang.org/genproto/googleapis/api 0.0.0-20260511170946-3700d4141b60, google.golang.org/genproto/googleapis/rpc 0.0.0-20260511170946-3700d4141b60, google.golang.org/grpc 1.81.0.
 
 ```
                                  Apache License
@@ -5332,6 +5507,40 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+### BSD-3-Clause (0e1f61fe679e)
+
+Used by: github.com/atotto/clipboard 0.1.4.
+
+```
+Copyright (c) 2013 Ato Araki. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of @atotto. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ### BSD-3-Clause (1e0a2fcecf56)
 
 Used by: github.com/pierrec/lz4/v4 4.1.26.
@@ -5368,7 +5577,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### BSD-3-Clause (22975ebe4136)
 
-Used by: go 1.26.9, golang.org/x/mod 0.36.0, golang.org/x/net 0.54.0, golang.org/x/oauth2 0.36.0, golang.org/x/sync 0.20.0, golang.org/x/sys 0.44.0, golang.org/x/text 0.37.0, golang.org/x/time 0.15.0, golang.org/x/tools 0.45.0.
+Used by: github.com/michaelkedar/xml 0.0.0-20250626233154-4ec9e090d1cd, go 1.26.9, golang.org/x/mod 0.36.0, golang.org/x/net 0.54.0, golang.org/x/oauth2 0.36.0, golang.org/x/sync 0.20.0, golang.org/x/sys 0.44.0, golang.org/x/term 0.43.0, golang.org/x/text 0.37.0, golang.org/x/time 0.15.0, golang.org/x/tools 0.45.0.
 
 ```
 Copyright 2009 The Go Authors.
@@ -6929,6 +7138,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### MIT (01c825c5754f)
+
+Used by: github.com/sahilm/fuzzy 0.1.2.
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2017 Sahil Muthoo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### MIT (06c72c0dd56a)
 
 Used by: prismjs 1.30.0.
@@ -7067,6 +7304,62 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+### MIT (1d8b3ff84b64)
+
+Used by: github.com/muesli/cancelreader 0.2.2.
+
+```
+MIT License
+
+Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT (2124bc1a2343)
+
+Used by: github.com/aymanbagabas/go-osc52/v2 2.0.1.
+
+```
+MIT License
+
+Copyright (c) 2022 Ayman Bagabas
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### MIT (248d92bd1484)
 
 Used by: github.com/rs/zerolog 1.35.1.
@@ -7177,6 +7470,34 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### MIT (33ff72a8e9e3)
+
+Used by: github.com/xo/terminfo 0.0.0-20220910002029-abceb7e1c41e.
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2016 Anmol Sethi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### MIT (3610eb7fbf48)
@@ -7290,6 +7611,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### MIT (3e99bed8e103)
+
+Used by: github.com/charmbracelet/bubbles 0.21.0.
+
+```
+MIT License
+
+Copyright (c) 2020-2023 Charmbracelet, Inc
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### MIT (414b23274f57)
 
 Used by: github.com/golang-migrate/migrate/v4 4.19.1.
@@ -7353,6 +7702,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### MIT (4437a6dec0cd)
+
+Used by: github.com/muesli/ansi 0.0.0-20230316100256-276c6243b2f6.
+
+```
+MIT License
+
+Copyright (c) 2021 Christian Muehlhaeuser
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### MIT (490d5ddb5377)
 
 Used by: github.com/go-chi/chi/v5 5.3.0.
@@ -7378,6 +7755,34 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### MIT (4e123808e23b)
+
+Used by: github.com/rivo/uniseg 0.4.7.
+
+```
+MIT License
+
+Copyright (c) 2019 Oliver Kuederle
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### MIT (521b54b08320)
@@ -7406,6 +7811,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+### MIT (5798d9959dcb)
+
+Used by: github.com/lucasb-eyer/go-colorful 1.4.0.
+
+```
+Copyright (c) 2013 Lucas Beyer
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### MIT (5892c55556c6)
@@ -7609,6 +8028,62 @@ Used by: github.com/dsoprea/go-exfat 0.0.0-20190906070738-5e932fbdb589.
 MIT License
 
 Copyright (c) 2019 Dustin Oprea
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT (711a58faf624)
+
+Used by: github.com/charmbracelet/x/ansi 0.11.7, github.com/charmbracelet/x/cellbuf 0.0.15, github.com/charmbracelet/x/term 0.2.2.
+
+```
+MIT License
+
+Copyright (c) 2023 Charmbracelet, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT (78fdd568f89a)
+
+Used by: github.com/charmbracelet/lipgloss 1.1.0.
+
+```
+MIT License
+
+Copyright (c) 2021-2023 Charmbracelet, Inc
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -7946,7 +8421,7 @@ THE SOFTWARE.
 
 ### MIT (9e3c827be14c)
 
-Used by: github.com/tidwall/gjson 1.19.0, github.com/tidwall/match 1.2.0.
+Used by: github.com/tidwall/gjson 1.19.0, github.com/tidwall/match 1.2.0, github.com/tidwall/sjson 1.2.5.
 
 ```
 The MIT License (MIT)
@@ -7969,6 +8444,34 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### MIT (9f8e640fa576)
+
+Used by: github.com/clipperhouse/uax29/v2 2.7.0.
+
+```
+MIT License
+
+Copyright (c) 2020 Matt Sherman
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### MIT (a118d9aa1d34)
@@ -8095,6 +8598,118 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+```
+
+### MIT (af9bd29c8bef)
+
+Used by: github.com/pandatix/go-cvss 0.6.2.
+
+```
+MIT License
+
+Copyright (c) 2022 Lucas TESSON - PandatiX <lucastesson@protonmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT (b16952769340)
+
+Used by: github.com/charmbracelet/colorprofile 0.4.3.
+
+```
+MIT License
+
+Copyright (c) 2020-2024 Charmbracelet, Inc
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT (b22089c0c982)
+
+Used by: github.com/muesli/reflow 0.3.0, github.com/muesli/termenv 0.16.0.
+
+```
+MIT License
+
+Copyright (c) 2019 Christian Muehlhaeuser
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT (b2ae011bca45)
+
+Used by: github.com/clipperhouse/displaywidth 0.11.0.
+
+```
+MIT License
+
+Copyright (c) 2025 Matt Sherman
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### MIT (c31db2052831)
@@ -8347,7 +8962,7 @@ SOFTWARE.
 
 ### MIT (e665e3668bf5)
 
-Used by: github.com/mattn/go-colorable 0.1.14.
+Used by: github.com/mattn/go-colorable 0.1.14, github.com/mattn/go-runewidth 0.0.23.
 
 ```
 The MIT License (MIT)
@@ -8519,6 +9134,34 @@ The MIT License (MIT)
 
 go-toml v2
 Copyright (c) 2021 - 2023 Thomas Pelletier
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT (f629ab539fa2)
+
+Used by: github.com/charmbracelet/bubbletea 1.3.10.
+
+```
+MIT License
+
+Copyright (c) 2020-2025 Charmbracelet, Inc
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
