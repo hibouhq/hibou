@@ -1,11 +1,14 @@
 package depinventory
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -99,5 +102,89 @@ func TestParseAndVerifyAttestation(t *testing.T) {
 	}
 	if err := VerifyEnvelope(nil, nil); err == nil {
 		t.Error("nil envelope must fail")
+	}
+}
+
+func TestVerifyEnvelopeStrongerKeys(t *testing.T) {
+	statement := statementJSON("https://cyclonedx.org/bom", cycloneDXDoc("pkg:npm/lodash@4.17.21"), strings.Repeat("cd", 32))
+
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384Env := envelopeJSON(t, statement, func(message []byte) []byte {
+		digest := sha512.Sum384(message)
+		sig, signErr := ecdsa.SignASN1(rand.Reader, p384Key, digest[:])
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return sig
+	})
+	_, env, err := ParseAttestation(p384Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyEnvelope(env, pemPublic(t, &p384Key.PublicKey)); err != nil {
+		t.Fatalf("P-384/SHA-384 verify failed: %v", err)
+	}
+	otherP384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err := VerifyEnvelope(env, pemPublic(t, &otherP384.PublicKey)); err == nil {
+		t.Error("different P-384 key must not verify")
+	}
+
+	p521Key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p521Env := envelopeJSON(t, statement, func(message []byte) []byte {
+		digest := sha512.Sum512(message)
+		sig, signErr := ecdsa.SignASN1(rand.Reader, p521Key, digest[:])
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return sig
+	})
+	_, env, err = ParseAttestation(p521Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyEnvelope(env, pemPublic(t, &p521Key.PublicKey)); err != nil {
+		t.Fatalf("P-521/SHA-512 verify failed: %v", err)
+	}
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaPKCS1Env := envelopeJSON(t, statement, func(message []byte) []byte {
+		digest := sha256.Sum256(message)
+		sig, signErr := rsa.SignPKCS1v15(rand.Reader, rsaKey, crypto.SHA256, digest[:])
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return sig
+	})
+	_, env, err = ParseAttestation(rsaPKCS1Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyEnvelope(env, pemPublic(t, &rsaKey.PublicKey)); err != nil {
+		t.Fatalf("RSA PKCS1v15/SHA-256 verify failed: %v", err)
+	}
+
+	rsaPSSEnv := envelopeJSON(t, statement, func(message []byte) []byte {
+		digest := sha512.Sum384(message)
+		sig, signErr := rsa.SignPSS(rand.Reader, rsaKey, crypto.SHA384, digest[:], nil)
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return sig
+	})
+	_, env, err = ParseAttestation(rsaPSSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyEnvelope(env, pemPublic(t, &rsaKey.PublicKey)); err != nil {
+		t.Fatalf("RSA PSS/SHA-384 verify failed: %v", err)
 	}
 }

@@ -202,6 +202,14 @@ func secureURL(raw string) (*url.URL, error) {
 }
 
 func tlsClient(ca string) (*http.Client, error) {
+	return tlsClientWithMinVersion(ca, tls.VersionTLS12)
+}
+
+func brokerTLSClient(ca string) (*http.Client, error) {
+	return tlsClientWithMinVersion(ca, tls.VersionTLS13)
+}
+
+func tlsClientWithMinVersion(ca string, minVersion uint16) (*http.Client, error) {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(ca)) {
 		return nil, errors.New("valid public CA PEM required")
@@ -209,7 +217,8 @@ func tlsClient(ca string) (*http.Client, error) {
 	return &http.Client{
 		Timeout: 2 * time.Minute,
 		Transport: &http.Transport{
-			TLSClientConfig:        &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			// CurvePreferences stays unset so Go 1.26+ negotiates X25519MLKEM768 automatically on TLS 1.3.
+			TLSClientConfig:        &tls.Config{RootCAs: roots, MinVersion: minVersion},
 			MaxIdleConnsPerHost:    8,
 			ResponseHeaderTimeout:  60 * time.Second,
 			MaxResponseHeaderBytes: 32 << 10,

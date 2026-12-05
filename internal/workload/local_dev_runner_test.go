@@ -23,7 +23,7 @@ import (
 
 func testLoopbackTLS(t *testing.T) (tls.Certificate, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestLocalDevRunnerRoundTripOverTLS(t *testing.T) {
 	srv := &http.Server{
 		Handler:           broker,
 		ReadHeaderTimeout: 5 * time.Second,
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
 	}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
 	defer srv.Close()
@@ -142,7 +142,7 @@ func TestBrokerQueuesConcurrentProxyBurst(t *testing.T) {
 	srv := &http.Server{
 		Handler:           broker,
 		ReadHeaderTimeout: 5 * time.Second,
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
 	}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
 	defer srv.Close()
@@ -218,7 +218,7 @@ func TestBrokerCapsProxyRequestBodySizes(t *testing.T) {
 	srv := &http.Server{
 		Handler:           broker,
 		ReadHeaderTimeout: 5 * time.Second,
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
 	}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
 	defer srv.Close()
@@ -265,7 +265,7 @@ func TestLocalDevRunnerExecutesSubprocessOverTLS(t *testing.T) {
 	srv := &http.Server{
 		Handler:           broker,
 		ReadHeaderTimeout: 5 * time.Second,
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
 	}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
 	defer srv.Close()
@@ -346,5 +346,72 @@ func main() {
 	}
 	if string(res.Output) != "echo:hello" {
 		t.Fatalf("expected output echo:hello, got %q", string(res.Output))
+	}
+}
+
+func TestBrokerTransportRequiresTLS13WithHybridMLKEM(t *testing.T) {
+	pair, caPEM := testLoopbackTLS(t)
+
+	// 1. TLS 1.3 server: client negotiates TLS 1.3 with hybrid X25519MLKEM768.
+	ln13, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln13.Close()
+
+	var negotiated tls.ConnectionState
+	srv13 := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS != nil {
+				negotiated = *r.TLS
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
+	}
+	go func() { _ = srv13.ServeTLS(ln13, "", "") }()
+	defer srv13.Close()
+
+	wt, err := NewWorkerTransport("https://"+ln13.Addr().String()+"/v1/workloads/"+randomID(), randomToken(), caPEM, "pod-tls13")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Input(t.Context()); err != nil {
+		t.Fatalf("TLS 1.3 broker request failed: %v", err)
+	}
+	if negotiated.Version != tls.VersionTLS13 {
+		t.Fatalf("expected TLS 1.3, got 0x%x", negotiated.Version)
+	}
+	if negotiated.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("expected hybrid X25519MLKEM768 key exchange, got %v", negotiated.CurveID)
+	}
+
+	// 2. TLS 1.2-only server: broker client must reject downgrade.
+	ln12, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln12.Close()
+
+	srv12 := &http.Server{
+		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }),
+		ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{pair},
+			MinVersion:   tls.VersionTLS12,
+			MaxVersion:   tls.VersionTLS12,
+		},
+	}
+	go func() { _ = srv12.ServeTLS(ln12, "", "") }()
+	defer srv12.Close()
+
+	wt12, err := NewWorkerTransport("https://"+ln12.Addr().String()+"/v1/workloads/"+randomID(), randomToken(), caPEM, "pod-tls12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt12.Input(t.Context()); err == nil {
+		t.Fatal("expected broker transport to reject TLS 1.2-only server")
 	}
 }
