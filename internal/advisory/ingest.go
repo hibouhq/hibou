@@ -31,7 +31,8 @@ type IngesterStore interface {
 	UpsertAdvisorySource(ctx context.Context, arg dbgen.UpsertAdvisorySourceParams) (uuid.UUID, error)
 	RatingStore
 	CreateAffectedRange(ctx context.Context, arg dbgen.CreateAffectedRangeParams) (dbgen.AffectedRange, error)
-	DeleteAffectedRangesByAdvisoryAndSource(ctx context.Context, arg dbgen.DeleteAffectedRangesByAdvisoryAndSourceParams) error
+	ListAffectedRangesByAdvisoryAndSource(ctx context.Context, arg dbgen.ListAffectedRangesByAdvisoryAndSourceParams) ([]dbgen.AffectedRange, error)
+	DeleteAffectedRangesByIDs(ctx context.Context, ids []uuid.UUID) error
 	AddAdvisoryCWEs(ctx context.Context, advisoryID uuid.UUID, ids []int) error
 }
 
@@ -227,14 +228,65 @@ func (ing *Ingester) upsertAdvisoryAliases(ctx context.Context, queries Ingester
 	return nil
 }
 
+// affectedRangeKey is everything stored of a range besides its identity. Two
+// rows with the same key are interchangeable.
+type affectedRangeKey struct {
+	ecosystem, packageName, introduced, fixed, lastAffected, release, symbols string
+}
+
+func keyOfAffectedRange(ecosystem, packageName, introduced, fixed, lastAffected, release string, symbols []string) affectedRangeKey {
+	return affectedRangeKey{
+		ecosystem:    ecosystem,
+		packageName:  packageName,
+		introduced:   introduced,
+		fixed:        fixed,
+		lastAffected: lastAffected,
+		release:      release,
+		symbols:      strings.Join(symbols, "\x00"),
+	}
+}
+
+// replaceAffectedRanges makes the provider's stored ranges on the advisory
+// equal to ranges. A range the provider still returns keeps its row: findings
+// reference ranges by id (findings.affected_range_id, ON DELETE SET NULL), and
+// a scan running next to this one holds the ids it loaded until it has written
+// its findings. Deleting and re-creating unchanged rows unlinked every finding
+// on each ingest and failed the concurrent scan on the foreign key.
 func (ing *Ingester) replaceAffectedRanges(ctx context.Context, queries IngesterStore, advisoryID uuid.UUID, providerName string, ranges []AffectedRange) error {
-	if err := queries.DeleteAffectedRangesByAdvisoryAndSource(ctx, dbgen.DeleteAffectedRangesByAdvisoryAndSourceParams{
+	stored, err := queries.ListAffectedRangesByAdvisoryAndSource(ctx, dbgen.ListAffectedRangesByAdvisoryAndSourceParams{
 		AdvisoryID: advisoryID,
 		Source:     providerName,
-	}); err != nil {
-		return fmt.Errorf("delete affected ranges for %s/%s: %w", providerName, advisoryID, err)
+	})
+	if err != nil {
+		return fmt.Errorf("list affected ranges for %s/%s: %w", providerName, advisoryID, err)
 	}
+	// A provider may return the same range twice, so each key holds a list
+	// and every returned range claims one stored row.
+	unclaimed := make(map[affectedRangeKey][]uuid.UUID, len(stored))
+	for _, row := range stored {
+		key := keyOfAffectedRange(row.Ecosystem, row.PackageName, row.Introduced, row.Fixed, row.LastAffected, row.Release, row.VulnerableSymbols)
+		unclaimed[key] = append(unclaimed[key], row.ID)
+	}
+	missing := make([]AffectedRange, 0, len(ranges))
 	for _, affectedRange := range ranges {
+		key := keyOfAffectedRange(affectedRange.Ecosystem, affectedRange.PackageName, affectedRange.Introduced, affectedRange.Fixed, affectedRange.LastAffected, affectedRange.Release, affectedRange.VulnerableSymbols)
+		if ids := unclaimed[key]; len(ids) > 0 {
+			unclaimed[key] = ids[1:]
+			continue
+		}
+		missing = append(missing, affectedRange)
+	}
+
+	stale := make([]uuid.UUID, 0)
+	for _, ids := range unclaimed {
+		stale = append(stale, ids...)
+	}
+	if len(stale) > 0 {
+		if err := queries.DeleteAffectedRangesByIDs(ctx, stale); err != nil {
+			return fmt.Errorf("delete affected ranges for %s/%s: %w", providerName, advisoryID, err)
+		}
+	}
+	for _, affectedRange := range missing {
 		if _, err := queries.CreateAffectedRange(ctx, dbgen.CreateAffectedRangeParams{
 			AdvisoryID:        advisoryID,
 			Ecosystem:         affectedRange.Ecosystem,

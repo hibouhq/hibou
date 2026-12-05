@@ -154,6 +154,10 @@ WITH snap AS (
         cvss_version = EXCLUDED.cvss_version,
         cvss_vector = EXCLUDED.cvss_vector,
         rated_by = EXCLUDED.rated_by,
+        -- The range that matched on this scan. A range deleted since the last
+        -- scan left NULL here (ON DELETE SET NULL); a scan that names none
+        -- keeps what is stored.
+        affected_range_id = COALESCE(EXCLUDED.affected_range_id, findings.affected_range_id),
         title = CASE WHEN (SELECT is_default FROM snap) THEN EXCLUDED.title ELSE findings.title END,
         description = CASE WHEN (SELECT is_default FROM snap) THEN EXCLUDED.description ELSE findings.description END,
         solution = CASE WHEN (SELECT is_default FROM snap) THEN EXCLUDED.solution ELSE findings.solution END,

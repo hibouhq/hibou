@@ -687,11 +687,46 @@ func newComponentMatchState(advisoryMap map[string]uuid.UUID) *componentMatchSta
 	}
 }
 
+// staleRangeAttempts bounds how often one component is matched again after
+// its ranges changed under the scan.
+const staleRangeAttempts = 3
+
+// matchComponentRanges matches one component and adds what it found to
+// freshMatchIDs and created. The ranges of a package are loaded once per pass
+// and referenced by id when a finding is written, while an ingest elsewhere
+// (another scan, a feed sync) may replace them in between. The finding then
+// names a range that no longer exists; the component is matched again from
+// the ranges as they are now. The failed attempt's results are dropped, and
+// the findings it already wrote are upserted again.
 func (s *Service) matchComponentRanges(ctx context.Context, snapshotID uuid.UUID, providerName string, component dbgen.Component, state *componentMatchState, freshMatchIDs map[string][]uuid.UUID, created *[]createdFinding) error {
+	for attempt := 1; ; attempt++ {
+		matchIDs, found, err := s.matchComponentRangesOnce(ctx, snapshotID, providerName, component, state)
+		if err == nil {
+			for vulnType, ids := range matchIDs {
+				freshMatchIDs[vulnType] = append(freshMatchIDs[vulnType], ids...)
+			}
+			*created = append(*created, found...)
+			return nil
+		}
+		if !isStaleRangeViolation(err) || attempt == staleRangeAttempts {
+			return err
+		}
+		s.log.Info().
+			Str("ecosystem", component.Ecosystem).
+			Str("component", component.Name).
+			Int("attempt", attempt).
+			Msg("affected ranges changed during the scan, matching the component again")
+		delete(state.rangeCache, packageKey(component.Ecosystem, component.Name))
+	}
+}
+
+func (s *Service) matchComponentRangesOnce(ctx context.Context, snapshotID uuid.UUID, providerName string, component dbgen.Component, state *componentMatchState) (map[string][]uuid.UUID, []createdFinding, error) {
 	ranges, err := s.loadAffectedRangesForComponent(ctx, component, state)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
+	matchIDs := map[string][]uuid.UUID{}
+	found := []createdFinding{}
 	for _, affectedRange := range ranges {
 		if _, fromThisPass := state.advisorySet[affectedRange.AdvisoryID]; !fromThisPass {
 			// Ranges authored here (ADR-028 §7) have no provider echo — no
@@ -706,7 +741,7 @@ func (s *Service) matchComponentRanges(ctx context.Context, snapshotID uuid.UUID
 		}
 		record, err := s.loadMatchedAdvisory(ctx, affectedRange.AdvisoryID, state)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if record.WithdrawnAt.Valid {
 			continue
@@ -716,12 +751,12 @@ func (s *Service) matchComponentRanges(ctx context.Context, snapshotID uuid.UUID
 			if isUniqueViolation(err) {
 				continue
 			}
-			return fmt.Errorf("create vulnerability for component %s advisory %s: %w", component.ID, affectedRange.AdvisoryID, err)
+			return nil, nil, fmt.Errorf("create vulnerability for component %s advisory %s: %w", component.ID, affectedRange.AdvisoryID, err)
 		}
-		freshMatchIDs[vulnType] = append(freshMatchIDs[vulnType], vulnerability.ID)
-		*created = append(*created, summarizeCreatedFinding(vulnerability))
+		matchIDs[vulnType] = append(matchIDs[vulnType], vulnerability.ID)
+		found = append(found, summarizeCreatedFinding(vulnerability))
 	}
-	return nil
+	return matchIDs, found, nil
 }
 
 func (s *Service) loadAffectedRangesForComponent(ctx context.Context, component dbgen.Component, state *componentMatchState) ([]dbgen.AffectedRange, error) {
@@ -1186,6 +1221,13 @@ func firstNonEmpty(values ...string) string {
 func isUniqueViolation(err error) bool {
 	var pqErr *pq.Error
 	return errors.As(err, &pqErr) && pqErr.Code == "23505"
+}
+
+// isStaleRangeViolation reports a finding written with the id of a range that
+// was deleted after the scan loaded it.
+func isStaleRangeViolation(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23503" && pqErr.Constraint == "findings_affected_range_id_fkey"
 }
 
 // attributionFor decides which name a finding is reported under.

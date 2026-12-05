@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
@@ -204,5 +206,94 @@ func TestFindingsOncePerRepository(t *testing.T) {
 	}
 	if exists, err := queries.FindingExists(ctx, a.ID); err != nil || !exists {
 		t.Errorf("a carried finding was collected: %v %v", exists, err)
+	}
+}
+
+// A dependency finding names the range that matched it. The range's row can
+// be deleted when its advisory changes (ON DELETE SET NULL); the next scan
+// that matches the finding names the range again.
+func TestFindingNamesItsAffectedRangeAgainAfterTheRangeWasReplaced(t *testing.T) {
+	db, queries := openInventoryTestDB(t)
+	ctx := context.Background()
+	snapshotID := createSnapshotForStatusTest(t, ctx, queries, SnapshotStatusComplete)
+	adv, err := queries.UpsertAdvisory(ctx, dbgen.UpsertAdvisoryParams{CanonicalID: "CVE-2099-" + uuid.NewString()[:8], Title: "ranges"})
+	if err != nil {
+		t.Fatalf("UpsertAdvisory: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM advisories WHERE id = $1`, adv.ID)
+	})
+	pkg := uniqueStoreTestName(t, "pkg")
+	createRange := func(fixed string) uuid.UUID {
+		t.Helper()
+		created, err := queries.CreateAffectedRange(ctx, dbgen.CreateAffectedRangeParams{
+			AdvisoryID: adv.ID, Ecosystem: "npm", PackageName: pkg, Fixed: fixed, Source: "osv",
+		})
+		if err != nil {
+			t.Fatalf("CreateAffectedRange: %v", err)
+		}
+		return created.ID
+	}
+	fingerprint := uniqueStoreTestName(t, "fp")
+	match := func(rangeID uuid.NullUUID) (*Vulnerability, error) {
+		params := findingParams(snapshotID, fingerprint, "vulnerable dependency", "high", "detected")
+		params.Type = "dependency"
+		params.AdvisoryID = uuid.NullUUID{UUID: adv.ID, Valid: true}
+		params.AffectedRangeID = rangeID
+		return queries.CreateVulnerability(ctx, params)
+	}
+	stored := func(findingID uuid.UUID) uuid.NullUUID {
+		t.Helper()
+		var rangeID uuid.NullUUID
+		if err := db.QueryRowContext(ctx, `SELECT affected_range_id FROM findings WHERE id = $1`, findingID).Scan(&rangeID); err != nil {
+			t.Fatalf("read affected_range_id: %v", err)
+		}
+		return rangeID
+	}
+
+	first := createRange("1.0.1")
+	finding, err := match(uuid.NullUUID{UUID: first, Valid: true})
+	if err != nil {
+		t.Fatalf("first match: %v", err)
+	}
+	if got := stored(finding.ID); got.UUID != first {
+		t.Fatalf("affected_range_id = %v, want %s", got, first)
+	}
+
+	// The advisory's range changes: the row goes, the finding stays.
+	if err := queries.DeleteAffectedRangesByIDs(ctx, []uuid.UUID{first}); err != nil {
+		t.Fatalf("DeleteAffectedRangesByIDs: %v", err)
+	}
+	if got := stored(finding.ID); got.Valid {
+		t.Fatalf("affected_range_id = %v after its range was deleted, want NULL", got)
+	}
+
+	// A scan that still holds the deleted id is told so by the constraint the
+	// scanner checks for (scanner.isStaleRangeViolation).
+	_, err = match(uuid.NullUUID{UUID: first, Valid: true})
+	var pqErr *pq.Error
+	if !errors.As(err, &pqErr) || pqErr.Code != "23503" || pqErr.Constraint != "findings_affected_range_id_fkey" {
+		t.Fatalf("match with a deleted range: %v, want a findings_affected_range_id_fkey violation", err)
+	}
+
+	// The next match names the new range on the same finding.
+	second := createRange("1.0.2")
+	again, err := match(uuid.NullUUID{UUID: second, Valid: true})
+	if err != nil {
+		t.Fatalf("second match: %v", err)
+	}
+	if again.ID != finding.ID {
+		t.Fatalf("second match created finding %s, want %s", again.ID, finding.ID)
+	}
+	if got := stored(finding.ID); got.UUID != second {
+		t.Fatalf("affected_range_id = %v after the second match, want %s", got, second)
+	}
+
+	// A report that names no range keeps the one stored.
+	if _, err := match(uuid.NullUUID{}); err != nil {
+		t.Fatalf("match without a range: %v", err)
+	}
+	if got := stored(finding.ID); got.UUID != second {
+		t.Fatalf("affected_range_id = %v after a match without a range, want %s", got, second)
 	}
 }

@@ -62,17 +62,12 @@ func (q *Queries) CreateAffectedRange(ctx context.Context, arg CreateAffectedRan
 	return i, err
 }
 
-const deleteAffectedRangesByAdvisoryAndSource = `-- name: DeleteAffectedRangesByAdvisoryAndSource :exec
-DELETE FROM affected_ranges WHERE advisory_id = $1 AND source = $2
+const deleteAffectedRangesByIDs = `-- name: DeleteAffectedRangesByIDs :exec
+DELETE FROM affected_ranges WHERE id = ANY($1::uuid[])
 `
 
-type DeleteAffectedRangesByAdvisoryAndSourceParams struct {
-	AdvisoryID uuid.UUID `json:"advisory_id"`
-	Source     string    `json:"source"`
-}
-
-func (q *Queries) DeleteAffectedRangesByAdvisoryAndSource(ctx context.Context, arg DeleteAffectedRangesByAdvisoryAndSourceParams) error {
-	_, err := q.db.ExecContext(ctx, deleteAffectedRangesByAdvisoryAndSource, arg.AdvisoryID, arg.Source)
+func (q *Queries) DeleteAffectedRangesByIDs(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, deleteAffectedRangesByIDs, pq.Array(ids))
 	return err
 }
 
@@ -364,6 +359,52 @@ SELECT id, advisory_id, ecosystem, package_name, introduced, fixed, last_affecte
 
 func (q *Queries) ListAffectedRangesByAdvisory(ctx context.Context, advisoryID uuid.UUID) ([]AffectedRange, error) {
 	rows, err := q.db.QueryContext(ctx, listAffectedRangesByAdvisory, advisoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AffectedRange{}
+	for rows.Next() {
+		var i AffectedRange
+		if err := rows.Scan(
+			&i.ID,
+			&i.AdvisoryID,
+			&i.Ecosystem,
+			&i.PackageName,
+			&i.Introduced,
+			&i.Fixed,
+			&i.LastAffected,
+			&i.Source,
+			&i.CreatedAt,
+			&i.Release,
+			pq.Array(&i.VulnerableSymbols),
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAffectedRangesByAdvisoryAndSource = `-- name: ListAffectedRangesByAdvisoryAndSource :many
+SELECT id, advisory_id, ecosystem, package_name, introduced, fixed, last_affected, source, created_at, release, vulnerable_symbols FROM affected_ranges WHERE advisory_id = $1 AND source = $2 ORDER BY created_at, id
+`
+
+type ListAffectedRangesByAdvisoryAndSourceParams struct {
+	AdvisoryID uuid.UUID `json:"advisory_id"`
+	Source     string    `json:"source"`
+}
+
+// The ranges one provider holds on an advisory, oldest first, for the
+// ingester to reconcile against what the provider returns now.
+func (q *Queries) ListAffectedRangesByAdvisoryAndSource(ctx context.Context, arg ListAffectedRangesByAdvisoryAndSourceParams) ([]AffectedRange, error) {
+	rows, err := q.db.QueryContext(ctx, listAffectedRangesByAdvisoryAndSource, arg.AdvisoryID, arg.Source)
 	if err != nil {
 		return nil, err
 	}

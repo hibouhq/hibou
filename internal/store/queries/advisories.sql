@@ -119,8 +119,13 @@ SELECT * FROM affected_ranges WHERE advisory_id = ANY($1::uuid[]);
 -- name: ListAffectedRangesByPackage :many
 SELECT * FROM affected_ranges WHERE ecosystem = $1 AND package_name = $2;
 
--- name: DeleteAffectedRangesByAdvisoryAndSource :exec
-DELETE FROM affected_ranges WHERE advisory_id = $1 AND source = $2;
+-- name: ListAffectedRangesByAdvisoryAndSource :many
+-- The ranges one provider holds on an advisory, oldest first, for the
+-- ingester to reconcile against what the provider returns now.
+SELECT * FROM affected_ranges WHERE advisory_id = $1 AND source = $2 ORDER BY created_at, id;
+
+-- name: DeleteAffectedRangesByIDs :exec
+DELETE FROM affected_ranges WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ListAdvisoryIDsForExport :many
 -- Keyset page of advisories with a range in the ecosystems, for the

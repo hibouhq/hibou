@@ -147,8 +147,12 @@ func (q *Queries) ListAffectedRangesByAdvisoryIDs(ctx context.Context, advisoryI
 	return q.db.ListAffectedRangesByAdvisoryIDs(ctx, advisoryIDs)
 }
 
-func (q *Queries) DeleteAffectedRangesByAdvisoryAndSource(ctx context.Context, arg dbgen.DeleteAffectedRangesByAdvisoryAndSourceParams) error {
-	return q.db.DeleteAffectedRangesByAdvisoryAndSource(ctx, arg)
+func (q *Queries) ListAffectedRangesByAdvisoryAndSource(ctx context.Context, arg dbgen.ListAffectedRangesByAdvisoryAndSourceParams) ([]dbgen.AffectedRange, error) {
+	return q.db.ListAffectedRangesByAdvisoryAndSource(ctx, arg)
+}
+
+func (q *Queries) DeleteAffectedRangesByIDs(ctx context.Context, ids []uuid.UUID) error {
+	return q.db.DeleteAffectedRangesByIDs(ctx, ids)
 }
 
 func (q *Queries) ListAffectedRangesByPackage(ctx context.Context, arg dbgen.ListAffectedRangesByPackageParams) ([]dbgen.AffectedRange, error) {

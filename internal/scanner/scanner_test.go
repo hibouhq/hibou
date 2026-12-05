@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/rs/zerolog"
 
 	"github.com/hibouhq/hibou/internal/advisory"
@@ -46,6 +47,9 @@ type mockScannerStore struct {
 	copyCalls    int
 	reusedFrom   []uuid.UUID
 	reuseLookups int
+	// createVulnerabilityErr, when set, decides whether a write fails.
+	createVulnerabilityErr func(arg dbgen.CreateVulnerabilityParams) error
+	rangeLoads             int
 }
 
 func newMockScannerStore() *mockScannerStore {
@@ -103,6 +107,7 @@ func (m *mockScannerStore) UpdateScanProvider(_ context.Context, arg dbgen.Updat
 }
 
 func (m *mockScannerStore) ListAffectedRangesByPackage(_ context.Context, arg dbgen.ListAffectedRangesByPackageParams) ([]dbgen.AffectedRange, error) {
+	m.rangeLoads++
 	return append([]dbgen.AffectedRange(nil), m.affectedRanges[packageKey(arg.Ecosystem, arg.PackageName)]...), nil
 }
 
@@ -129,6 +134,11 @@ func (m *mockScannerStore) GetAdvisoryByID(_ context.Context, id uuid.UUID) (dbg
 }
 
 func (m *mockScannerStore) CreateVulnerability(_ context.Context, arg dbgen.CreateVulnerabilityParams) (*store.Vulnerability, error) {
+	if m.createVulnerabilityErr != nil {
+		if err := m.createVulnerabilityErr(arg); err != nil {
+			return nil, err
+		}
+	}
 	m.vulnerabilities = append(m.vulnerabilities, arg)
 	vulnID := uuid.New()
 	m.createdVulnIDs = append(m.createdVulnIDs, vulnID)
@@ -335,6 +345,115 @@ func TestRunScanBasicFlow(t *testing.T) {
 	}
 	if bus.events[len(bus.events)-1].Type != events.VulnerabilitiesFound {
 		t.Fatalf("expected vulnerabilities.found batch event, got %#v", bus.events)
+	}
+}
+
+// staleRangeErr is what PostgreSQL answers to a finding that names a deleted
+// range.
+func staleRangeErr() error {
+	return fmt.Errorf("create: %w", &pq.Error{Code: "23503", Constraint: "findings_affected_range_id_fkey"})
+}
+
+// An ingest elsewhere replaced a package's ranges after this scan loaded
+// them. The component is matched again from the ranges as they are now, and
+// what the failed attempt had found is not counted twice.
+func TestRunScanMatchesAgainWhenARangeWasReplaced(t *testing.T) {
+	store := newMockScannerStore()
+	cache := newMockCache()
+	ingester := newMockIngester()
+	bus := &mockBus{}
+	first, second := uuid.New(), uuid.New()
+	staleID, replacedID := uuid.New(), uuid.New()
+	keptID := uuid.New()
+	key := packageKey("npm", "leftpad")
+
+	store.components = []dbgen.Component{{ID: uuid.New(), Name: "leftpad", Version: "1.2.0", Ecosystem: "npm"}}
+	store.affectedRanges[key] = []dbgen.AffectedRange{
+		{ID: keptID, AdvisoryID: first, Ecosystem: "npm", PackageName: "leftpad", Fixed: "2.0.0"},
+		{ID: staleID, AdvisoryID: second, Ecosystem: "npm", PackageName: "leftpad", Fixed: "2.0.0"},
+	}
+	store.advisories[first] = dbgen.Advisory{ID: first, CanonicalID: "OSV-1", Severity: dbgen.SeverityLevelHigh}
+	store.advisories[second] = dbgen.Advisory{ID: second, CanonicalID: "OSV-2", Severity: dbgen.SeverityLevelHigh}
+	cache.results["osv"] = []provider.AdvisoryResult{{ProviderID: "OSV-1"}, {ProviderID: "OSV-2"}}
+	ingester.results["osv"] = map[string]uuid.UUID{"OSV-1": first, "OSV-2": second}
+	store.createVulnerabilityErr = func(arg dbgen.CreateVulnerabilityParams) error {
+		if arg.AffectedRangeID.UUID != staleID {
+			return nil
+		}
+		// The other ingest committed: the second advisory's range is a new row.
+		store.affectedRanges[key][1].ID = replacedID
+		return staleRangeErr()
+	}
+
+	service := New(store, cache, ingester, bus, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv"}}, zerolog.Nop())
+	if _, err := service.RunScan(context.Background(), uuid.New(), []string{"osv"}, "user"); err != nil {
+		t.Fatalf("RunScan returned error: %v", err)
+	}
+	if got := store.providerStatuses["osv"].Status; got != "complete" {
+		t.Fatalf("provider status = %q, want complete", got)
+	}
+	if store.rangeLoads != 2 {
+		t.Errorf("ranges loaded %d times, want 2 (once, and once more after the stale range)", store.rangeLoads)
+	}
+	// First attempt: the kept range. Second attempt: both.
+	written := []uuid.UUID{}
+	for _, vuln := range store.vulnerabilities {
+		written = append(written, vuln.AffectedRangeID.UUID)
+	}
+	if want := []uuid.UUID{keptID, keptID, replacedID}; !reflect.DeepEqual(written, want) {
+		t.Errorf("findings written with ranges %v, want %v", written, want)
+	}
+	// The scan reports the second attempt only: two findings, not three.
+	if got := freshCountForType(store.markStaleCalls, "dependency"); got != 2 {
+		t.Errorf("fresh dependency findings = %d, want 2", got)
+	}
+	found := bus.events[len(bus.events)-1]
+	if found.Type != events.VulnerabilitiesFound {
+		t.Fatalf("last event = %s, want vulnerabilities.found", found.Type)
+	}
+	payload, _ := found.Payload.(map[string]any)
+	if identifiers, _ := payload["identifiers"].([]string); !reflect.DeepEqual(identifiers, []string{"OSV-1", "OSV-2"}) {
+		t.Errorf("vulnerabilities.found identifiers = %v, want [OSV-1 OSV-2]", payload["identifiers"])
+	}
+}
+
+// Ranges that keep changing fail the provider after a bounded number of
+// attempts, and another foreign key is not a reason to try again.
+func TestRunScanStaleRangeAttemptsAreBounded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err      error
+		attempts int
+	}{
+		"stale range":       {err: staleRangeErr(), attempts: staleRangeAttempts},
+		"other foreign key": {err: &pq.Error{Code: "23503", Constraint: "findings_advisory_id_fkey"}, attempts: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newMockScannerStore()
+			cache := newMockCache()
+			ingester := newMockIngester()
+			advisoryID := uuid.New()
+			store.components = []dbgen.Component{{ID: uuid.New(), Name: "leftpad", Version: "1.2.0", Ecosystem: "npm"}}
+			store.affectedRanges[packageKey("npm", "leftpad")] = []dbgen.AffectedRange{
+				{ID: uuid.New(), AdvisoryID: advisoryID, Ecosystem: "npm", PackageName: "leftpad", Fixed: "2.0.0"},
+			}
+			store.advisories[advisoryID] = dbgen.Advisory{ID: advisoryID, CanonicalID: "OSV-1", Severity: dbgen.SeverityLevelHigh}
+			cache.results["osv"] = []provider.AdvisoryResult{{ProviderID: "OSV-1"}}
+			ingester.results["osv"] = map[string]uuid.UUID{"OSV-1": advisoryID}
+			attempts := 0
+			store.createVulnerabilityErr = func(dbgen.CreateVulnerabilityParams) error {
+				attempts++
+				return tc.err
+			}
+
+			service := New(store, cache, ingester, &mockBus{}, map[string]provider.AdvisoryProvider{"osv": mockProvider{name: "osv"}}, zerolog.Nop())
+			_, _ = service.RunScan(context.Background(), uuid.New(), []string{"osv"}, "user")
+			if attempts != tc.attempts {
+				t.Errorf("finding written %d times, want %d", attempts, tc.attempts)
+			}
+			if got := store.providerStatuses["osv"].Status; got != "failed" {
+				t.Errorf("provider status = %q, want failed", got)
+			}
+		})
 	}
 }
 

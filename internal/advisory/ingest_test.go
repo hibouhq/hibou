@@ -3,8 +3,11 @@ package advisory
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -248,21 +251,122 @@ func (m *mockIngesterStore) CreateAffectedRange(_ context.Context, arg dbgen.Cre
 		LastAffected: arg.LastAffected,
 		Source:       arg.Source,
 		CreatedAt:    time.Now().UTC(),
+
+		Release:           arg.Release,
+		VulnerableSymbols: arg.VulnerableSymbols,
 	}
 	m.ranges[arg.AdvisoryID] = append(m.ranges[arg.AdvisoryID], created)
 	return created, nil
 }
 
-func (m *mockIngesterStore) DeleteAffectedRangesByAdvisoryAndSource(_ context.Context, arg dbgen.DeleteAffectedRangesByAdvisoryAndSourceParams) error {
+func (m *mockIngesterStore) ListAffectedRangesByAdvisoryAndSource(_ context.Context, arg dbgen.ListAffectedRangesByAdvisoryAndSourceParams) ([]dbgen.AffectedRange, error) {
 	m.recordTxScopedCall()
-	filtered := m.ranges[arg.AdvisoryID][:0]
+	listed := []dbgen.AffectedRange{}
 	for _, affectedRange := range m.ranges[arg.AdvisoryID] {
-		if affectedRange.Source != arg.Source {
-			filtered = append(filtered, affectedRange)
+		if affectedRange.Source == arg.Source {
+			listed = append(listed, affectedRange)
 		}
 	}
-	m.ranges[arg.AdvisoryID] = filtered
+	return listed, nil
+}
+
+func (m *mockIngesterStore) DeleteAffectedRangesByIDs(_ context.Context, ids []uuid.UUID) error {
+	m.recordTxScopedCall()
+	for advisoryID, ranges := range m.ranges {
+		kept := ranges[:0]
+		for _, affectedRange := range ranges {
+			if !slices.Contains(ids, affectedRange.ID) {
+				kept = append(kept, affectedRange)
+			}
+		}
+		m.ranges[advisoryID] = kept
+	}
 	return nil
+}
+
+// A range the provider still returns keeps its row, and so its id: findings
+// and running scans reference ranges by id.
+func TestIngestKeepsTheRowsOfUnchangedAffectedRanges(t *testing.T) {
+	store := newMockIngesterStore()
+	ingester := NewIngester(store, zerolog.Nop())
+	ctx := context.Background()
+
+	ingest := func(providerName string, ranges ...AffectedRange) uuid.UUID {
+		t.Helper()
+		ids, err := ingester.Ingest(ctx, providerName, []IngestResult{{
+			ProviderID:     "CVE-2026-2222",
+			Title:          "ranges",
+			RawData:        json.RawMessage(`{}`),
+			AffectedRanges: ranges,
+		}})
+		if err != nil {
+			t.Fatalf("Ingest returned error: %v", err)
+		}
+		return ids["CVE-2026-2222"]
+	}
+	// rows maps what is stored of each range to the ids of its rows.
+	rows := func(advisoryID uuid.UUID) map[string][]uuid.UUID {
+		out := map[string][]uuid.UUID{}
+		for _, r := range store.ranges[advisoryID] {
+			key := strings.Join([]string{r.Source, r.PackageName, r.Introduced, r.Fixed, r.Release, strings.Join(r.VulnerableSymbols, "+")}, "|")
+			out[key] = append(out[key], r.ID)
+		}
+		return out
+	}
+
+	v1 := AffectedRange{Ecosystem: "npm", PackageName: "leftpad", Introduced: "1.0.0", Fixed: "1.0.5"}
+	v2 := AffectedRange{Ecosystem: "npm", PackageName: "leftpad", Introduced: "2.0.0", Fixed: "2.0.3"}
+	deb := AffectedRange{Ecosystem: "deb", PackageName: "leftpad", Fixed: "1.0.5-1", Release: "12"}
+	// v2 twice: a provider may repeat a range, and each copy has a row.
+	advisoryID := ingest("osv", v1, v2, v2, deb)
+	ingest("trivy", v1)
+	before := rows(advisoryID)
+	if len(store.ranges[advisoryID]) != 5 {
+		t.Fatalf("stored %d ranges, want 5", len(store.ranges[advisoryID]))
+	}
+
+	// The same answer again changes nothing.
+	ingest("osv", v1, v2, v2, deb)
+	if after := rows(advisoryID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("re-ingesting the same ranges changed their rows:\n before %v\n after  %v", before, after)
+	}
+
+	// A changed answer touches only what changed: v1 gains a fix in another
+	// release line, one copy of v2 goes, the Debian release changes, the
+	// range gains symbols. trivy's row is another provider's.
+	v3 := AffectedRange{Ecosystem: "npm", PackageName: "leftpad", Introduced: "3.0.0", Fixed: "3.1.0"}
+	deb13 := AffectedRange{Ecosystem: "deb", PackageName: "leftpad", Fixed: "1.0.5-1", Release: "13"}
+	v2symbols := v2
+	v2symbols.VulnerableSymbols = []string{"leftpad.Pad"}
+	ingest("osv", v1, v2, v3, deb13, v2symbols)
+	after := rows(advisoryID)
+	for _, kept := range []string{"osv|leftpad|1.0.0|1.0.5||", "trivy|leftpad|1.0.0|1.0.5||"} {
+		if !reflect.DeepEqual(after[kept], before[kept]) {
+			t.Errorf("%s: rows %v, want the unchanged %v", kept, after[kept], before[kept])
+		}
+	}
+	if got, was := after["osv|leftpad|2.0.0|2.0.3||"], before["osv|leftpad|2.0.0|2.0.3||"]; len(got) != 1 || !slices.Contains(was, got[0]) {
+		t.Errorf("v2: rows %v, want one of the two stored %v", got, was)
+	}
+	for key, want := range map[string]int{
+		"osv|leftpad|3.0.0|3.1.0||":            1,
+		"osv|leftpad||1.0.5-1|13|":             1,
+		"osv|leftpad||1.0.5-1|12|":             0,
+		"osv|leftpad|2.0.0|2.0.3||leftpad.Pad": 1,
+	} {
+		if got := len(after[key]); got != want {
+			t.Errorf("%s: %d rows, want %d", key, got, want)
+		}
+	}
+	if len(store.ranges[advisoryID]) != 6 {
+		t.Errorf("stored %d ranges, want 6", len(store.ranges[advisoryID]))
+	}
+
+	// No range left: the provider's rows go, the other provider's stay.
+	ingest("osv")
+	if after := rows(advisoryID); len(after) != 1 || !reflect.DeepEqual(after["trivy|leftpad|1.0.0|1.0.5||"], before["trivy|leftpad|1.0.0|1.0.5||"]) {
+		t.Errorf("after an empty answer: %v, want trivy's row only", after)
+	}
 }
 
 func TestIngesterIngestUsesTransactionAndCommits(t *testing.T) {
