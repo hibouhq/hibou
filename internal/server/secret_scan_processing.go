@@ -245,7 +245,7 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 	}
 
 	branch := strings.TrimPrefix(normalizeStoredRefName(job.RefName), "refs/heads/")
-	incremental := job.Mode == store.SecretScanModeIncremental && job.FromCommit != "" && job.FromCommit != gitZeroSHA
+	incremental := job.Mode == store.SecretScanModeIncremental && !isDeletedRefSHA(job.FromCommit)
 	var created int
 	if incremental {
 		created, err = s.secretScanner.RunIncrementalScan(ctx, repo.ID, snapshot.ID, target.cloneURL, branch, job.FromCommit, job.ToCommit, token)
@@ -564,14 +564,14 @@ func (s *Server) maybeEnqueueSecretScan(ctx context.Context, repo *store.Reposit
 		return nil
 	}
 	after := strings.TrimSpace(event.After)
-	if after == "" || after == gitZeroSHA {
+	if isDeletedRefSHA(after) {
 		// Branch deletion: nothing to scan.
 		return nil
 	}
 
 	mode := store.SecretScanModeIncremental
 	from := strings.TrimSpace(event.Before)
-	if from == "" || from == gitZeroSHA {
+	if isDeletedRefSHA(from) {
 		// New branch or unknown base: no range to diff against.
 		mode = store.SecretScanModeFull
 		from = ""

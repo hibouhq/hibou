@@ -748,6 +748,31 @@ Bundled default: SeaweedFS.
 - SeaweedFS is Hibou's default shared artifact store for Helm and multi-replica deployments.
 - SeaweedFS uses its own ReadWriteOnce PVC, so it works on clusters that only provide block storage.
 
+## Git repository hash formats (SHA-1 and SHA-256)
+
+Hibou accepts full repository-native Git object IDs in both SHA-1 (40
+hexadecimal characters) and SHA-256 (64 hexadecimal characters) formats without
+converting, truncating, or padding them (see
+[ADR-057](adr/057-sha-256-git-repository-support.md)).
+
+### Operator requirements
+
+- **Git:** 2.30 or later on server and worker hosts. Native Git clones negotiate
+  the repository's object format automatically; do not force a global
+  `--object-format` override.
+- **Scanners:** verify the pinned versions in your runtime image before enabling
+  SHA-256 repositories. An incompatible scanner must fail visibly rather than
+  producing an empty successful report.
+
+### Qualification matrix
+
+| Component | Tested version | Local SHA-256 status | Notes |
+|---|---|---|---|
+| Native Git (`gitexec`, `cvefeed`, `secretscan`, `remediation`) | Git 2.56.0 | Verified | Partial clones, `ls-tree`, exact commit checkout, diff ranges, archive snapshots, and remediation generation tested against local SHA-1 and SHA-256 repos |
+| Gitleaks | 8.30.1 | Verified | Full and incremental `--log-opts` scans emit full 64-character SHA-256 commit IDs |
+| Betterleaks | 1.7.1 | Verified | Uses native `git log` for repository scans; full and incremental `--log-opts` scans emit full 64-character SHA-256 commit IDs |
+| GitHub.com / GHEC preview | Public preview | Pending live qualification | Run opt-in live qualification against a disposable SHA-256 repo before advertising production support; does not imply GHES, GitLab, or Forgejo SHA-256 support |
+
 External S3-compatible endpoint: configuration only.
 
 - Disable bundled SeaweedFS and set `artifact.backend=s3` plus `artifact.s3.*` values to target any S3-compatible endpoint with no code change.
