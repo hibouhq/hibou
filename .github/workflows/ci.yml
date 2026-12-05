@@ -381,12 +381,7 @@ jobs:
               tags="${chart_version}"
             elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
               chart_version="0.0.0-pr.${PR_NUMBER}"
-              app_version="pr-${PR_NUMBER
-            # Compute tags and versions
-            sha_tag="sha-${GITHUB_SHA:0:7}"
-            if [[ "${REF_NAME}" == v* ]]; then
-              chart_version="${REF_NAME#v}"
-              app_version="${REF_NAME#v}"
+              app_version="pr-${PR_NUMBER}"
               tags="${chart_version}"
             else
               chart_version="0.0.0-${sha_tag}"
