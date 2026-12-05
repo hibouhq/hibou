@@ -130,6 +130,8 @@ workload:
     - name: internal-oci-auth
   runtimeClassName: your-qualified-userns-compatible-runtime
   runtimeValidated: true # only after the actual cluster qualification
+  isolation:
+    mode: userNamespace # or gvisor / unsandboxed, see "Isolation modes"
   tls:
     existingSecret: hibou-workload-tls
   caBundle: |
@@ -174,6 +176,9 @@ optional `HIBOU_REMEDIATION_REGISTRY_TOKEN_FILE` /
 proxies or public npm/Maven/PyPI version lookups), and on the controller
 `HIBOU_WORKLOAD_NAMESPACE`, `HIBOU_WORKLOAD_CONTROLLER_NAMESPACE`,
 `HIBOU_WORKLOAD_RUNTIME_CLASS`, `HIBOU_WORKLOAD_RUNTIME_VALIDATED=true`,
+`HIBOU_WORKLOAD_ISOLATION` (`userNamespace`, `gvisor` or `unsandboxed`;
+`unsandboxed` also needs
+`HIBOU_WORKLOAD_ISOLATION_ACCEPT_RISK=jobs-share-host-kernel`),
 `HIBOU_WORKLOAD_SERVICE_ACCOUNT`, `HIBOU_WORKLOAD_BROKER_URL`,
 `HIBOU_WORKLOAD_CA`, `HIBOU_WORKLOAD_TLS_CERT_FILE`, and
 `HIBOU_WORKLOAD_TLS_KEY_FILE` (plus optional `HIBOU_WORKLOAD_IMAGE_PULL_SECRETS`,
@@ -205,7 +210,27 @@ release's scoped policies. Cluster-scoped native admission policy installation
 requires appropriate installer rights, not additional controller rights.
 
 Jobs require `hostUsers: false` with a fixed non-root UID, dropped capabilities,
-read-only rootfs and no privilege escalation. There is no host-user/root fallback.
+read-only rootfs and no privilege escalation. There is no automatic host-user/root
+fallback.
+
+### Isolation modes
+
+`workload.isolation.mode` selects the execution boundary explicitly. See the
+ADR-056 isolation modes amendment.
+
+| Mode | `hostUsers` | RuntimeClass | Use when |
+|---|---|---|---|
+| `userNamespace` (default) | `false` | Required | A sandbox runtime that supports pod user namespaces is qualified. |
+| `gvisor` | `true` | Required. The controller refuses to start unless its handler is `runsc` | gVisor is the sandbox. runsc cannot yet join pod user namespaces ([gvisor/gvisor#13303](https://github.com/gvisor/gvisor/issues/13303)); the gVisor Sentry is the user boundary. |
+| `unsandboxed` | `false` | Optional | Only trusted repositories are remediated, or jobs are pinned to a separately justified node boundary. Requires `acceptRisk: jobs-share-host-kernel`. |
+
+> [!WARNING]
+> `unsandboxed` runs untrusted repository code on the shared host kernel
+> without a sandbox runtime. A kernel or container-runtime escape compromises
+> the node, the cluster and every secret it can reach. Only use it with
+> trusted repositories. The chart refuses to render it without the exact
+> acknowledgement; Helm NOTES and the controller startup log repeat the warning.
+
 Qualify Linux kernel, idmapped volume filesystems, CRI/OCI runtime, RuntimeClass,
 CNI and Kubernetes version as described in ADR-056. Tune bounded class resources
 under `workload.job.resources`, controller resources under

@@ -25,9 +25,21 @@ workload:
   imagePullSecrets: []
   # - name: internal-oci-auth
   # Operator-owned sandbox RuntimeClass, never created by this chart. Qualify
-  # hostUsers:false with its runtime, Linux kernel, filesystems and every node.
+  # it with the selected isolation mode, Linux kernel, filesystems and every node.
   runtimeClassName: ""
   runtimeValidated: false
+  isolation:
+    # userNamespace: hostUsers:false on a qualified sandbox RuntimeClass (default).
+    # gvisor: runtimeClassName must use the runsc handler; jobs run with
+    #   hostUsers:true because runsc cannot yet join CRI pod user namespaces
+    #   (gvisor/gvisor#13303). The gVisor Sentry is the user/kernel boundary.
+    # unsandboxed: hostUsers:false on runc (runtimeClassName optional), no sandbox.
+    #   RISK: remediation jobs run untrusted repository code on the shared host
+    #   kernel. A kernel or container-runtime escape compromises the node, the
+    #   cluster and every secret it can reach. Only use with trusted repositories.
+    #   Requires acceptRisk: jobs-share-host-kernel.
+    mode: userNamespace
+    acceptRisk: ""
   deadlineSeconds: 600
   # Public CA PEM for the controller broker; not a credential.
   caBundle: ""

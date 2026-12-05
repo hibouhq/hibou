@@ -51,4 +51,34 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ include "hibou.workloadController" . }}
+{{- if eq (include "hibou.workloadIsolation" .) "gvisor" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "hibou.workloadController" . }}-{{ .Release.Namespace }}-runtimeclass
+  labels:
+    {{- include "hibou.labels" . | nindent 4 }}
+rules:
+  # Read-only: lets the controller confirm the gvisor RuntimeClass uses runsc.
+  - apiGroups: ["node.k8s.io"]
+    resources: ["runtimeclasses"]
+    resourceNames: [{{ .Values.workload.runtimeClassName | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "hibou.workloadController" . }}-{{ .Release.Namespace }}-runtimeclass
+  labels:
+    {{- include "hibou.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "hibou.workloadController" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "hibou.workloadController" . }}-{{ .Release.Namespace }}-runtimeclass
+{{- end }}
 {{- end }}

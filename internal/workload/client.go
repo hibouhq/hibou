@@ -153,6 +153,14 @@ func (c *Client) version(ctx context.Context) error {
 	return nil
 }
 
+func (c *Client) runtimeClassHandler(ctx context.Context, name string) (string, error) {
+	var rc struct{ Handler string }
+	if err := c.request(ctx, http.MethodGet, "/apis/node.k8s.io/v1/runtimeclasses/"+url.PathEscape(name), nil, &rc); err != nil {
+		return "", err
+	}
+	return rc.Handler, nil
+}
+
 func (c *Client) jobs(ns string) string {
 	return "/apis/batch/v1/namespaces/" + url.PathEscape(ns) + "/jobs"
 }

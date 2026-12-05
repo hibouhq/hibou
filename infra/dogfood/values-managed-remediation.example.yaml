@@ -4,7 +4,9 @@
 # after values-dogfood.yaml (or merge into your Argo CD Application values).
 #
 # Prerequisites (see infra/dogfood/RUNBOOK-SCALEWAY.md Phase 4.6):
-#   1. k3s >= 1.33 with hostUsers: false user namespaces and a qualified sandbox RuntimeClass
+#   1. k3s >= 1.33 with a qualified sandbox RuntimeClass. Dogfood uses gVisor
+#      (RuntimeClass gvisor, handler runsc) in isolation mode gvisor, because runsc
+#      cannot yet run hostUsers:false pods (gvisor/gvisor#13303).
 #   2. kubectl apply -f infra/dogfood/workload-broker-tls.yaml
 #   3. Copy public CA PEM from secret/hibou-workload-ca (key: ca.crt) into workload.caBundle
 #   4. Copy digest + exact node/npm versions from ghcr.io/hibouhq/hibou-workload-node22
@@ -12,8 +14,10 @@
 workload:
   admission:
     create: true
-  runtimeClassName: REPLACE_WITH_QUALIFIED_RUNTIME_CLASS # e.g. gvisor or kata
-  runtimeValidated: true # set true only after qualifying hostUsers:false on the cluster
+  runtimeClassName: gvisor
+  runtimeValidated: true # set true only after qualifying the isolation mode on the cluster
+  isolation:
+    mode: gvisor
   tls:
     existingSecret: hibou-workload-tls
   caBundle: |

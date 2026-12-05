@@ -67,3 +67,19 @@ NOTE: /metrics on port {{ include "hibou.metricsPort" . }} has no bearer token
 but any pod in the cluster can read it unless hibou.metrics.networkPolicy (or
 hibou.networkPolicy) restricts it.
 {{- end }}
+{{- if .Values.managedRemediation.enabled }}
+{{- $isolation := include "hibou.workloadIsolation" . }}
+{{- if eq $isolation "unsandboxed" }}
+
+WARNING: workload.isolation.mode=unsandboxed. Remediation jobs run untrusted
+repository code on the shared host kernel without a sandbox runtime. A kernel
+or container-runtime escape compromises the node, the cluster and every secret
+it can reach. Only use with trusted repositories.
+{{- else if eq $isolation "gvisor" }}
+
+NOTE: workload.isolation.mode=gvisor. Remediation jobs run on RuntimeClass
+{{ .Values.workload.runtimeClassName }} with hostUsers:true because runsc cannot
+yet join pod user namespaces; the controller refuses to start unless that
+RuntimeClass uses a runsc handler.
+{{- end }}
+{{- end }}

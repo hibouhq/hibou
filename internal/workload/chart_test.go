@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -301,6 +302,9 @@ func TestChartSchemaRejectsUnsafeValuesAndLegacyFlags(t *testing.T) {
 		{"missing-registry", "managedRemediation.registry.url", "", "1.37.0"},
 		{"empty-catalog", "managedRemediation.profiles", []any{}, "1.37.0"},
 		{"duplicate-profile-id", "managedRemediation.profiles.1.id", "node22-npm11", "1.37.0"},
+		{"unknown-isolation", "workload.isolation", map[string]any{"mode": "none"}, "1.37.0"},
+		{"unsandboxed-without-ack", "workload.isolation", map[string]any{"mode": "unsandboxed"}, "1.37.0"},
+		{"unsandboxed-wrong-ack", "workload.isolation", map[string]any{"mode": "unsandboxed", "acceptRisk": "yes"}, "1.37.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := chartValues()
@@ -316,5 +320,64 @@ func TestChartSchemaRejectsUnsafeValuesAndLegacyFlags(t *testing.T) {
 	values["operatorUnrelatedSetting"] = map[string]any{"retained": true}
 	if b, err := lintChart(t, values); err != nil {
 		t.Fatalf("unrelated root rejected: %v %s", err, b)
+	}
+}
+
+func TestChartIsolationModes(t *testing.T) {
+	render := func(isolation map[string]any, runtimeClass string) (string, []map[string]any) {
+		t.Helper()
+		values := chartValues()
+		setChartValue(values, []string{"workload", "isolation"}, isolation)
+		setChartValue(values, []string{"workload", "runtimeClassName"}, runtimeClass)
+		b, err := renderChart(t, values, "1.37.0")
+		if err != nil {
+			t.Fatalf("%v\n%s", err, b)
+		}
+		return string(b), decodeChart(t, b)
+	}
+	controllerEnv := func(objects []map[string]any) map[string]string {
+		env := map[string]string{}
+		for _, o := range objects {
+			if o["kind"] != "Deployment" || !strings.Contains(nested(o, "metadata", "name").(string), "workload") {
+				continue
+			}
+			for _, e := range nested(o, "spec", "template", "spec").(map[string]any)["containers"].([]any)[0].(map[string]any)["env"].([]any) {
+				m := e.(map[string]any)
+				if v, ok := m["value"].(string); ok {
+					env[m["name"].(string)] = v
+				}
+			}
+		}
+		return env
+	}
+
+	raw, objects := render(map[string]any{"mode": "userNamespace"}, "sandbox")
+	if !strings.Contains(raw, "!variables.p.hostUsers") || strings.Contains(raw, "kind: ClusterRole\n") || controllerEnv(objects)["HIBOU_WORKLOAD_ISOLATION"] != "userNamespace" {
+		t.Fatal("default isolation must require hostUsers:false without RuntimeClass read access")
+	}
+
+	raw, objects = render(map[string]any{"mode": "gvisor"}, "gvisor")
+	if !strings.Contains(raw, "has(variables.p.hostUsers) && variables.p.hostUsers &&") || strings.Contains(raw, "!variables.p.hostUsers") {
+		t.Fatal("gvisor admission must require hostUsers:true")
+	}
+	var clusterRole map[string]any
+	for _, o := range objects {
+		if o["kind"] == "ClusterRole" && strings.HasSuffix(nested(o, "metadata", "name").(string), "-runtimeclass") {
+			clusterRole = o
+		}
+	}
+	if clusterRole == nil {
+		t.Fatal("gvisor mode must grant RuntimeClass read access")
+	}
+	rule := clusterRole["rules"].([]any)[0].(map[string]any)
+	if fmt.Sprint(rule["resourceNames"]) != "[gvisor]" || fmt.Sprint(rule["verbs"]) != "[get]" {
+		t.Fatalf("RuntimeClass access must be get-only on the configured class: %v", rule)
+	}
+
+	raw, objects = render(map[string]any{"mode": "unsandboxed", "acceptRisk": "jobs-share-host-kernel"}, "")
+	env := controllerEnv(objects)
+	if !strings.Contains(raw, "!variables.p.hostUsers") || !strings.Contains(raw, "!has(variables.p.runtimeClassName)") ||
+		env["HIBOU_WORKLOAD_ISOLATION"] != "unsandboxed" || env["HIBOU_WORKLOAD_ISOLATION_ACCEPT_RISK"] != "jobs-share-host-kernel" {
+		t.Fatal("unsandboxed mode must keep hostUsers:false, forbid RuntimeClass drift and pass the risk acknowledgement")
 	}
 }

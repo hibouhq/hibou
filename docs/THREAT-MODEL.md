@@ -489,7 +489,7 @@ credentials and the integrity/availability of node and cluster policy.
 | Repudiation | Controller restart or retry obscures who ran or published work | Durable revisions/leases, Job/Pod UID and profile events, separate publication intent/outcome | Audit data remains subject to existing database/administrator integrity risks |
 | Information disclosure | Workload steals source, forge/registry credentials or cross-job results | Dedicated execution namespace, no application Secrets/runtime sockets/host paths/API role, read-only rootfs, scoped broker, default-deny network and bounded private artifacts | A compromised trusted controller retains its configured DB/forge/storage authority; node operators and cluster administrators remain trusted |
 | Denial of service | Repository/tool exhausts CPU, PIDs, disk, requests, queue or cleanup | Deadlines, bounded I/O, class resources, namespace quotas, per-attempt budgets, cancellation and UID-preconditioned cleanup | Cluster CNI, node PID/runtime settings, image caches and storage eviction must be configured/qualified by operators; shared-node contention remains possible |
-| Elevation of privilege | Job creator selects a stronger Pod spec or escapes via host UID/capabilities | Independent admission, restricted PSA, mandatory `hostUsers: false`, non-root UID, no escalation, all capabilities dropped, seccomp and qualified RuntimeClass | User namespaces mitigate host UID/capability exposure but do not prevent every kernel/runtime escape; namespace boundaries alone are not sandboxes |
+| Elevation of privilege | Job creator selects a stronger Pod spec or escapes via host UID/capabilities | Independent admission, restricted PSA, the operator-selected isolation mode (`hostUsers: false` on a qualified sandbox by default; `hostUsers: true` only on a runsc-verified gVisor RuntimeClass), non-root UID, no escalation, all capabilities dropped, seccomp and qualified RuntimeClass | User namespaces mitigate host UID/capability exposure but do not prevent every kernel/runtime escape; namespace boundaries alone are not sandboxes. `gvisor` mode loses user-namespace UID remapping behind the Sentry. The risk-acknowledged `unsandboxed` mode has no sandbox: a host-kernel or runtime escape compromises the node, cluster and reachable secrets |
 
 ### Operational requirements and limitations
 
@@ -499,7 +499,10 @@ need restricted PSA labels and equivalent independent admission/network controls
 The controller cannot administer those policies. Kubernetes 1.33+ API support
 does not establish that the node kernel, CRI/OCI runtime, RuntimeClass and volume
 filesystems support user namespaces; reject unsupported profiles without a
-`hostUsers: true`, root, privileged or broader-network fallback.
+`hostUsers: true`, root, privileged or broader-network fallback. The only
+exceptions are the explicit `workload.isolation.mode` values recorded in
+ADR-056: `gvisor` and the risk-acknowledged `unsandboxed`. Neither is chosen
+automatically.
 
 Qualify negative admission/RBAC, CNI egress and cross-tenant tests, cancellation/
 late results, resource exhaustion, TLS/auth and missing-cache tests on the actual

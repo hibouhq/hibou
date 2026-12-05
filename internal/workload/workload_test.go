@@ -38,6 +38,8 @@ type fakeAPI struct {
 	deny              int
 	dryRunImages      []string
 	dryRunImage       string
+	runtimeHandler    string
+	dryRunHostUsers   []bool
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +54,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/version":
 		_ = json.NewEncoder(w).Encode(map[string]string{"major": "1", "minor": f.version})
+	case strings.HasPrefix(r.URL.Path, "/apis/node.k8s.io/v1/runtimeclasses/"):
+		if f.runtimeHandler == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"handler": f.runtimeHandler})
 	case r.Method == http.MethodPost:
 		var j Job
 		if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
@@ -61,6 +69,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		j.Metadata.UID = "job-uid"
 		if r.URL.Query().Get("dryRun") == "All" {
 			f.dryRunImages = append(f.dryRunImages, j.Spec.Template.Spec.Containers[0].Image)
+			f.dryRunHostUsers = append(f.dryRunHostUsers, j.Spec.Template.Spec.HostUsers)
 			if f.dryRunImage != "" {
 				j.Spec.Template.Spec.Containers[0].Image = f.dryRunImage
 			}
@@ -798,6 +807,61 @@ func TestReadyRejectsDroppedUserNamespaces(t *testing.T) {
 	f.client.http = server.Client()
 	if err := f.runner.Ready(context.Background()); err == nil {
 		t.Fatal("server silently dropped required user namespace field")
+	}
+}
+
+func TestIsolationModes(t *testing.T) {
+	f := setup(t)
+	for name, mutate := range map[string]func(*Config){
+		"unknown mode":            func(c *Config) { c.Isolation = "none" },
+		"unsandboxed without ack": func(c *Config) { c.Isolation = IsolationUnsandboxed },
+		"unsandboxed wrong ack":   func(c *Config) { c.Isolation, c.AcceptRisk = IsolationUnsandboxed, "yes" },
+		"gvisor without class":    func(c *Config) { c.Isolation, c.RuntimeClass = IsolationGVisor, "" },
+		"default without class":   func(c *Config) { c.RuntimeClass = "" },
+	} {
+		c := f.cfg
+		mutate(&c)
+		if _, err := c.normalized(); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+
+	unsandboxed := f.cfg
+	unsandboxed.Isolation, unsandboxed.AcceptRisk, unsandboxed.RuntimeClass = IsolationUnsandboxed, AcceptUnsandboxedRisk, ""
+	unsandboxed, err := unsandboxed.normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(unsandboxed.job(randomID(), randomToken(), "fence", unsandboxed.Images[0]).Spec.Template.Spec)
+	if strings.Contains(string(raw), "runtimeClassName") || !strings.Contains(string(raw), `"hostUsers":false`) {
+		t.Fatalf("unsandboxed spec must keep hostUsers:false without a RuntimeClass: %s", raw)
+	}
+
+	gvisor := f.cfg
+	gvisor.Isolation = IsolationGVisor
+	r, err := NewRunner(gvisor, f.client, f.broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, handler := range []string{"", "runc", "kata-qemu", "runscx"} {
+		f.api.mu.Lock()
+		f.api.runtimeHandler = handler
+		f.api.mu.Unlock()
+		if err := r.Ready(context.Background()); err == nil {
+			t.Fatalf("gvisor isolation accepted RuntimeClass handler %q", handler)
+		}
+	}
+	f.api.mu.Lock()
+	f.api.runtimeHandler, f.api.dryRunHostUsers = "runsc", nil
+	f.api.mu.Unlock()
+	if err := r.Ready(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.api.dryRunHostUsers; len(got) != 1 || !got[0] {
+		t.Fatalf("gvisor jobs must request hostUsers:true, got %v", got)
+	}
+	if err := f.runner.Ready(context.Background()); err != nil {
+		t.Fatalf("default isolation must not need RuntimeClass lookup: %v", err)
 	}
 }
 

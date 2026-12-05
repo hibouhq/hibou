@@ -58,13 +58,21 @@ spec:
         variables.m.labels['workload.hibou.dev/attempt'].matches('^[a-f0-9]{32}$') &&
         variables.m.labels['workload.hibou.dev/fence'].matches('^[a-f0-9]{40}$') &&
         variables.m.labels['workload.hibou.dev/controller'] == {{ printf "%s/%s/%s" $root.Release.Namespace (include "hibou.workloadNamespace" $root) (include "hibou.workloadServiceAccount" $root) | sha256sum | trunc 40 | toJson }} &&
+        {{- if eq (include "hibou.workloadIsolation" $root) "gvisor" }}
+        has(variables.p.hostUsers) && variables.p.hostUsers &&
+        {{- else }}
         has(variables.p.hostUsers) && !variables.p.hostUsers &&
+        {{- end }}
         (!has(variables.p.hostNetwork) || !variables.p.hostNetwork) &&
         (!has(variables.p.hostPID) || !variables.p.hostPID) &&
         (!has(variables.p.hostIPC) || !variables.p.hostIPC) &&
         has(variables.p.automountServiceAccountToken) && !variables.p.automountServiceAccountToken &&
         variables.p.serviceAccountName == {{ include "hibou.workloadServiceAccount" $root | toJson }} &&
+        {{- if $root.Values.workload.runtimeClassName }}
         variables.p.runtimeClassName == {{ $root.Values.workload.runtimeClassName | toJson }} &&
+        {{- else }}
+        (!has(variables.p.runtimeClassName) || variables.p.runtimeClassName == '') &&
+        {{- end }}
         variables.p.restartPolicy == 'Never' &&
         variables.p.activeDeadlineSeconds == {{ $root.Values.workload.deadlineSeconds }} &&
         variables.p.terminationGracePeriodSeconds == 10 &&

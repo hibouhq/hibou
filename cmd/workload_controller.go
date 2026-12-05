@@ -183,6 +183,12 @@ var workloadControllerCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
+			switch workloadConfig.Isolation {
+			case workload.IsolationUnsandboxed:
+				log.Warn().Str("isolation", workloadConfig.Isolation).Msg("UNSANDBOXED: " + workload.UnsandboxedRiskWarning)
+			case workload.IsolationGVisor:
+				log.Info().Str("isolation", workloadConfig.Isolation).Str("runtimeClass", workloadConfig.RuntimeClass).Msg("workload jobs run on gVisor with hostUsers:true; runsc does not yet support pod user namespaces")
+			}
 			k8sRunner, err := workload.NewRunner(workloadConfig, client, broker)
 			if err != nil {
 				return err

@@ -26,6 +26,22 @@ const (
 	MaxBodyBytes     = 192 << 20
 )
 
+// Isolation modes select the operator-qualified execution boundary (ADR-056).
+const (
+	// IsolationUserNamespace requires hostUsers:false on a qualified sandbox RuntimeClass.
+	IsolationUserNamespace = "userNamespace"
+	// IsolationGVisor runs on a gVisor (runsc) RuntimeClass with hostUsers:true, because
+	// runsc cannot yet join CRI pod user namespaces; the Sentry is its own user boundary.
+	IsolationGVisor = "gvisor"
+	// IsolationUnsandboxed keeps hostUsers:false but runs on the shared host kernel
+	// without a sandbox runtime. Requires explicit operator risk acceptance.
+	IsolationUnsandboxed = "unsandboxed"
+	// AcceptUnsandboxedRisk is the exact acknowledgement required for IsolationUnsandboxed.
+	AcceptUnsandboxedRisk = "jobs-share-host-kernel"
+	// UnsandboxedRiskWarning is surfaced wherever unsandboxed execution is enabled.
+	UnsandboxedRiskWarning = "remediation jobs run untrusted repository code on the shared host kernel without a sandbox runtime; a kernel or container-runtime escape compromises the node, the cluster and every secret it can reach. Only use with trusted repositories."
+)
+
 var (
 	dnsName     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	secretName  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
@@ -47,17 +63,35 @@ func DefaultResources() Resources {
 type Config struct {
 	Namespace, ControllerNamespace, RuntimeClass, ServiceAccount string
 	// Images is derived from the approved toolchain catalog, never repository input.
-	Images                        []string
-	BrokerURL, CABundle           string
-	ImagePullSecrets              []string
-	RuntimeValidated              bool
+	Images              []string
+	BrokerURL, CABundle string
+	ImagePullSecrets    []string
+	RuntimeValidated    bool
+	// Isolation is one of the Isolation* modes; empty means IsolationUserNamespace.
+	Isolation, AcceptRisk         string
 	Deadline, PollInterval        time.Duration
 	MaxInputBytes, MaxOutputBytes int64
 	Resources                     Resources
 }
 
 func (c Config) normalized() (Config, error) {
-	for _, s := range []string{c.Namespace, c.ControllerNamespace, c.RuntimeClass, c.ServiceAccount} {
+	if c.Isolation == "" {
+		c.Isolation = IsolationUserNamespace
+	}
+	switch c.Isolation {
+	case IsolationUserNamespace, IsolationGVisor:
+	case IsolationUnsandboxed:
+		if c.AcceptRisk != AcceptUnsandboxedRisk {
+			return c, errors.New("unsandboxed workload isolation requires accepting risk " + AcceptUnsandboxedRisk)
+		}
+	default:
+		return c, errors.New("workload isolation must be userNamespace, gvisor or unsandboxed")
+	}
+	names := []string{c.Namespace, c.ControllerNamespace, c.ServiceAccount}
+	if c.RuntimeClass != "" || c.Isolation != IsolationUnsandboxed {
+		names = append(names, c.RuntimeClass)
+	}
+	for _, s := range names {
 		if len(s) > 63 || !dnsName.MatchString(s) {
 			return c, errors.New("workload requires valid namespace, runtime class and service account names")
 		}
@@ -140,6 +174,8 @@ func ConfigFromEnv() (Config, error) {
 		BrokerURL:           os.Getenv("HIBOU_WORKLOAD_BROKER_URL"),
 		CABundle:            os.Getenv("HIBOU_WORKLOAD_CA"),
 		RuntimeValidated:    os.Getenv("HIBOU_WORKLOAD_RUNTIME_VALIDATED") == "true",
+		Isolation:           os.Getenv("HIBOU_WORKLOAD_ISOLATION"),
+		AcceptRisk:          os.Getenv("HIBOU_WORKLOAD_ISOLATION_ACCEPT_RISK"),
 		Resources:           DefaultResources(),
 	}
 	if os.Getenv("HIBOU_WORKLOAD_IMAGE") != "" {
@@ -184,6 +220,9 @@ func ConfigFromEnv() (Config, error) {
 	}
 	return c.normalized()
 }
+
+// HostUsers reports the hostUsers value required for the configured isolation mode.
+func (c Config) HostUsers() bool { return c.Isolation == IsolationGVisor }
 
 func (c Config) approvedImage(image string) bool {
 	return slices.Contains(c.Images, image)

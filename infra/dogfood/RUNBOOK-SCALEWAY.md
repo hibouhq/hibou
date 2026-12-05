@@ -237,12 +237,17 @@ Important: set `postgresql.persistence.storageClass` and `seaweedfs.storage.stor
 Managed remediation is disabled by default until the cluster runtime, broker
 PKI, and digest-pinned workload image are in place:
 
-1. **Qualify the cluster runtime:** verify k3s is Kubernetes 1.33+ with
-   `hostUsers: false` user-namespace support and install/qualify a sandbox
-   `RuntimeClass` (for example `gvisor` or `kata`). Back up the database,
-   artifact volumes, and k3s datastore before upgrading the single-node host;
-   qualify admission, filesystem, and network-policy enforcement on the actual
-   cluster before setting `runtimeValidated: true`.
+1. **Qualify the cluster runtime:** verify k3s is Kubernetes 1.33+ and
+   install/qualify a sandbox `RuntimeClass`. Dogfood uses gVisor (RuntimeClass
+   `gvisor`, handler `runsc`, configured in the containerd `config-v3.toml.tmpl`)
+   with `workload.isolation.mode: gvisor`. runsc cannot yet start
+   `hostUsers: false` pods
+   ([gvisor/gvisor#13303](https://github.com/gvisor/gvisor/issues/13303)), so
+   that mode runs jobs with `hostUsers: true`. Switch back to `userNamespace`
+   once a runsc release passes the `hostUsers: false` qualification. Back up
+   the database, artifact volumes, and k3s datastore before upgrading the
+   single-node host; qualify admission, filesystem, and network-policy
+   enforcement on the actual cluster before setting `runtimeValidated: true`.
    The Scaleway `k3s_version` default still pins 1.31.4. Update the IaC pin
    after qualification and review the plan carefully: changing cloud-init may
    replace the stateful server.

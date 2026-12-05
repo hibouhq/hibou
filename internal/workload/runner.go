@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -60,13 +61,22 @@ func (r *Runner) Ready(ctx context.Context) error {
 	if err := r.client.version(ctx); err != nil {
 		return err
 	}
+	if r.config.Isolation == IsolationGVisor {
+		handler, err := r.client.runtimeClassHandler(ctx, r.config.RuntimeClass)
+		if err != nil {
+			return err
+		}
+		if handler != "runsc" && !strings.HasPrefix(handler, "runsc-") {
+			return errors.New("gvisor isolation requires a RuntimeClass with a runsc handler")
+		}
+	}
 	for _, image := range r.config.Images {
 		var response Job
 		if err := r.client.request(ctx, http.MethodPost, r.client.jobs(r.config.Namespace)+"?dryRun=All&fieldValidation=Strict", r.config.job(randomID(), randomToken(), "preflight", image), &response); err != nil {
 			return err
 		}
 		p := response.Spec.Template.Spec
-		if !p.hostUsersPresent || p.HostUsers || !r.config.approvedPodImage(p) || p.Containers[0].Image != image ||
+		if !p.hostUsersPresent || p.HostUsers != r.config.HostUsers() || !r.config.approvedPodImage(p) || p.Containers[0].Image != image ||
 			p.RuntimeClassName != r.config.RuntimeClass || p.ServiceAccountName != r.config.ServiceAccount ||
 			p.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p) {
 			return errors.New("admission did not preserve required image/user namespace/runtime/identity fields")
@@ -299,7 +309,7 @@ func (r *Runner) livePod(ctx context.Context, name, jobUID, podUID, attempt, fen
 		return Pod{}, err
 	}
 	if p.Metadata.UID != podUID || p.Metadata.DeletionTimestamp != nil || p.Spec.ServiceAccountName != r.config.ServiceAccount ||
-		p.Spec.RuntimeClassName != r.config.RuntimeClass || !p.Spec.hostUsersPresent || p.Spec.HostUsers ||
+		p.Spec.RuntimeClassName != r.config.RuntimeClass || !p.Spec.hostUsersPresent || p.Spec.HostUsers != r.config.HostUsers() ||
 		!r.config.approvedPodImage(p.Spec) || p.Spec.Containers[0].Image != j.Spec.Template.Spec.Containers[0].Image ||
 		p.Spec.ActiveDeadlineSeconds != int64(r.config.Deadline.Seconds()) || !r.config.approvedPullSecrets(p.Spec) {
 		return Pod{}, errors.New("invalid live Pod identity")

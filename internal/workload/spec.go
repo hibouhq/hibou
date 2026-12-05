@@ -75,7 +75,7 @@ type PodSpec struct {
 	AutomountServiceAccountToken  bool                   `json:"automountServiceAccountToken"`
 	ServiceAccountName            string                 `json:"serviceAccountName"`
 	ImagePullSecrets              []LocalObjectReference `json:"imagePullSecrets,omitempty"`
-	RuntimeClassName              string                 `json:"runtimeClassName"`
+	RuntimeClassName              string                 `json:"runtimeClassName,omitempty"`
 	RestartPolicy                 string                 `json:"restartPolicy"`
 	ActiveDeadlineSeconds         int64                  `json:"activeDeadlineSeconds"`
 	TerminationGracePeriodSeconds int                    `json:"terminationGracePeriodSeconds"`
@@ -196,7 +196,7 @@ func (c Config) job(attempt, token, fence, image string) Job {
 	j.Spec.Template.Metadata = Metadata{Labels: labels}
 
 	p := PodSpec{
-		HostUsers:                     false,
+		HostUsers:                     c.HostUsers(),
 		ServiceAccountName:            c.ServiceAccount,
 		RuntimeClassName:              c.RuntimeClass,
 		RestartPolicy:                 "Never",

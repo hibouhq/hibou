@@ -50,6 +50,11 @@
 {{- end -}}
 {{- end -}}
 
+{{- define "hibou.workloadIsolation" -}}
+{{- $isolation := default dict .Values.workload.isolation -}}
+{{- default "userNamespace" $isolation.mode -}}
+{{- end -}}
+
 {{- define "hibou.validateWorkload" -}}
 {{- if or (hasKey .Values.workload "image") (hasKey .Values.workload "enabled") (hasKey .Values.managedRemediation "profile") -}}
 {{- fail "workload.image, workload.enabled and managedRemediation.profile are retired; enable via managedRemediation.enabled and managedRemediation.profiles" -}}
@@ -78,7 +83,14 @@
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if or (not .Values.workload.runtimeValidated) (not .Values.workload.runtimeClassName) -}}
+{{- $isolation := include "hibou.workloadIsolation" . -}}
+{{- if not (has $isolation (list "userNamespace" "gvisor" "unsandboxed")) -}}
+{{- fail "workload.isolation.mode must be userNamespace, gvisor or unsandboxed" -}}
+{{- end -}}
+{{- if and (eq $isolation "unsandboxed") (ne (default "" .Values.workload.isolation.acceptRisk) "jobs-share-host-kernel") -}}
+{{- fail "workload.isolation.mode=unsandboxed runs untrusted code on the shared host kernel; set workload.isolation.acceptRisk=jobs-share-host-kernel to accept that risk" -}}
+{{- end -}}
+{{- if or (not .Values.workload.runtimeValidated) (and (not .Values.workload.runtimeClassName) (ne $isolation "unsandboxed")) -}}
 {{- fail "workload.runtimeClassName and workload.runtimeValidated=true require operator sandbox/user namespace qualification" -}}
 {{- end -}}
 {{- if or (eq (len .Values.managedRemediation.profiles) 0) (gt (len .Values.managedRemediation.profiles) 32) -}}
@@ -110,7 +122,7 @@
 {{- if or (and .Values.managedRemediation.registry.tokenEnabled (not .Values.managedRemediation.registry.tokenKey)) (and .Values.managedRemediation.registry.caEnabled (not .Values.managedRemediation.registry.caKey)) -}}
 {{- fail "enabled registry token/CA mounts require nonempty tokenKey/caKey" -}}
 {{- end -}}
-{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .Values.workload.runtimeClassName) -}}
+{{- if and .Values.workload.runtimeClassName (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .Values.workload.runtimeClassName)) -}}
 {{- fail "workload.runtimeClassName must be a DNS label" -}}
 {{- end -}}
 {{- if or (not .Values.workload.tls.existingSecret) (not (contains "-----BEGIN CERTIFICATE-----" .Values.workload.caBundle)) -}}

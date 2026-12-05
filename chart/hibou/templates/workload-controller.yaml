@@ -88,6 +88,12 @@ spec:
               value: {{ .Values.workload.runtimeClassName | quote }}
             - name: HIBOU_WORKLOAD_RUNTIME_VALIDATED
               value: {{ .Values.workload.runtimeValidated | quote }}
+            - name: HIBOU_WORKLOAD_ISOLATION
+              value: {{ include "hibou.workloadIsolation" . | quote }}
+            {{- if eq (include "hibou.workloadIsolation" .) "unsandboxed" }}
+            - name: HIBOU_WORKLOAD_ISOLATION_ACCEPT_RISK
+              value: {{ .Values.workload.isolation.acceptRisk | quote }}
+            {{- end }}
             - name: HIBOU_WORKLOAD_SERVICE_ACCOUNT
               value: {{ include "hibou.workloadServiceAccount" . | quote }}
             - name: HIBOU_WORKLOAD_BROKER_URL

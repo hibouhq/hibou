@@ -159,7 +159,9 @@ Default workload templates must support:
 - `hostUsers: false` is required. Linux user namespaces map pod UIDs/GIDs to
   separate host IDs; the fixed non-root UID still applies **inside** the pod.
   Do not disable this field or retry with host users when admission, scheduling,
-  the kernel, a volume filesystem or the runtime cannot support it.
+  the kernel, a volume filesystem or the runtime cannot support it. The only
+  exception is the operator-selected `gvisor` isolation mode (see the
+  [isolation modes amendment](#amendment-operator-selected-isolation-modes-2026-12-05)).
 - No host PID/IPC/network namespaces, privileged mode, host paths, runtime
   sockets, device mounts or broad credentials.
 - Dedicated writable per-job scratch and narrowly bound input/output volumes;
@@ -171,6 +173,8 @@ Default workload templates must support:
 - A validated sandbox runtime class, or a separately justified node/isolation
   boundary, for hostile repository execution. Containers share a kernel;
   do not call the namespace/cgroup baseline equivalent to a VM sandbox.
+  The `unsandboxed` isolation mode is an explicit, risk-acknowledged operator
+  exception to this rule, not a sandbox.
 
 The minimum Kubernetes/CNI/runtime versions and supported security features
 must be recorded by the implementation. If a profile cannot run under the
@@ -346,6 +350,41 @@ Before production rollout:
   rollout/rollback instructions and capability readiness checks.
 - Keep execution disabled by default. Operators enable only a qualified profile;
   readiness must use that exact configuration, never a generic controller heartbeat.
+
+## Amendment: operator-selected isolation modes (2026-12-05)
+
+Dogfood qualification found that gVisor `runsc` (release 20261130.0, k3s
+1.36.7, containerd 2.3.7) cannot start a pod with `hostUsers: false`: the
+gofer fails to join the CRI-pinned user namespace
+([gvisor/gvisor#13303](https://github.com/gvisor/gvisor/issues/13303), fix
+proposed in [gvisor/gvisor#14996](https://github.com/gvisor/gvisor/pull/14996)).
+Kata Containers does not support pod user namespaces either
+([kata-containers/kata-containers#8170](https://github.com/kata-containers/kata-containers/issues/8170)).
+Requiring both a sandbox runtime and `hostUsers: false` therefore left no
+qualifiable runtime. The operator now selects one explicit mode with
+`workload.isolation.mode`; every other baseline control is unchanged.
+
+| Mode | `hostUsers` | RuntimeClass | Boundary |
+|---|---|---|---|
+| `userNamespace` (default) | `false` | Required, operator-qualified sandbox | Unchanged from this ADR. |
+| `gvisor` | `true` | Required; the controller refuses to start unless its handler is `runsc` | gVisor's user-space kernel. The Sentry runs as an unprivileged user in its own empty user namespace under seccomp, so the pod UID is never a host-kernel identity. Escape needs a gVisor bug **and** a host-kernel bug reachable through the Sentry's seccomp allowlist. |
+| `unsandboxed` | `false` | Optional (normally runc) | Namespaces, cgroups, seccomp and user namespaces only, on the shared host kernel. **Not a sandbox.** |
+
+- `gvisor` loses user-namespace UID remapping as defense in depth: scratch
+  files are owned by host UID 65532, and a Sentry compromise is not further
+  remapped. Treat it as interim. Return to `userNamespace` when a runsc release
+  supports pod user namespaces and passes qualification.
+- `unsandboxed` exists for operators who knowingly run only trusted
+  repositories, or who supply a separately justified node boundary (for
+  example a dedicated, tainted node pool). It requires the exact
+  acknowledgement `workload.isolation.acceptRisk: jobs-share-host-kernel`.
+  The chart schema, template validation and controller each reject the mode
+  without it. NOTES and the controller startup log repeat the risk.
+- Admission and the controller enforce the selected `hostUsers` value and
+  RuntimeClass, so a Job cannot drift to another mode at runtime. `gvisor`
+  grants the controller only `get` on the configured RuntimeClass.
+- `workload.runtimeValidated: true` is still required in every mode. It is the
+  operator's statement that the selected mode was qualified on every node.
 
 ## Alternatives
 
