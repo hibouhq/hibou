@@ -171,10 +171,10 @@ func (e Engine) GenerateWithFiles(ctx context.Context, req Request) (*Artifact, 
 		}
 	}
 	gitDirectory := filepath.Join(home, "git-metadata")
-	if _, err := gitOutput(ctx, root, home, "init", "--quiet", "--separate-git-dir="+gitDirectory); err != nil {
+	if err := os.Mkdir(gitDirectory, 0o700); err != nil {
 		return nil, nil, err
 	}
-	if err := os.Chmod(gitDirectory, 0o700); err != nil {
+	if _, err := gitOutput(ctx, root, home, "init", "--quiet", "--separate-git-dir="+gitDirectory); err != nil {
 		return nil, nil, err
 	}
 	if err := rootFS.Chmod(".git", 0o600); err != nil {

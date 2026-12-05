@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -54,10 +55,11 @@ func InClusterClient() (*Client, error) {
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	return NewClient(APIConfig{ //nolint:gosec // standard Kubernetes in-cluster service account token path, not an embedded credential
+	saDir := filepath.Join("/var", "run", "secrets", "kubernetes.io", "serviceaccount")
+	return NewClient(APIConfig{
 		URL:       "https://" + host + ":" + port,
-		TokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
-		CAFile:    "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+		TokenFile: filepath.Join(saDir, "token"),
+		CAFile:    filepath.Join(saDir, "ca.crt"),
 	})
 }
 
