@@ -12,6 +12,10 @@
 #   ./deploy.sh -n                 # dry run: print the helm command only
 #   HIBOU_DOGFOOD_REMEDIATION_VALUES=/path/to/values.yaml ./deploy.sh
 #
+# A pod of the release that crash-loops or cannot pull its image cancels the
+# upgrade early and prints its logs and events instead of waiting for the
+# helm timeout.
+#
 set -euo pipefail
 
 REPO=hibouhq/hibou
@@ -41,7 +45,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --no-wait)    WAIT=0; shift;;
     -n|--dry-run) DRY=1; shift;;
-    -h|--help)    sed -n '2,14p' "$0" | sed 's/^#\{1,\} \{0,1\}//'; exit 0;;
+    -h|--help)    sed -n '2,18p' "$0" | sed 's/^#\{1,\} \{0,1\}//'; exit 0;;
     -*)           echo "unknown option: $1" >&2; exit 1;;
     *)            VERSION="$1"; shift;;
   esac
@@ -151,8 +155,85 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
+# Pods of this release created since DEPLOY_START that cannot start, as
+# "name<TAB>reason" lines. A crash loop or image pull backoff never heals
+# within the helm --wait timeout, so there is no point waiting for it.
+failing_pods() {
+  kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=hibou -o \
+    'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.creationTimestamp}{"\t"}{range .status.initContainerStatuses[*]}{.state.waiting.reason}{" "}{end}{range .status.containerStatuses[*]}{.state.waiting.reason}{" "}{end}{"\n"}{end}' \
+    2>/dev/null | awk -F'\t' -v since="$DEPLOY_START" '
+      $2 >= since && match($3, /CrashLoopBackOff|ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError/) {
+        print $1 "\t" substr($3, RSTART, RLENGTH)
+      }'
+}
+
+explain_pod() {
+  local pod="$1" reason="$2"
+  echo >&2
+  echo "---- pod ${pod}: ${reason}" >&2
+  # The previous container's output holds the startup error of a crash loop;
+  # right after a restart it can be missing, so fall back to the current one.
+  local logs
+  logs="$(kubectl logs -n "$NAMESPACE" "$pod" --all-containers --previous --tail=30 2>/dev/null)" || logs=""
+  [ -n "$logs" ] || logs="$(kubectl logs -n "$NAMESPACE" "$pod" --all-containers --tail=30 2>/dev/null)" || logs=""
+  echo "${logs:-(no container output)}" >&2
+  kubectl get events -n "$NAMESPACE" --field-selector "involvedObject.name=${pod},type=Warning" \
+    --sort-by=.lastTimestamp 2>/dev/null | tail -n 5 >&2 || true
+  case "$pod" in
+    *workload-controller*)
+      echo "hint: the workload controller validates the managed remediation settings at startup;" >&2
+      echo "      fix ${REMEDIATION_VALUES:-the remediation values file} and deploy again." >&2
+      ;;
+  esac
+}
+
+explain_failure() {
+  local found=0 pod reason
+  while IFS=$'\t' read -r pod reason; do
+    [ -n "$pod" ] || continue
+    found=1
+    explain_pod "$pod" "$reason"
+  done < <(failing_pods)
+  if [ "$found" -eq 0 ]; then
+    echo >&2
+    echo "---- pods of this release that are not ready" >&2
+    kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=hibou 2>/dev/null \
+      | awk 'NR == 1 || ($3 != "Running" && $3 != "Completed") || $2 ~ /^0\//' >&2 || true
+    echo "---- recent warning events" >&2
+    kubectl get events -n "$NAMESPACE" --field-selector type=Warning --sort-by=.lastTimestamp 2>/dev/null \
+      | tail -n 10 >&2 || true
+  fi
+  echo >&2
+  echo "Release status: $(helm status hibou -n "$NAMESPACE" -o json 2>/dev/null \
+    | sed -n 's/.*"status":"\([a-z-]*\)".*/\1/p' | head -n 1)" >&2
+  echo "To restore the previous revision: helm history hibou -n ${NAMESPACE}" >&2
+  echo "                                   helm rollback hibou <revision> -n ${NAMESPACE} --wait" >&2
+}
+
 info "Deploying ${VERSION}"
-helm "${HELM_ARGS[@]}"
+DEPLOY_START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+helm "${HELM_ARGS[@]}" &
+HELM_PID=$!
+ABORTED=""
+while kill -0 "$HELM_PID" 2>/dev/null; do
+  sleep 10
+  ABORTED="$(failing_pods | head -n 1)" || ABORTED=""
+  if [ -n "$ABORTED" ]; then
+    echo >&2
+    echo "error: pod ${ABORTED%%$'\t'*} is in ${ABORTED#*$'\t'}; cancelling the helm upgrade" >&2
+    # On SIGTERM helm cancels its wait and marks the release failed rather
+    # than leaving it pending-upgrade, so the next deploy is not blocked.
+    # (SIGINT is ignored by background jobs of a non-interactive shell.)
+    kill -TERM "$HELM_PID" 2>/dev/null || true
+    break
+  fi
+done
+HELM_STATUS=0
+wait "$HELM_PID" || HELM_STATUS=$?
+if [ -n "$ABORTED" ] || [ "$HELM_STATUS" -ne 0 ]; then
+  explain_failure
+  die "deployment of ${VERSION} failed"
+fi
 
 info "Verifying"
 kubectl rollout status "deploy/hibou" -n "$NAMESPACE" --timeout=180s

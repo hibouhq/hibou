@@ -29,7 +29,10 @@ managedRemediation:
   enabled: true
   allowPublicRegistries: true
   registry:
-    url: https://registry.npmjs.org
+    # Must be an internal HTTPS npm mirror (Verdaccio, Artifactory, Nexus...).
+    # The controller refuses registry.npmjs.org even with allowPublicRegistries,
+    # which only opens the public Maven/PyPI routes and version listing.
+    url: https://REPLACE_WITH_INTERNAL_NPM_MIRROR/
   profiles:
     - id: node22-npm12
       image: ghcr.io/hibouhq/hibou-workload-node22@sha256:REPLACE_WITH_64_HEX_DIGEST
