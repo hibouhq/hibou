@@ -7,6 +7,8 @@ package dbgen
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +24,27 @@ func (q *Queries) CountPackageSignals(ctx context.Context) (int64, error) {
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const countProjectScorecards = `-- name: CountProjectScorecards :one
+SELECT count(*)::bigint FROM project_scorecards
+`
+
+func (q *Queries) CountProjectScorecards(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProjectScorecards)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const deleteUnusedProjectScorecards = `-- name: DeleteUnusedProjectScorecards :exec
+DELETE FROM project_scorecards
+WHERE last_seen_at < $1
+`
+
+func (q *Queries) DeleteUnusedProjectScorecards(ctx context.Context, olderThan time.Time) error {
+	_, err := q.db.ExecContext(ctx, deleteUnusedProjectScorecards, olderThan)
+	return err
 }
 
 const getPackageSignalsByPurls = `-- name: GetPackageSignalsByPurls :many
@@ -56,6 +79,45 @@ func (q *Queries) GetPackageSignalsByPurls(ctx context.Context, purls []string) 
 			&i.Source,
 			&i.FetchedAt,
 			&i.SourceRepo,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getProjectScorecards = `-- name: GetProjectScorecards :many
+SELECT project_key, score, checks, scored_commit, scorecard_version, scored_at, status, fetched_at, next_fetch_at, last_seen_at FROM project_scorecards
+WHERE project_key = ANY($1::text[])
+`
+
+func (q *Queries) GetProjectScorecards(ctx context.Context, projectKeys []string) ([]ProjectScorecard, error) {
+	rows, err := q.db.QueryContext(ctx, getProjectScorecards, pq.Array(projectKeys))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProjectScorecard{}
+	for rows.Next() {
+		var i ProjectScorecard
+		if err := rows.Scan(
+			&i.ProjectKey,
+			&i.Score,
+			&i.Checks,
+			&i.ScoredCommit,
+			&i.ScorecardVersion,
+			&i.ScoredAt,
+			&i.Status,
+			&i.FetchedAt,
+			&i.NextFetchAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -184,6 +246,65 @@ func (q *Queries) ListPackageSourceRepos(ctx context.Context, purls []string) ([
 	return items, nil
 }
 
+const listProjectScorecardHistory = `-- name: ListProjectScorecardHistory :many
+SELECT project_key, scored_at, score, check_scores
+FROM project_scorecard_history
+WHERE project_key = $1
+ORDER BY scored_at ASC
+`
+
+func (q *Queries) ListProjectScorecardHistory(ctx context.Context, projectKey string) ([]ProjectScorecardHistory, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectScorecardHistory, projectKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProjectScorecardHistory{}
+	for rows.Next() {
+		var i ProjectScorecardHistory
+		if err := rows.Scan(
+			&i.ProjectKey,
+			&i.ScoredAt,
+			&i.Score,
+			&i.CheckScores,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markProjectScorecardError = `-- name: MarkProjectScorecardError :exec
+INSERT INTO project_scorecards (
+    project_key, status, fetched_at, next_fetch_at
+)
+VALUES ($1, 'error', now(), $2)
+ON CONFLICT (project_key) DO UPDATE SET
+    status = CASE
+        WHEN project_scorecards.score IS NULL THEN 'error'
+        ELSE project_scorecards.status
+    END,
+    fetched_at = now(),
+    next_fetch_at = EXCLUDED.next_fetch_at
+`
+
+type MarkProjectScorecardErrorParams struct {
+	ProjectKey  string    `json:"project_key"`
+	NextFetchAt time.Time `json:"next_fetch_at"`
+}
+
+func (q *Queries) MarkProjectScorecardError(ctx context.Context, arg MarkProjectScorecardErrorParams) error {
+	_, err := q.db.ExecContext(ctx, markProjectScorecardError, arg.ProjectKey, arg.NextFetchAt)
+	return err
+}
+
 const purgeAllPackageSignals = `-- name: PurgeAllPackageSignals :exec
 DELETE FROM package_signals
 `
@@ -192,6 +313,52 @@ DELETE FROM package_signals
 // otherwise show cooldown and deprecation states nobody refreshes.
 func (q *Queries) PurgeAllPackageSignals(ctx context.Context) error {
 	_, err := q.db.ExecContext(ctx, purgeAllPackageSignals)
+	return err
+}
+
+const recordProjectScorecardHistory = `-- name: RecordProjectScorecardHistory :exec
+INSERT INTO project_scorecard_history (project_key, scored_at, score, check_scores)
+SELECT $1, $2, $3, $4::jsonb
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM (
+        SELECT score, check_scores
+        FROM project_scorecard_history
+        WHERE project_key = $1
+        ORDER BY scored_at DESC
+        LIMIT 1
+    ) previous
+    WHERE previous.score = $3
+      AND previous.check_scores = $4::jsonb
+)
+ON CONFLICT (project_key, scored_at) DO NOTHING
+`
+
+type RecordProjectScorecardHistoryParams struct {
+	ProjectKey  string          `json:"project_key"`
+	ScoredAt    time.Time       `json:"scored_at"`
+	Score       float64         `json:"score"`
+	CheckScores json.RawMessage `json:"check_scores"`
+}
+
+func (q *Queries) RecordProjectScorecardHistory(ctx context.Context, arg RecordProjectScorecardHistoryParams) error {
+	_, err := q.db.ExecContext(ctx, recordProjectScorecardHistory,
+		arg.ProjectKey,
+		arg.ScoredAt,
+		arg.Score,
+		arg.CheckScores,
+	)
+	return err
+}
+
+const touchProjectScorecards = `-- name: TouchProjectScorecards :exec
+UPDATE project_scorecards
+SET last_seen_at = now()
+WHERE project_key = ANY($1::text[])
+`
+
+func (q *Queries) TouchProjectScorecards(ctx context.Context, projectKeys []string) error {
+	_, err := q.db.ExecContext(ctx, touchProjectScorecards, pq.Array(projectKeys))
 	return err
 }
 
@@ -278,6 +445,58 @@ func (q *Queries) UpsertPackageSignals(ctx context.Context, arg UpsertPackageSig
 		pq.Array(arg.RecommendedVersions),
 		pq.Array(arg.SourceRepos),
 		pq.Array(arg.Raws),
+	)
+	return err
+}
+
+const upsertProjectScorecard = `-- name: UpsertProjectScorecard :exec
+INSERT INTO project_scorecards (
+    project_key, score, checks, scored_commit, scorecard_version, scored_at,
+    status, fetched_at, next_fetch_at
+)
+VALUES (
+    $1,
+    $2,
+    $3::jsonb,
+    $4,
+    $5,
+    nullif($6, '')::timestamptz,
+    $7,
+    now(),
+    $8
+)
+ON CONFLICT (project_key) DO UPDATE SET
+    score = EXCLUDED.score,
+    checks = EXCLUDED.checks,
+    scored_commit = EXCLUDED.scored_commit,
+    scorecard_version = EXCLUDED.scorecard_version,
+    scored_at = EXCLUDED.scored_at,
+    status = EXCLUDED.status,
+    fetched_at = now(),
+    next_fetch_at = EXCLUDED.next_fetch_at
+`
+
+type UpsertProjectScorecardParams struct {
+	ProjectKey       string          `json:"project_key"`
+	Score            sql.NullFloat64 `json:"score"`
+	Checks           json.RawMessage `json:"checks"`
+	ScoredCommit     string          `json:"scored_commit"`
+	ScorecardVersion string          `json:"scorecard_version"`
+	ScoredAt         interface{}     `json:"scored_at"`
+	Status           string          `json:"status"`
+	NextFetchAt      time.Time       `json:"next_fetch_at"`
+}
+
+func (q *Queries) UpsertProjectScorecard(ctx context.Context, arg UpsertProjectScorecardParams) error {
+	_, err := q.db.ExecContext(ctx, upsertProjectScorecard,
+		arg.ProjectKey,
+		arg.Score,
+		arg.Checks,
+		arg.ScoredCommit,
+		arg.ScorecardVersion,
+		arg.ScoredAt,
+		arg.Status,
+		arg.NextFetchAt,
 	)
 	return err
 }

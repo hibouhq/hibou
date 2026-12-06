@@ -23,6 +23,13 @@
                 class="source-badge"
                 :class="`source-${sourceKeyFor(source)}`"
               >{{ source }}</span>
+              <ScorecardBadge
+                v-if="scorecard"
+                :scorecard="scorecard"
+                size="xs"
+                interactive
+                @click="scrollToPosture"
+              />
             </div>
             <div
               v-if="component.purl"
@@ -230,6 +237,118 @@
           </p>
         </div>
 
+        <!-- Upstream project posture (ADR-059 §9.5): placed after active
+             vulnerabilities so posture never competes with CVE triage. -->
+        <section
+          v-if="scorecard || component.signals"
+          id="upstream-project"
+          ref="postureSectionRef"
+          class="mt-5 rounded-xl border border-surface-border-subtle bg-surface-overlay/30 p-4"
+        >
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-sm font-semibold uppercase tracking-wide text-gray-300">
+                  Upstream project
+                </h3>
+                <span
+                  v-if="projectKey"
+                  class="rounded border border-surface-border px-1.5 py-px text-[10px] text-gray-400"
+                >declared by registry</span>
+              </div>
+              <div class="mt-1 flex flex-wrap items-center gap-3 text-xs">
+                <a
+                  v-if="repoHref && projectKey"
+                  :href="repoHref"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 font-mono text-accent hover:underline"
+                >
+                  {{ projectKey }}
+                  <ExternalLink class="h-3 w-3" />
+                </a>
+                <span
+                  v-else-if="projectKey"
+                  class="font-mono text-gray-300"
+                >{{ projectKey }}</span>
+                <a
+                  v-if="viewerHref"
+                  :href="viewerHref"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 text-gray-400 transition hover:text-gray-200"
+                >
+                  scorecard.dev
+                  <ExternalLink class="h-3 w-3" />
+                </a>
+              </div>
+            </div>
+            <ScorecardBadge
+              :scorecard="scorecard"
+              size="md"
+            />
+          </div>
+
+          <div
+            v-if="hasProjectScore && scorecard"
+            class="mt-3 space-y-3"
+          >
+            <div class="grid gap-3 md:grid-cols-2">
+              <ScorecardCheckStrip
+                v-if="scorecard.checks?.length"
+                :checks="scorecard.checks"
+              />
+              <ScorecardTrend
+                v-if="projectDetail?.history?.length && projectDetail.history.length >= 2"
+                :history="projectDetail.history"
+              />
+            </div>
+
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
+              <span v-if="reachRepoCount > 0">
+                Used by <span class="font-medium text-gray-200">{{ reachRepoCount }}</span>
+                {{ reachRepoCount === 1 ? 'repository' : 'repositories' }} in this organization
+              </span>
+              <span v-if="projectDetail?.package_count">
+                · <span class="font-medium text-gray-200">{{ projectDetail.package_count }}</span>
+                {{ projectDetail.package_count === 1 ? 'package' : 'packages' }} from this project
+              </span>
+            </div>
+
+            <p
+              v-if="band === 'weak' && component.relationship === 'direct'"
+              class="rounded-lg border border-dashed border-gray-500/50 bg-surface-overlay/50 px-3 py-2 text-xs text-gray-300"
+            >
+              Direct dependency with weak Scorecard posture: consider evaluating an alternative, pinning versions, or reviewing upstream updates before upgrading.
+            </p>
+            <p
+              v-else-if="band === 'weak' && directParents.length > 0"
+              class="rounded-lg border border-dashed border-gray-500/50 bg-surface-overlay/50 px-3 py-2 text-xs text-gray-300"
+            >
+              Indirect dependency pulled in by <span class="font-mono text-gray-100">{{ directParents.slice(0, 3).join(', ') }}</span><span v-if="directParents.length > 3"> (+{{ directParents.length - 3 }} more)</span>: review those direct dependencies to change or replace it.
+            </p>
+
+            <ScorecardPanel
+              :scorecard="scorecard"
+              :can-show-details="Boolean(provider && slug && projectKey)"
+              :details-by-check="projectDetail?.details"
+              :loading-details="loadingDetails"
+              :details-error="detailsError"
+              @request-details="fetchProjectDetails"
+            />
+          </div>
+
+          <div
+            v-else
+            class="mt-3"
+          >
+            <ScorecardStateNote
+              :scorecard="scorecard"
+              :source-repo="component.signals?.source_repo"
+            />
+          </div>
+        </section>
+
         <!-- Where it comes from (ADR-045 §5): the files, the sources and what
              they say about the component. -->
         <div
@@ -377,19 +496,36 @@
 
 <script setup lang="ts">
 import { ExternalLink } from 'lucide-vue-next'
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
-import type { ComponentWithVulns } from '@/api/client'
+import { api, type ComponentWithVulns, type ScorecardProjectDetail } from '@/api/client'
 import CweChips from '@/components/finding/CweChips.vue'
 import MalwareIcon from '@/components/finding/MalwareIcon.vue'
+import ScorecardBadge from '@/components/openssf/scorecard/ScorecardBadge.vue'
+import ScorecardCheckStrip from '@/components/openssf/scorecard/ScorecardCheckStrip.vue'
+import ScorecardPanel from '@/components/openssf/scorecard/ScorecardPanel.vue'
+import ScorecardStateNote from '@/components/openssf/scorecard/ScorecardStateNote.vue'
+import ScorecardTrend from '@/components/openssf/scorecard/ScorecardTrend.vue'
 import { advisoryUrl } from '@/lib/findingDisplay'
 import { ecosystemKey, sourceKey } from '@/lib/purl'
 import { inventoryProducerLabel } from '@/lib/componentProvenance'
+import {
+  extractDirectParents,
+  hasScore,
+  projectKeyFromSignals,
+  projectRepoUrl,
+  scorecardBand,
+  scorecardViewerUrl,
+} from '@/lib/openssf/scorecard'
 
 const props = defineProps<{
   component: ComponentWithVulns
   /** Offer the .hibou.yaml not-shipped entry for this component (ADR-045 §6). */
   canMarkNotShipped?: boolean
+  provider?: string
+  slug?: string
+  orgRepos?: string[]
+  initialSection?: 'scorecard'
 }>()
 
 const emit = defineEmits<{
@@ -410,6 +546,66 @@ const paths = computed(() => props.component.paths ?? [])
 const modules = computed(() => props.component.modules ?? [])
 const inventorySources = computed(() => props.component.inventory_sources ?? [])
 const inventoryProducers = computed(() => props.component.inventory_producers ?? [])
+
+const postureSectionRef = ref<HTMLElement | null>(null)
+const scorecard = computed(() => props.component.signals?.scorecard)
+const hasProjectScore = computed(() => hasScore(scorecard.value))
+const band = computed(() => scorecardBand(scorecard.value))
+const projectKey = computed(() => projectKeyFromSignals(props.component.signals))
+const repoHref = computed(() => projectRepoUrl(projectKey.value))
+const viewerHref = computed(() => scorecardViewerUrl(projectKey.value))
+const directParents = computed(() => extractDirectParents(usagePaths.value, props.component.name))
+
+const projectDetail = ref<ScorecardProjectDetail | null>(null)
+const loadingDetails = ref(false)
+const detailsError = ref('')
+
+const reachRepoCount = computed(() => {
+  if (projectDetail.value?.repos_using?.length) return projectDetail.value.repos_using.length
+  return props.orgRepos?.length ?? 0
+})
+
+async function fetchProjectSummary() {
+  if (!props.provider || !props.slug || !projectKey.value || !hasProjectScore.value) {
+    projectDetail.value = null
+    return
+  }
+  try {
+    const res = await api.getOrgScorecard(props.provider, props.slug, projectKey.value, false)
+    projectDetail.value = res.data
+  } catch {
+    // Summary/history/fan-in enrichment is non-blocking; cached component data still renders.
+  }
+}
+
+async function fetchProjectDetails() {
+  if (!props.provider || !props.slug || !projectKey.value || loadingDetails.value) return
+  loadingDetails.value = true
+  detailsError.value = ''
+  try {
+    const res = await api.getOrgScorecard(props.provider, props.slug, projectKey.value, true)
+    projectDetail.value = res.data
+    if (res.data.details_error) {
+      detailsError.value = res.data.details_error
+    }
+  } catch (err) {
+    detailsError.value = err instanceof Error ? err.message : 'Failed to load details'
+  } finally {
+    loadingDetails.value = false
+  }
+}
+
+function scrollToPosture() {
+  postureSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+watch(
+  () => `${props.provider ?? ''}/${props.slug ?? ''}/${projectKey.value ?? ''}`,
+  () => {
+    void fetchProjectSummary()
+  },
+  { immediate: true },
+)
 
 const relationshipText = computed(() => {
   switch (props.component.relationship) {
@@ -459,6 +655,11 @@ function onEsc(event: KeyboardEvent) {
   }
 }
 
-onMounted(() => document.addEventListener('keydown', onEsc))
+onMounted(() => {
+  document.addEventListener('keydown', onEsc)
+  if (props.initialSection === 'scorecard') {
+    void nextTick(() => scrollToPosture())
+  }
+})
 onUnmounted(() => document.removeEventListener('keydown', onEsc))
 </script>

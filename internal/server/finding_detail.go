@@ -177,8 +177,12 @@ func (s *Server) handleGetFindingDetail(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if finding.ComponentPurl != nil && *finding.ComponentPurl != "" {
-		if row, ok := s.packageSignalsFor(r.Context(), []string{*finding.ComponentPurl})[*finding.ComponentPurl]; ok {
-			response.Signals = componentSignalsFromRow(row, time.Now())
+		signalsMap := s.packageSignalsFor(r.Context(), []string{*finding.ComponentPurl})
+		if row, ok := signalsMap[*finding.ComponentPurl]; ok {
+			signals := componentSignalsFromRow(row, time.Now())
+			scorecards := s.scorecardsForSignals(r.Context(), signalsMap)
+			signals.Scorecard = s.scorecardForSignal(row.SourceRepo, scorecards)
+			response.Signals = signals
 		}
 	}
 	if finding.AdvisoryID != nil {

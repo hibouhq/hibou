@@ -39,6 +39,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.AdvisoryScan.Interval != 6*time.Hour {
 		t.Errorf("expected default advisory scan interval 6h, got %s", cfg.AdvisoryScan.Interval)
 	}
+	if !cfg.OpenSSF.Scorecard.Enabled || cfg.OpenSSF.Scorecard.DailyBudget != 5000 {
+		t.Errorf("unexpected OpenSSF Scorecard defaults: %#v", cfg.OpenSSF.Scorecard)
+	}
 	if len(cfg.AdvisoryScan.Providers) != 3 || cfg.AdvisoryScan.Providers[0] != "osv" || cfg.AdvisoryScan.Providers[1] != "trivy" || cfg.AdvisoryScan.Providers[2] != "cvelistv5" {
 		t.Fatalf("expected default advisory scan providers [osv trivy cvelistv5], got %v", cfg.AdvisoryScan.Providers)
 	}

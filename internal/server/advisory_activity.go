@@ -11,6 +11,7 @@ import (
 	"github.com/hibouhq/hibou/internal/cvefeed"
 	"github.com/hibouhq/hibou/internal/cvetriage"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
+	"github.com/hibouhq/hibou/internal/provider/openssf/scorecard"
 	"github.com/hibouhq/hibou/internal/store"
 )
 
@@ -49,6 +50,9 @@ type activityResponse struct {
 	// up and what failed, and that is what tells "no signals" from "never
 	// synced". Absent when the provider is switched off.
 	DepsDev *depsdev.Health `json:"depsdev,omitempty"`
+	// Scorecard is the external project's posture sync state. Absent when
+	// the provider is switched off.
+	Scorecard *scorecard.Health `json:"scorecard,omitempty"`
 }
 
 type corpusState struct {
@@ -110,6 +114,19 @@ func (s *Server) handleAdvisoryEvents(w http.ResponseWriter, r *http.Request) {
 			var health depsdev.Health
 			if json.Unmarshal(raw, &health) == nil {
 				response.DepsDev = &health
+			}
+		}
+		if s.cfg.OpenSSF.Scorecard.Enabled {
+			raw, scorecardErr := s.queries.GetInstanceSettingValue(r.Context(), scorecard.HealthSettingKey)
+			if scorecardErr != nil {
+				s.log.Warn().Err(scorecardErr).Msg("failed to load Scorecard health state")
+			} else if len(raw) > 0 {
+				var health scorecard.Health
+				if err := json.Unmarshal(raw, &health); err != nil {
+					s.log.Warn().Err(err).Msg("failed to decode Scorecard health state")
+				} else {
+					response.Scorecard = &health
+				}
 			}
 		}
 	}

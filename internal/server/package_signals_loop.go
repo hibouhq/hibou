@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
+	"github.com/hibouhq/hibou/internal/provider/openssf/scorecard"
 	"github.com/hibouhq/hibou/internal/store"
 )
 
@@ -47,9 +49,13 @@ func (s *Server) runPackageSignalsPass(ctx context.Context) {
 		return
 	}
 	defer packageSignalsActive.Store(false)
-	_, err := store.WithLeaderLock(ctx, s.db, store.LockPackageSignals, s.packageSignalsPass)
+	ran, err := store.WithLeaderLock(ctx, s.db, store.LockPackageSignals, s.packageSignalsPass)
 	if err != nil {
 		s.log.Error().Err(err).Msg("package signals pass failed")
+		return
+	}
+	if ran && s.cfg.OpenSSF.Scorecard.Enabled {
+		s.runScorecardPass(ctx)
 	}
 }
 
@@ -269,6 +275,7 @@ func (s *Server) attachPackageSignals(ctx context.Context, vulnerabilities []sto
 	if len(rows) == 0 {
 		return
 	}
+	scorecards := s.scorecardsForSignals(ctx, rows)
 	now := time.Now()
 	for i := range vulnerabilities {
 		purl := vulnerabilities[i].ComponentPurl
@@ -276,7 +283,89 @@ func (s *Server) attachPackageSignals(ctx context.Context, vulnerabilities []sto
 			continue
 		}
 		if row, ok := rows[*purl]; ok {
-			vulnerabilities[i].Signals = componentSignalsFromRow(row, now)
+			signals := componentSignalsFromRow(row, now)
+			signals.Scorecard = s.scorecardForSignal(row.SourceRepo, scorecards)
+			vulnerabilities[i].Signals = signals
 		}
 	}
+}
+
+// scorecardsForSignals batch-loads cached OpenSSF Scorecard rows for every
+// unique github.com repository key referenced by the given package signals.
+func (s *Server) scorecardsForSignals(ctx context.Context, signals map[string]store.PackageSignal) map[string]store.ProjectScorecard {
+	if len(signals) == 0 {
+		return nil
+	}
+	projectKeys := make([]string, 0, len(signals))
+	seen := make(map[string]struct{}, len(signals))
+	for _, row := range signals {
+		key := scorecard.ProjectKey(row.SourceRepo)
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		projectKeys = append(projectKeys, key)
+	}
+	return s.scorecardsFor(ctx, projectKeys)
+}
+
+func (s *Server) scorecardForSignal(sourceRepo string, cached map[string]store.ProjectScorecard) *scorecardSummaryResponse {
+	if !s.cfg.OpenSSF.Scorecard.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(sourceRepo) == "" {
+		return &scorecardSummaryResponse{Status: "unknown_source"}
+	}
+	key := scorecard.ProjectKey(sourceRepo)
+	if key == "" {
+		return &scorecardSummaryResponse{Status: "unsupported_host"}
+	}
+	if row, found := cached[key]; found {
+		return s.scorecardSummaryFromRow(row)
+	}
+	return &scorecardSummaryResponse{
+		Status:     "pending",
+		ProjectKey: key,
+	}
+}
+
+func (s *Server) scorecardsFor(ctx context.Context, projectKeys []string) map[string]store.ProjectScorecard {
+	out := make(map[string]store.ProjectScorecard, len(projectKeys))
+	if !s.cfg.OpenSSF.Scorecard.Enabled || s.queries == nil || len(projectKeys) == 0 {
+		return out
+	}
+	rows, err := s.queries.GetProjectScorecards(ctx, projectKeys)
+	if err != nil {
+		s.log.Warn().Err(err).Msg("failed to load Scorecard results")
+		return out
+	}
+	return rows
+}
+
+func (s *Server) scorecardSummaryFromRow(row store.ProjectScorecard) *scorecardSummaryResponse {
+	out := &scorecardSummaryResponse{
+		Status:     row.Status,
+		ProjectKey: row.ProjectKey,
+		FetchedAt:  row.FetchedAt.UTC().Format(time.RFC3339),
+	}
+	if row.Score.Valid {
+		score := row.Score.Float64
+		out.Score = &score
+	}
+	if row.ScoredAt.Valid {
+		scoredAt := row.ScoredAt.Time.UTC().Format(time.RFC3339)
+		out.ScoredAt = &scoredAt
+	}
+	out.ScoredCommit = row.ScoredCommit
+	out.ScorecardVersion = row.ScorecardVersion
+	if len(row.Checks) > 0 {
+		if err := json.Unmarshal(row.Checks, &out.Checks); err != nil {
+			s.log.Warn().Err(err).Str("project_key", row.ProjectKey).Msg("failed to decode cached Scorecard checks")
+			out.Checks = nil
+		}
+	}
+	return out
 }

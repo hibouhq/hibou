@@ -151,6 +151,7 @@ type Server struct {
 	// coverageRefreshRunner coalesces org scan-coverage refreshes.
 	coverageRefreshRunner   coalescingRunner
 	remediationVersionCache remediationVersionCache
+	scorecardDetailsCache   scorecardDetailsCache
 }
 
 type healthResponse struct {
@@ -776,6 +777,7 @@ func (s *Server) routes(siteFS fs.FS) {
 					r.Get("/vulnerabilities", s.handleListOrgVulnerabilities)
 					r.Get("/cwes", s.handleListOrgCWEs)
 					r.Get("/components", s.handleListOrgComponents)
+					r.Get("/scorecards", s.handleGetOrgScorecard)
 					// Package policy (ADR-048): registry proxies, CI steps and agents
 					// ask before a version is used; admins record acceptances.
 					r.Get("/policy/packages", s.handlePackagePolicy)

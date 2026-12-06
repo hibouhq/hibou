@@ -110,4 +110,54 @@ describe('LibraryDetailModal', () => {
         expect(html).toContain('table-fixed')
         expect(html).toContain('overflow-x-hidden')
     })
+
+    it('renders Upstream project after Known Vulnerabilities for scored components and state notes for missing scores', async () => {
+        const context: { teleports?: Record<string, string> } = {}
+        await renderToString(createSSRApp({
+            render: () => h(LibraryDetailModal, {
+                component: {
+                    id: 'express', name: 'express', version: '4.18.0', ecosystem: 'npm',
+                    purl: 'pkg:npm/express@4.18.0', vuln_count: 1,
+                    relationship: 'direct',
+                    advisories: [{ id: 'a', canonical_id: 'CVE-2024-1', title: 't', severity: 'high', is_malware: false }],
+                    signals: {
+                        in_cooldown: false, deprecated: false, low_usage: false, unpublished: false,
+                        source: 'deps.dev', fetched_at: '2026-12-05T00:00:00Z',
+                        source_repo: 'https://github.com/expressjs/express',
+                        scorecard: {
+                            status: 'ok',
+                            project_key: 'github.com/expressjs/express',
+                            score: 3.4,
+                            scored_at: '2026-12-01T00:00:00Z',
+                            checks: [{ name: 'Maintained', score: 0, reason: 'inactive' }],
+                        },
+                    },
+                },
+            }),
+        }), context)
+
+        const html = context.teleports?.body ?? ''
+        const vulnsPos = html.indexOf('Known Vulnerabilities')
+        const posturePos = html.indexOf('Upstream project')
+        expect(vulnsPos).toBeGreaterThan(-1)
+        expect(posturePos).toBeGreaterThan(vulnsPos)
+        expect(html).toContain('github.com/expressjs/express')
+        expect(html).toContain('Direct dependency with weak Scorecard posture')
+
+        const missingContext: { teleports?: Record<string, string> } = {}
+        await renderToString(createSSRApp({
+            render: () => h(LibraryDetailModal, {
+                component: {
+                    id: 'internal', name: 'internal', version: '1.0.0', ecosystem: 'npm',
+                    purl: 'pkg:npm/internal@1.0.0', vuln_count: 0,
+                    signals: {
+                        in_cooldown: false, deprecated: false, low_usage: false, unpublished: false,
+                        source: 'deps.dev', fetched_at: '2026-12-05T00:00:00Z',
+                        scorecard: { status: 'unknown_source' },
+                    },
+                },
+            }),
+        }), missingContext)
+        expect(missingContext.teleports?.body ?? '').toContain('Unknown source repository')
+    })
 })

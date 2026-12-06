@@ -86,11 +86,17 @@
         v-model:sort-value="currentSort"
         v-model:sort-direction="currentSortDirection"
         :filters="filterDefs"
+        :counts="filterCounts"
         :sort-options="sortOptions"
         :sort-direction-options="sortDirectionOptions"
         :total-count="components.length"
         :filtered-count="hasActiveFilters ? filteredComponents.length : undefined"
-        placeholder="Filter components... (e.g. ecosystem:npm severity:high)"
+        placeholder="Filter components... (e.g. ecosystem:npm openssf-score<4 severity:high)"
+      />
+
+      <ScorecardSummaryStrip
+        v-model:filters="activeFilters"
+        :summary="postureSummary"
       />
 
       <div class="overflow-hidden rounded-2xl border border-surface-border-subtle">
@@ -126,6 +132,9 @@
                   Version
                 </th>
                 <th class="px-3 py-2 font-medium">
+                  OpenSSF
+                </th>
+                <th class="px-3 py-2 font-medium">
                   License
                 </th>
                 <th class="px-3 py-2 font-medium">
@@ -140,111 +149,147 @@
               </tr>
             </thead>
             <tbody class="divide-y divide-surface-border-subtle">
-              <tr
-                v-for="component in filteredComponents"
+              <template
+                v-for="(component, index) in filteredComponents"
                 :key="component.id"
-                class="cursor-pointer transition hover:bg-white/5"
-                :class="component.vuln_count > 0 ? 'border-l-2 border-l-danger/70' : 'border-l-2 border-l-transparent'"
-                @click="activeComponent = component"
               >
-                <td class="px-3 py-2.5">
-                  <div
-                    v-if="component.sources?.length"
-                    class="flex flex-wrap gap-1"
+                <tr
+                  v-if="unscoredDividerIndex === index"
+                  class="bg-surface-overlay/40"
+                >
+                  <td
+                    colspan="9"
+                    class="px-3 py-1.5 text-[11px] font-medium text-gray-500"
                   >
-                    <span
-                      v-for="source in component.sources"
-                      :key="source"
-                      class="rounded-full border border-surface-border px-2 py-0.5 font-mono text-[11px] text-gray-300"
-                    >{{ source }}</span>
-                  </div>
-                  <span
-                    v-else
-                    class="text-gray-600"
-                  >—</span>
-                </td>
-                <td class="px-3 py-2.5">
-                  <span
-                    class="eco-badge"
-                    :class="`eco-${ecosystemKey(component.ecosystem)}`"
-                  >{{ component.ecosystem || 'unknown' }}</span>
-                </td>
-                <td class="px-3 py-2.5">
-                  <div class="font-medium text-gray-200">
-                    {{ component.name }}
-                  </div>
-                  <div
-                    class="truncate font-mono text-[11px] text-gray-500"
-                    :title="component.purl"
-                  >
-                    {{ component.purl }}
-                  </div>
-                </td>
-                <td class="px-3 py-2.5 font-mono text-xs text-gray-300">
-                  {{ component.version }}
-                </td>
-                <td class="px-3 py-2.5">
-                  <div
-                    v-if="component.licenses?.length"
-                    class="flex flex-wrap gap-1"
-                  >
-                    <span
-                      v-for="licenseId in component.licenses.slice(0, 2)"
-                      :key="licenseId"
-                      class="rounded-full border border-surface-border px-2 py-0.5 font-mono text-[11px] text-gray-300"
-                    >{{ licenseId }}</span>
-                    <span
-                      v-if="component.licenses.length > 2"
-                      class="text-[11px] text-gray-500"
-                      :title="component.licenses.join(', ')"
-                    >+{{ component.licenses.length - 2 }}</span>
-                  </div>
-                  <!-- Absent metadata is a gate-relevant state, not a blank:
-                       deny_unknown defaults to true. -->
-                  <span
-                    v-else
-                    class="text-warn"
-                    title="No license metadata — fails the gate when deny_unknown is on"
-                  >unknown</span>
-                </td>
-                <td class="px-3 py-2.5">
-                  <div class="flex flex-wrap gap-1">
-                    <span
-                      v-for="repoSlug in component.repos.slice(0, 3)"
-                      :key="repoSlug"
-                      class="rounded-full border border-surface-border px-2 py-0.5 text-[11px] text-gray-300"
-                    >{{ repoSlug }}</span>
-                    <span
-                      v-if="component.repos.length > 3"
-                      class="text-[11px] text-gray-500"
-                      :title="component.repos.join(', ')"
-                    >+{{ component.repos.length - 3 }}</span>
-                  </div>
-                </td>
-                <td class="px-3 py-2.5">
-                  <span
-                    class="inline-flex min-w-[1.5rem] items-center justify-center rounded-full px-2 py-0.5 text-xs font-medium"
-                    :class="component.vuln_count > 0 ? 'bg-danger/15 text-danger' : 'text-gray-500'"
-                  >{{ isScannableEcosystem(component.ecosystem) ? component.vuln_count : '—' }}</span>
-                </td>
-                <td class="px-3 py-2.5">
-                  <span class="inline-flex items-center gap-1.5">
-                    <MalwareIcon
-                      v-if="isMalwareComponent(component)"
-                      size="sm"
-                    />
-                    <span
-                      v-if="component.highest_severity"
-                      class="rounded-full px-2 py-0.5 text-xs font-medium"
-                      :class="`sev-${sevKey(component.highest_severity)}`"
-                    >{{ component.highest_severity }}</span>
+                    {{ filteredComponents.length - index }} {{ filteredComponents.length - index === 1 ? 'component' : 'components' }} without an OpenSSF Scorecard score
+                  </td>
+                </tr>
+                <tr
+                  class="cursor-pointer transition hover:bg-white/5"
+                  :class="component.vuln_count > 0 ? 'border-l-2 border-l-danger/70' : 'border-l-2 border-l-transparent'"
+                  @click="openOrgComponent(component)"
+                >
+                  <td class="px-3 py-2.5">
+                    <div
+                      v-if="component.sources?.length"
+                      class="flex flex-wrap gap-1"
+                    >
+                      <span
+                        v-for="source in component.sources"
+                        :key="source"
+                        class="rounded-full border border-surface-border px-2 py-0.5 font-mono text-[11px] text-gray-300"
+                      >{{ source }}</span>
+                    </div>
                     <span
                       v-else
                       class="text-gray-600"
                     >—</span>
-                  </span>
-                </td>
-              </tr>
+                  </td>
+                  <td class="px-3 py-2.5">
+                    <span
+                      class="eco-badge"
+                      :class="`eco-${ecosystemKey(component.ecosystem)}`"
+                    >{{ component.ecosystem || 'unknown' }}</span>
+                  </td>
+                  <td class="px-3 py-2.5">
+                    <div class="font-medium text-gray-200">
+                      {{ component.name }}
+                    </div>
+                    <div
+                      class="truncate font-mono text-[11px] text-gray-500"
+                      :title="component.purl"
+                    >
+                      {{ component.purl }}
+                    </div>
+                  </td>
+                  <td class="px-3 py-2.5 font-mono text-xs text-gray-300">
+                    {{ component.version }}
+                  </td>
+                  <td
+                    class="px-3 py-2.5"
+                    @click.stop
+                  >
+                    <ScorecardPopover
+                      v-if="component.signals"
+                      :scorecard="component.signals.scorecard"
+                      :source-repo="component.signals.source_repo"
+                      :repo-count="component.repos.length"
+                      @open-details="openOrgComponent(component, 'scorecard')"
+                    >
+                      <ScorecardBadge
+                        :scorecard="component.signals.scorecard"
+                        size="xs"
+                        interactive
+                      />
+                    </ScorecardPopover>
+                    <span
+                      v-else
+                      class="text-xs text-gray-600"
+                    >—</span>
+                  </td>
+                  <td class="px-3 py-2.5">
+                    <div
+                      v-if="component.licenses?.length"
+                      class="flex flex-wrap gap-1"
+                    >
+                      <span
+                        v-for="licenseId in component.licenses.slice(0, 2)"
+                        :key="licenseId"
+                        class="rounded-full border border-surface-border px-2 py-0.5 font-mono text-[11px] text-gray-300"
+                      >{{ licenseId }}</span>
+                      <span
+                        v-if="component.licenses.length > 2"
+                        class="text-[11px] text-gray-500"
+                        :title="component.licenses.join(', ')"
+                      >+{{ component.licenses.length - 2 }}</span>
+                    </div>
+                    <!-- Absent metadata is a gate-relevant state, not a blank:
+                       deny_unknown defaults to true. -->
+                    <span
+                      v-else
+                      class="text-warn"
+                      title="No license metadata — fails the gate when deny_unknown is on"
+                    >unknown</span>
+                  </td>
+                  <td class="px-3 py-2.5">
+                    <div class="flex flex-wrap gap-1">
+                      <span
+                        v-for="repoSlug in component.repos.slice(0, 3)"
+                        :key="repoSlug"
+                        class="rounded-full border border-surface-border px-2 py-0.5 text-[11px] text-gray-300"
+                      >{{ repoSlug }}</span>
+                      <span
+                        v-if="component.repos.length > 3"
+                        class="text-[11px] text-gray-500"
+                        :title="component.repos.join(', ')"
+                      >+{{ component.repos.length - 3 }}</span>
+                    </div>
+                  </td>
+                  <td class="px-3 py-2.5">
+                    <span
+                      class="inline-flex min-w-[1.5rem] items-center justify-center rounded-full px-2 py-0.5 text-xs font-medium"
+                      :class="component.vuln_count > 0 ? 'bg-danger/15 text-danger' : 'text-gray-500'"
+                    >{{ isScannableEcosystem(component.ecosystem) ? component.vuln_count : '—' }}</span>
+                  </td>
+                  <td class="px-3 py-2.5">
+                    <span class="inline-flex items-center gap-1.5">
+                      <MalwareIcon
+                        v-if="isMalwareComponent(component)"
+                        size="sm"
+                      />
+                      <span
+                        v-if="component.highest_severity"
+                        class="rounded-full px-2 py-0.5 text-xs font-medium"
+                        :class="`sev-${sevKey(component.highest_severity)}`"
+                      >{{ component.highest_severity }}</span>
+                      <span
+                        v-else
+                        class="text-gray-600"
+                      >—</span>
+                    </span>
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
         </div>
@@ -254,7 +299,11 @@
     <LibraryDetailModal
       v-if="activeComponent"
       :component="activeComponent"
-      @close="activeComponent = null"
+      :provider="provider"
+      :slug="slug"
+      :org-repos="activeComponent.repos"
+      :initial-section="activeModalSection"
+      @close="closeOrgComponent"
     />
   </div>
 </template>
@@ -270,7 +319,22 @@ import EcosystemSunburst from '@/components/EcosystemSunburst.vue'
 import MalwareIcon from '@/components/finding/MalwareIcon.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import LibraryDetailModal from '@/components/LibraryDetailModal.vue'
+import ScorecardBadge from '@/components/openssf/scorecard/ScorecardBadge.vue'
+import ScorecardPopover from '@/components/openssf/scorecard/ScorecardPopover.vue'
+import ScorecardSummaryStrip from '@/components/openssf/scorecard/ScorecardSummaryStrip.vue'
 import { ecosystemKey, isScannableEcosystem } from '@/lib/purl'
+import {
+  OPENSSF_CHECK_FILTER_KEY,
+  OPENSSF_SCORE_FILTER_KEY,
+  OPENSSF_SORT_KEY,
+  OPENSSF_SORT_OPTION,
+  compareByPosture,
+  matchesPostureFilter,
+  openssfFilterCounts,
+  openssfFilterDefs,
+  summarizeComponentPosture,
+  unscoredStartIndex,
+} from '@/lib/openssf/scorecard'
 
 const route = useRoute()
 const provider = computed(() => route.params.provider as string)
@@ -282,8 +346,15 @@ const scanning = ref(false)
 const scanError = ref('')
 const scanMessage = ref('')
 const activeComponent = ref<OrgComponent | null>(null)
+const activeModalSection = ref<'scorecard' | undefined>(undefined)
 
-const activeFilters = ref<Record<string, string>>({})
+const initialScoreFilter =
+  typeof route.query[OPENSSF_SCORE_FILTER_KEY] === 'string' && route.query[OPENSSF_SCORE_FILTER_KEY]
+    ? route.query[OPENSSF_SCORE_FILTER_KEY]
+    : (typeof route.query.scorecard === 'string' && route.query.scorecard ? route.query.scorecard : '')
+const activeFilters = ref<Record<string, string>>(
+  initialScoreFilter ? { [OPENSSF_SCORE_FILTER_KEY]: initialScoreFilter } : {},
+)
 const searchQuery = ref('')
 const currentSort = ref('vulns')
 const currentSortDirection = ref('desc')
@@ -298,6 +369,8 @@ const licenseOptions = computed(() =>
   Array.from(new Set(components.value.map((c) => (c.licenses?.length ? c.licenses : ['unknown'])).flat())).sort(),
 )
 const severityOptions = ['critical', 'high', 'medium', 'unknown', 'low', 'info']
+const postureSummary = computed(() => summarizeComponentPosture(components.value))
+const filterCounts = computed(() => openssfFilterCounts(postureSummary.value))
 
 const filterDefs = computed(() => [
   { key: 'ecosystem', label: 'Ecosystem', options: ecosystemOptions.value, multi: true },
@@ -305,11 +378,13 @@ const filterDefs = computed(() => [
   { key: 'license', label: 'License', options: licenseOptions.value, multi: true },
   { key: 'severity', label: 'Severity', options: severityOptions, multi: true },
   { key: 'vulnerable', label: 'Vulnerable', options: ['yes', 'no'], multi: false },
+  ...openssfFilterDefs(postureSummary.value),
 ])
 const sortOptions = [
   { key: 'vulns', label: 'Vulns' },
   { key: 'name', label: 'Name' },
   { key: 'severity', label: 'Severity' },
+  OPENSSF_SORT_OPTION,
 ]
 const sortDirectionOptions = [
   { key: 'desc', label: '↓ Desc' },
@@ -334,6 +409,9 @@ const filteredComponents = computed(() => {
   const list = components.value.filter(matchesFilters)
   const direction = currentSortDirection.value === 'asc' ? 1 : -1
   return [...list].sort((a, b) => {
+    if (currentSort.value === OPENSSF_SORT_KEY) {
+      return compareByPosture(a, b, currentSortDirection.value === 'asc' ? 'asc' : 'desc')
+    }
     // Malicious packages first, whatever the sort and direction.
     const malware = Number(isMalwareComponent(b)) - Number(isMalwareComponent(a))
     if (malware !== 0) return malware
@@ -351,6 +429,18 @@ const filteredComponents = computed(() => {
     return result * direction
   })
 })
+
+const unscoredDividerIndex = computed(() => unscoredStartIndex(filteredComponents.value, currentSort.value))
+
+function openOrgComponent(component: OrgComponent, section?: 'scorecard') {
+  activeModalSection.value = section
+  activeComponent.value = component
+}
+
+function closeOrgComponent() {
+  activeComponent.value = null
+  activeModalSection.value = undefined
+}
 
 watch(
   [provider, slug],
@@ -397,6 +487,11 @@ function matchesFilters(component: OrgComponent): boolean {
     return false
   }
   if (vulnerable === 'no' && component.vuln_count > 0) {
+    return false
+  }
+  const postureFilter = splitFilter(activeFilters.value[OPENSSF_SCORE_FILTER_KEY])
+  const weakCheckFilter = splitFilter(activeFilters.value[OPENSSF_CHECK_FILTER_KEY])
+  if ((postureFilter.length || weakCheckFilter.length) && !matchesPostureFilter(component, postureFilter, weakCheckFilter)) {
     return false
   }
   const query = searchQuery.value.trim().toLowerCase()

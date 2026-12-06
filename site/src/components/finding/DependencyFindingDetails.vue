@@ -114,6 +114,78 @@
         </template>
       </p>
     </FindingSection>
+
+    <!-- OpenSSF Scorecard (ADR-059): project-level maintenance context, never mixed with severity. -->
+    <FindingSection
+      v-if="scorecard"
+      title="OpenSSF Scorecard"
+      boxed
+    >
+      <div
+        v-if="hasProjectScore"
+        class="space-y-2.5"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <ScorecardBadge
+              :scorecard="scorecard"
+              size="sm"
+            />
+            <span
+              v-if="scorecardProjectKey"
+              class="font-mono text-xs text-gray-300"
+            >{{ scorecardProjectKey }}</span>
+          </div>
+          <span class="text-[11px] text-gray-500">OpenSSF Scorecard reports</span>
+        </div>
+
+        <ul
+          v-if="weakestChecks.length > 0"
+          class="space-y-1 text-xs text-gray-400"
+        >
+          <li
+            v-for="check in weakestChecks"
+            :key="check.name"
+            class="flex items-baseline gap-2"
+          >
+            <span class="font-mono text-[11px] font-semibold tabular-nums text-gray-200">{{ check.score }}/10</span>
+            <span class="font-medium text-gray-200">{{ check.name }}</span>
+            <span
+              v-if="check.reason"
+              class="truncate text-[11px] text-gray-400"
+            >{{ check.reason }}</span>
+          </li>
+        </ul>
+
+        <div class="flex flex-wrap items-center gap-3 pt-1 text-xs">
+          <RouterLink
+            v-if="finding.component_purl && provider && slug && repoSlug"
+            :to="{ name: 'repo-dependencies', params: { provider, slug, repoSlug }, query: { component: finding.component_purl, section: 'scorecard' } }"
+            class="font-medium text-accent hover:underline"
+            @click="emit('navigate')"
+          >
+            View Scorecard details →
+          </RouterLink>
+          <a
+            v-if="scorecardViewerHref"
+            :href="scorecardViewerHref"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 text-gray-400 transition hover:text-gray-200"
+          >
+            scorecard.dev
+            <ExternalLink class="h-3 w-3" />
+          </a>
+        </div>
+      </div>
+
+      <ScorecardStateNote
+        v-else
+        :scorecard="scorecard"
+        :source-repo="signals?.source_repo"
+        compact
+      />
+    </FindingSection>
   </div>
 
   <!-- Details: the reference material — advisory record, full text, references. -->
@@ -235,10 +307,13 @@
 <script setup lang="ts">
 import { safeHref } from '@/lib/safeUrl'
 import { computed, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 
 import { api, type AdvisoryActivityEvent, type FindingDetail, type RemediationVersion } from '@/api/client'
-import { Clock, ShieldAlert } from 'lucide-vue-next'
+import { Clock, ExternalLink, ShieldAlert } from 'lucide-vue-next'
 import MarkdownText from '@/components/MarkdownText.vue'
+import ScorecardBadge from '@/components/openssf/scorecard/ScorecardBadge.vue'
+import ScorecardStateNote from '@/components/openssf/scorecard/ScorecardStateNote.vue'
 import { isLocallyCurated } from '@/lib/purl'
 import type { Fact } from '@/components/finding/facts'
 import FindingFacts from '@/components/finding/FindingFacts.vue'
@@ -246,6 +321,7 @@ import FindingSection from '@/components/finding/FindingSection.vue'
 import RiskScoreBlock from '@/components/finding/RiskScoreBlock.vue'
 import { advisoryUrl } from '@/lib/findingDisplay'
 import { raterName } from '@/lib/riskMetrics'
+import { hasScore, projectKeyFromSignals, scorecardViewerUrl, weakestEvaluatedChecks } from '@/lib/openssf/scorecard'
 
 // Component-backed findings (dependency, container, malware): a package, an
 // advisory, and a version to upgrade to.
@@ -275,6 +351,11 @@ const aliases = computed(() => advisory.value?.aliases ?? [])
 const advisoryTitle = computed(() => (advisory.value?.title !== finding.value.title ? advisory.value?.title ?? '' : ''))
 const fixedVersions = computed(() => advisory.value?.fixed_versions ?? [])
 const signals = computed(() => props.detail.signals)
+const scorecard = computed(() => signals.value?.scorecard)
+const hasProjectScore = computed(() => hasScore(scorecard.value))
+const scorecardProjectKey = computed(() => projectKeyFromSignals(signals.value))
+const scorecardViewerHref = computed(() => scorecardViewerUrl(scorecardProjectKey.value))
+const weakestChecks = computed(() => weakestEvaluatedChecks(scorecard.value?.checks, 3))
 /** deps.dev's pick, only when it adds to what the advisory says. */
 const suggestedVersion = computed(() => {
   const version = signals.value?.recommended_version

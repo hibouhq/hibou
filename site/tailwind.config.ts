@@ -46,6 +46,13 @@ export default {
           DEFAULT: '#f85149',
           muted: '#da3633',
         },
+        // OpenSSF Scorecard posture palette (ADR-059): teal for posture,
+        // never mixed with severity red/orange/amber.
+        posture: {
+          DEFAULT: '#39c5cf',
+          soft: '#56b6c2',
+          muted: '#39c5cf26',
+        },
       },
       fontFamily: {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],

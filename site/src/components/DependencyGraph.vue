@@ -68,6 +68,25 @@
           />
         </svg>
       </button>
+      <button
+        v-if="hasPostureData"
+        type="button"
+        class="dep-graph-btn px-2.5 text-xs font-medium"
+        :class="colorByPosture ? 'border-posture/60 bg-posture/15 text-posture' : ''"
+        :aria-pressed="colorByPosture"
+        title="Color nodes by OpenSSF Scorecard posture"
+        @click="togglePostureMode"
+      >
+        Color by OpenSSF
+      </button>
+      <span
+        v-if="colorByPosture"
+        class="inline-flex items-center gap-2 text-[11px] text-gray-400"
+      >
+        <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-posture" />≥7</span>
+        <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-posture-soft" />4–6.9</span>
+        <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full border border-dashed border-gray-300 bg-surface-overlay" />&lt;4</span>
+      </span>
       <span class="dep-graph-meta">
         <template v-if="searchMatchCount > 0">
           <span class="dep-graph-meta-accent">{{ searchMatchCount }} match{{ searchMatchCount > 1 ? 'es' : '' }}</span>
@@ -116,12 +135,18 @@
       >
         {{ tooltip.children }} dependencies
       </div>
+      <div
+        v-if="tooltip.posture"
+        class="dep-graph-tooltip-row text-posture"
+      >
+        {{ tooltip.posture }}
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   forceCenter,
   forceCollide,
@@ -136,8 +161,9 @@ import { select } from 'd3-selection'
 import 'd3-transition'
 import { zoom as d3Zoom, zoomIdentity } from 'd3-zoom'
 
-import type { ComponentGraph, ComponentGraphNode } from '@/api/client'
+import type { ComponentGraph, ComponentGraphNode, ComponentScorecard } from '@/api/client'
 import { ecosystemKey, parsePurl } from '@/lib/purl'
+import { hasScore, scorecardBand, weakestEvaluatedChecks } from '@/lib/openssf/scorecard'
 
 interface DerivedNode extends ComponentGraphNode {
   childCount: number
@@ -167,6 +193,7 @@ interface GLink extends SimulationLinkDatum<GNode> {
 const props = defineProps<{
   graph: ComponentGraph
   focusedRef?: string | null
+  postureByRef?: Record<string, ComponentScorecard | undefined>
 }>()
 
 const emit = defineEmits<{
@@ -178,6 +205,10 @@ const svgRef = ref<SVGSVGElement | null>(null)
 const searchQuery = ref('')
 const visibleNodeCount = ref(0)
 const searchMatchCount = ref(0)
+const colorByPosture = ref(false)
+const hasPostureData = computed(() =>
+  Object.values(props.postureByRef ?? {}).some((sc) => hasScore(sc)),
+)
 const tooltip = ref({
   visible: false,
   x: 0,
@@ -187,6 +218,7 @@ const tooltip = ref({
   ecosystem: '',
   vulns: 0,
   children: 0,
+  posture: '',
 })
 
 const GRAPH_HEIGHT = 550
@@ -284,9 +316,23 @@ function hasHighlight(): boolean {
   return gNodes.some((node) => node.highlighted)
 }
 
+function togglePostureMode() {
+  colorByPosture.value = !colorByPosture.value
+  render()
+}
+
 function nodeColor(node: GNode): string {
   if (hasHighlight() && !node.highlighted) {
     return '#2d333b'
+  }
+  if (colorByPosture.value) {
+    if (node.depth === 0) return '#bc8cff'
+    const sc = props.postureByRef?.[node.id]
+    const band = scorecardBand(sc)
+    if (band === 'strong') return '#39c5cf'
+    if (band === 'fair') return '#56b6c2'
+    if (band === 'weak') return 'url(#dep-posture-weak-hatch)'
+    return '#484f58'
   }
   if (node.data.vuln_count > 0) {
     return '#f85149'
@@ -303,6 +349,9 @@ function nodeColor(node: GNode): string {
 function nodeStroke(node: GNode): string {
   if (node.highlighted) {
     return '#58a6ff'
+  }
+  if (colorByPosture.value && scorecardBand(props.postureByRef?.[node.id]) === 'weak') {
+    return '#e6edf3'
   }
   if (node.expanded) {
     return '#58a6ff'
@@ -469,9 +518,15 @@ function render() {
     .attr('r', (node) => nodeRadius(node))
     .attr('fill', (node) => nodeColor(node))
     .attr('stroke', (node) => nodeStroke(node))
+    .attr('stroke-dasharray', (node) =>
+      colorByPosture.value && scorecardBand(props.postureByRef?.[node.id]) === 'weak' ? '3 2' : null,
+    )
     .attr('stroke-width', (node) => {
       if (node.highlighted) {
         return 4
+      }
+      if (colorByPosture.value && scorecardBand(props.postureByRef?.[node.id]) === 'weak') {
+        return 2
       }
       if (node.expanded || node.data.vuln_count > 0) {
         return 2
@@ -543,6 +598,12 @@ function render() {
         return
       }
 
+      const sc = props.postureByRef?.[node.id]
+      let postureText = ''
+      if (hasScore(sc)) {
+        const weakest = weakestEvaluatedChecks(sc.checks, 1)[0]
+        postureText = `Scorecard ${sc.score.toFixed(1)}/10${weakest ? ` · ${weakest.name} ${weakest.score}` : ''}`
+      }
       tooltip.value = {
         visible: true,
         x: event.clientX - rect.left + 12,
@@ -552,6 +613,7 @@ function render() {
         ecosystem: node.data.ecosystem,
         vulns: node.data.vuln_count,
         children: node.data.childCount,
+        posture: postureText,
       }
     })
     .on('mouseleave', () => {
@@ -847,6 +909,15 @@ function initSvg() {
   svg.selectAll('*').remove()
 
   const defs = svg.append('defs')
+  const hatch = defs
+    .append('pattern')
+    .attr('id', 'dep-posture-weak-hatch')
+    .attr('width', 6)
+    .attr('height', 6)
+    .attr('patternUnits', 'userSpaceOnUse')
+    .attr('patternTransform', 'rotate(45)')
+  hatch.append('rect').attr('width', 6).attr('height', 6).attr('fill', '#21262d')
+  hatch.append('line').attr('x1', 0).attr('y1', 0).attr('x2', 0).attr('y2', 6).attr('stroke', '#e6edf3').attr('stroke-width', 2)
   const glow = defs
     .append('filter')
     .attr('id', 'highlight-glow')

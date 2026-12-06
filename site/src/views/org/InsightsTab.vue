@@ -233,6 +233,13 @@
           </tbody>
         </table>
       </section>
+
+      <ScorecardReachScatter
+        :projects="reachProjects"
+        :loading="loadingPosture"
+        :provider="provider"
+        :slug="slug"
+      />
     </template>
   </div>
 </template>
@@ -240,19 +247,79 @@
 <script setup lang="ts">
 import { Clock, Flame, Radar, ShieldAlert } from 'lucide-vue-next'
 import type { Ref } from 'vue'
-import { computed, inject, ref } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
-import type { OrgDashboard, SeverityCounts } from '@/api/client'
+import { api, type OrgComponent, type OrgDashboard, type ScorecardCheck, type SeverityCounts } from '@/api/client'
 import { relativeTime } from '@/lib/datetime'
 import MalwareIcon from '@/components/finding/MalwareIcon.vue'
+import ScorecardReachScatter, { type ScorecardReachProject } from '@/components/openssf/scorecard/ScorecardReachScatter.vue'
 import { OPEN_RISK_KEV_QUERY, OPEN_RISK_MALWARE_QUERY, openRiskSeverityQuery } from '@/lib/openRiskPreset'
+import { hasScore, projectKeyFromSignals, weakestEvaluatedChecks } from '@/lib/openssf/scorecard'
 
 const route = useRoute()
 const provider = computed(() => route.params.provider as string)
 const slug = computed(() => route.params.slug as string)
 
 const dashboard = inject<Ref<OrgDashboard | null>>('orgDashboard', ref(null))
+const orgComponents = ref<OrgComponent[]>([])
+const loadingPosture = ref(false)
+
+watch(
+  [provider, slug],
+  async () => {
+    if (!provider.value || !slug.value) {
+      orgComponents.value = []
+      return
+    }
+    loadingPosture.value = true
+    try {
+      const res = await api.listOrgComponents(provider.value, slug.value)
+      orgComponents.value = res.data
+    } catch {
+      orgComponents.value = []
+    } finally {
+      loadingPosture.value = false
+    }
+  },
+  { immediate: true },
+)
+
+const reachProjects = computed<ScorecardReachProject[]>(() => {
+  const byProject = new Map<string, {
+    score: number
+    repos: Set<string>
+    packages: Set<string>
+    weakestChecks: ScorecardCheck[]
+  }>()
+
+  for (const comp of orgComponents.value) {
+    const sc = comp.signals?.scorecard
+    if (!hasScore(sc)) continue
+    const key = projectKeyFromSignals(comp.signals)
+    if (!key) continue
+    let entry = byProject.get(key)
+    if (!entry) {
+      entry = {
+        score: sc.score,
+        repos: new Set<string>(),
+        packages: new Set<string>(),
+        weakestChecks: weakestEvaluatedChecks(sc.checks, 2),
+      }
+      byProject.set(key, entry)
+    }
+    entry.packages.add(comp.purl)
+    for (const r of comp.repos) entry.repos.add(r)
+  }
+
+  return Array.from(byProject.entries()).map(([projectKey, entry]) => ({
+    projectKey,
+    score: entry.score,
+    repoCount: entry.repos.size,
+    packageCount: entry.packages.size,
+    weakestChecks: entry.weakestChecks,
+  }))
+})
 const kevOpen = computed(() => dashboard.value?.totals.kev_open ?? null)
 const knownKEVOpen = computed(() => (dashboard.value?.repos ?? []).reduce((total, entry) => total + (entry.kev_open ?? 0), 0))
 const kevUnavailableRepos = computed(() => (dashboard.value?.repos ?? []).filter(entry => entry.enrolled && entry.kev_open == null).length)

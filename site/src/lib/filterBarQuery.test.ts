@@ -199,4 +199,33 @@ describe('highlightBarQuery', () => {
     expect(byText.bogus).toBe('text-[#d29922]')
     expect(byText.nope).toBe('text-[#d29922]')
   })
+
+  it('accepts bare numeric operator qualifiers when the key is registered', () => {
+    const scoreFilters: FilterBarFilter[] = [
+      ...FILTERS,
+      {
+        key: 'openssf-score',
+        label: 'OpenSSF score',
+        options: ['>=7', '<4', 'weak', 'inactive'],
+        multi: true,
+        freeform: true,
+        valuePattern: /^(>=|<=|>|<|=)?(10(\.0)?|[0-9](\.[0-9])?)$|^(weak|inactive)$/i,
+      },
+    ]
+    const parsed = parseBarQuery('openssf-score>=5.3', scoreFilters, true)
+    expect(parsed.issues).toEqual([])
+    expect(parsed.filters['openssf-score']).toBe('>=5.3')
+
+    const multi = parseBarQuery('openssf-score:<4,inactive', scoreFilters, true)
+    expect(multi.issues).toEqual([])
+    expect(multi.filters['openssf-score']).toBe('<4,inactive')
+
+    const invalid = parseBarQuery('openssf-score>=99', scoreFilters, true)
+    expect(invalid.issues.length).toBe(1)
+
+    const segments = highlightBarQuery('openssf-score>=5.3', scoreFilters)
+    expect(segments.map(s => s.text).join('')).toBe('openssf-score>=5.3')
+    expect(segments[0].text).toBe('openssf-score')
+    expect(segments[1].text).toBe('>=5.3')
+  })
 })

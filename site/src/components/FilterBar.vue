@@ -510,6 +510,7 @@ import {
   highlightBarQuery,
   isConnectiveWord,
   getCursorContext,
+  matchFilterToken,
   parseBarQuery,
   tokenizeBarQuery,
 } from '@/lib/filterBarQuery'
@@ -862,13 +863,12 @@ const hoverCard = computed(() => {
   if (!hovered) return null
   let key = ''
   let raw = ''
-  const separator = hovered.token.indexOf(':')
   let excluded = false
-  if (separator > 0) {
-    key = hovered.token.slice(0, separator).toLowerCase()
-    excluded = key.startsWith('-')
-    key = key.replace(/^-/, '')
-    raw = hovered.token.slice(separator + 1)
+  const matched = matchFilterToken(hovered.token, filterMap.value)
+  if (matched) {
+    key = matched.rawKey.toLowerCase()
+    excluded = matched.negated
+    raw = matched.rawValue
   } else if (/^cwe-\d+$/i.test(hovered.token)) {
     key = 'cwe'
     raw = hovered.token

@@ -148,8 +148,8 @@ export function isValidFilterValue(filter: FilterBarFilter, rawValue: string) {
     return false
   }
 
-  if (filter.valuePattern && filter.options.length === 0) {
-    return filter.valuePattern.test(trimmed)
+  if (filter.valuePattern) {
+    return filter.valuePattern.test(trimmed) || getCanonicalFilterOption(filter, rawValue) !== undefined
   }
 
   if (filter.freeform || filter.options.length === 0) {
@@ -157,6 +157,44 @@ export function isValidFilterValue(filter: FilterBarFilter, rawValue: string) {
   }
 
   return getCanonicalFilterOption(filter, rawValue) !== undefined
+}
+
+export interface MatchedFilterToken {
+  keyPart: string
+  negated: boolean
+  rawKey: string
+  rawValue: string
+  hasColon: boolean
+}
+
+export function matchFilterToken(token: string, filterMap: Map<string, FilterBarFilter>): MatchedFilterToken | null {
+  const colonMatch = token.match(/^([A-Za-z0-9_-]+):(.*)$/)
+  if (colonMatch) {
+    const negated = colonMatch[1].startsWith('-')
+    const rawKey = negated ? colonMatch[1].slice(1) : colonMatch[1]
+    return {
+      keyPart: colonMatch[1],
+      negated,
+      rawKey,
+      rawValue: colonMatch[2],
+      hasColon: true,
+    }
+  }
+  const opMatch = token.match(/^(-?[A-Za-z0-9_-]+)(>=|<=|>|<|=)(.*)$/)
+  if (opMatch) {
+    const negated = opMatch[1].startsWith('-')
+    const rawKey = negated ? opMatch[1].slice(1) : opMatch[1]
+    if (filterMap.has(rawKey.toLowerCase())) {
+      return {
+        keyPart: opMatch[1],
+        negated,
+        rawKey,
+        rawValue: `${opMatch[2]}${opMatch[3]}`,
+        hasColon: false,
+      }
+    }
+  }
+  return null
 }
 
 // A bare CWE-79 token means the CWE (ADR-037), on the server and here.
@@ -173,8 +211,12 @@ export function validateFilterValues(filter: FilterBarFilter, rawValue: string) 
       return { values, issues }
     }
 
-    if (filter.valuePattern && !isValidFilterValue(filter, trimmed)) {
-      issues.push(createInvalidValueIssue(filter, trimmed))
+    if (filter.valuePattern) {
+      if (!isValidFilterValue(filter, trimmed)) {
+        issues.push(createInvalidValueIssue(filter, trimmed))
+        return { values, issues }
+      }
+      values.push(getCanonicalFilterOption(filter, rawValue) ?? trimmed)
       return { values, issues }
     }
 
@@ -210,8 +252,12 @@ export function validateFilterValues(filter: FilterBarFilter, rawValue: string) 
       continue
     }
 
-    if (filter.valuePattern && !isValidFilterValue(filter, trimmed)) {
-      issues.push(createInvalidValueIssue(filter, trimmed))
+    if (filter.valuePattern) {
+      if (!isValidFilterValue(filter, trimmed)) {
+        issues.push(createInvalidValueIssue(filter, trimmed))
+        continue
+      }
+      values.push(getCanonicalFilterOption(filter, fragment) ?? trimmed)
       continue
     }
 
@@ -370,8 +416,8 @@ export function parseBarQuery(query: string, filterDefs: FilterBarFilter[], sear
     }
     previousToken = token
 
-    const match = token.match(/^([A-Za-z0-9_-]+):(.*)$/)
-    if (!match) {
+    const matched = matchFilterToken(token, filterMap)
+    if (!matched) {
       if (bareCWE && BARE_CWE.test(token)) {
         serverTokens.push(token)
         continue
@@ -384,13 +430,11 @@ export function parseBarQuery(query: string, filterDefs: FilterBarFilter[], sear
 
     // GitHub-style exclusion: -type:dependency. The discrete model cannot
     // hold a negation, so it runs server-side like a serverQuery qualifier.
-    const negated = match[1].startsWith('-')
-    const rawKey = negated ? match[1].slice(1) : match[1]
-    const rawValue = match[2]
+    const { keyPart, negated, rawKey, rawValue } = matched
     const filter = filterMap.get(rawKey.toLowerCase())
 
     if (!filter) {
-      addValidationIssue(issues, createUnknownFilterIssue(match[1], filterDefs.map(filter => filter.key)))
+      addValidationIssue(issues, createUnknownFilterIssue(keyPart, filterDefs.map(filter => filter.key)))
       continue
     }
 
@@ -505,18 +549,18 @@ const QUALIFIER_CLASS = 'text-gray-400'
 const VALUE_CLASS = 'text-[#79c0ff]'
 const WARNING_CLASS = 'text-[#d29922]'
 
-function qualifierSegments(filter: FilterBarFilter | undefined, rawKey: string, rawValue: string): DisplaySegment[] {
+function qualifierSegments(filter: FilterBarFilter | undefined, rawKey: string, rawValue: string, hasColon = true): DisplaySegment[] {
   if (!filter) {
     return [
       { text: rawKey, className: WARNING_CLASS },
-      { text: ':', className: WARNING_CLASS },
+      ...(hasColon ? [{ text: ':', className: WARNING_CLASS }] : []),
       ...(rawValue.length > 0 ? [{ text: rawValue, className: WARNING_CLASS }] : []),
     ]
   }
 
   const segments: DisplaySegment[] = [
     { text: filter.key, className: QUALIFIER_CLASS },
-    { text: ':', className: QUALIFIER_CLASS },
+    ...(hasColon ? [{ text: ':', className: QUALIFIER_CLASS }] : []),
   ]
 
   if (!filter.multi) {
@@ -549,15 +593,15 @@ export function highlightBarQuery(query: string, filterDefs: FilterBarFilter[]):
     if (chunk.isWhitespace) return [{ text: chunk.text, className: '' }]
     if (isParenChar(chunk.text)) return [{ text: chunk.text, className: 'text-[#d29922]' }]
     if (isConnectiveWord(chunk.text)) return [{ text: chunk.text, className: 'text-[#d2a8ff]' }]
-    const match = chunk.text.match(/^([A-Za-z0-9_-]+):(.*)$/)
-    if (!match) return [{ text: chunk.text, className: 'text-gray-100' }]
-    if (match[1].startsWith('-') && filterMap.has(match[1].slice(1).toLowerCase())) {
+    const matched = matchFilterToken(chunk.text, filterMap)
+    if (!matched) return [{ text: chunk.text, className: 'text-gray-100' }]
+    if (matched.negated && filterMap.has(matched.rawKey.toLowerCase())) {
       return [
         { text: '-', className: NEGATION_CLASS },
-        ...qualifierSegments(filterMap.get(match[1].slice(1).toLowerCase()), match[1].slice(1), match[2]),
+        ...qualifierSegments(filterMap.get(matched.rawKey.toLowerCase()), matched.rawKey, matched.rawValue, matched.hasColon),
       ]
     }
-    return qualifierSegments(filterMap.get(match[1].toLowerCase()), match[1], match[2])
+    return qualifierSegments(filterMap.get(matched.rawKey.toLowerCase()), matched.rawKey, matched.rawValue, matched.hasColon)
   })
 }
 

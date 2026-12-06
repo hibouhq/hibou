@@ -1,7 +1,7 @@
 # Hibou Threat Model
 
-Last updated: November 2026
-Version: 1.2
+Last updated: December 2026
+Version: 1.3
 Scope: This document covers Hibou's production and development attack surface as implemented in the Go API server, embedded SPA, PostgreSQL data store, forge integrations, webhook ingestion, upload pipeline, notification system, MCP endpoint, and supported deployment patterns. Version 1.2 adds the opt-in managed Kubernetes workload boundary in ADR-056. The remaining baseline reflects the October 2026 review; this update does not claim a fresh audit of unrelated components.
 
 ## Executive Summary
@@ -154,6 +154,7 @@ TB-7  MCP clients <-> Dedicated MCP listener
 | I-4 | Session token exposure through insecure transport or misconfigured cookie policy. | Browser, ingress, auth config | High | Low | `CookieSecure()` derives secure-cookie behavior from `HIBOU_BASE_URL`; cookies are `HttpOnly` and `SameSite=Lax`. Outside development, `hibou serve` refuses an empty or non-absolute `HIBOU_BASE_URL` and warns on plain `http://`. | A plain-http base URL, or TLS terminated incorrectly in front of an https base URL, still weakens cookie protection. |
 | I-5 | Forge secret leakage, including webhook secret, client secret, GitHub App private key, or app ID metadata. | Environment secrets, Kubernetes, CI | Critical | Medium | Secrets are logically separated by forge index and expected to reside in secret stores. What a leaked App key can do is bounded by E-7: the tier, a selected-repository installation and forge rulesets confining the App to `hibou/*` branches. | Hibou does not provide an in-process secret manager. Any pod exec, env dump, or misconfigured secret projection can expose forge credentials. A leaked key mints tokens with everything the App was granted, whatever Hibou's own token narrowing; rotate it on suspicion (ADR-052). |
 | I-6 | MCP data leakage if the dedicated MCP listener is exposed beyond intended clients or mapped to overly broad tool permissions. | MCP server, AI clients | High | Medium | MCP runs on a separate listener from the main API and routes through service-layer abstractions rather than direct DB access. | `HIBOU_MCP_ENABLED` defaults to on only in development; enabling it elsewhere logs a warning. When enabled, exposure depends on network policy and whatever auth the MCP HTTP wrapper enforces. Operators must treat this as a sensitive admin interface. |
+| I-7 | Disclosure of public package source-repository identifiers to OpenSSF Scorecard when enriching dependency inventory. | Package metadata, Scorecard API, outbound HTTP | Medium | Low | Only GitHub project keys derived from components in the advisory-scanned snapshots are queried. Private inventory memberships are excluded before lookup; package names, source code, findings and credentials are not sent. One result is cached per project key and shared across repositories. `HIBOU_SCORECARD_ENABLED=false` disables the provider. | Source URLs are taken from public package metadata and are not independently checked for repository visibility; a public package may declare a non-public GitHub source URL. The external API may retain requests according to its own policy. Operators with this concern should disable Scorecard or route it through a controlled egress proxy. |
 
 ### Denial of Service
 

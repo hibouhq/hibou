@@ -166,6 +166,7 @@ var routeScopes = map[string]routeScope{
 	"GET " + orgRoute + "/compliance/iso27001":                         needsOrgWide(apitoken.CapVulnerabilities, apitoken.AccessRead),
 	"GET " + orgRoute + "/compliance/soa":                              needsOrgWide(apitoken.CapVulnerabilities, apitoken.AccessRead),
 	"GET " + orgRoute + "/components":                                  needsOrgWide(apitoken.CapComponents, apitoken.AccessRead),
+	"GET " + orgRoute + "/scorecards":                                  needsOrgWide(apitoken.CapComponents, apitoken.AccessRead),
 	"GET " + orgRoute + "/policy/packages":                             needsOrgWide(apitoken.CapComponents, apitoken.AccessRead),
 	"POST " + orgRoute + "/policy/packages":                            needsOrgWide(apitoken.CapComponents, apitoken.AccessRead),
 	"GET " + orgRoute + "/policy/packages/acceptances":                 needsOrgWide(apitoken.CapComponents, apitoken.AccessRead),

@@ -166,6 +166,18 @@ epss:
   # outbound internet.
   url: ""
 
+# OpenSSF Scorecard results for public GitHub source repositories referenced by
+# dependencies in scanned snapshots. Stores one compact result per upstream
+# repository, not per package/version. No code or findings are sent.
+openssf:
+  scorecard:
+    enabled: true
+    # Lookups run after deps.dev refresh; results are cached per project.
+    # Maximum new/expired project lookups per UTC day.
+    daily_budget: 5000
+    # Defaults to https://api.scorecard.dev; optionally use an egress proxy.
+    url: ""
+
 # Prometheus /metrics (ADR-039). Served on its own port (not forwarded by your
 # ingress) by default. Outside development, startup is refused when /metrics
 # would be readable without a token: on the application port (port: 0), or on

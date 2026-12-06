@@ -1525,8 +1525,50 @@ export interface ComponentSignals {
   /** The version is no longer on the public registry. */
   unpublished: boolean
   recommended_version?: string
+  source_repo?: string
   source: string
   fetched_at: string
+  scorecard?: ComponentScorecard
+}
+
+export type ScorecardStatus =
+  | 'ok'
+  | 'not_found'
+  | 'error'
+  | 'pending'
+  | 'unsupported_host'
+  | 'unknown_source'
+
+export interface ScorecardCheck {
+  name: string
+  score: number
+  reason?: string
+}
+
+export interface ComponentScorecard {
+  status: ScorecardStatus
+  project_key?: string
+  score?: number
+  checks?: ScorecardCheck[]
+  scored_at?: string
+  scored_commit?: string
+  scorecard_version?: string
+  fetched_at?: string
+}
+
+export interface ScorecardHistoryPoint {
+  scored_at: string
+  score: number
+  check_scores: Record<string, number>
+}
+
+export interface ScorecardProjectDetail {
+  summary: ComponentScorecard
+  history: ScorecardHistoryPoint[]
+  repos_using: string[]
+  package_count: number
+  details?: Record<string, string[]>
+  details_error?: string
 }
 
 export interface ComponentUpdate {
@@ -2316,6 +2358,24 @@ export interface DepsDevHealth {
   url?: string
 }
 
+export interface ScorecardHealth {
+  at: string
+  succeeded_at?: string
+  duration_ms?: number
+  candidates?: number
+  unsupported?: number
+  looked_up?: number
+  not_found?: number
+  deferred?: number
+  stored?: number
+  budget?: number
+  budget_used?: number
+  error?: string
+  failing_since?: string
+  interval_seconds?: number
+  url?: string
+}
+
 /** A built-in dependency extraction job (ADR-045 §4.1). */
 export interface DepExtractionJob {
   id: string
@@ -2416,6 +2476,7 @@ export interface AdvisoryActivity {
   corpus: CorpusState | null
   kev?: KEVHealth | null
   depsdev?: DepsDevHealth | null
+  scorecard?: ScorecardHealth | null
 }
 
 export interface InstanceMembership {
@@ -3925,6 +3986,12 @@ class ApiClient {
 
   listOrgComponents(provider: string, slug: string) {
     return this.request<ApiResponse<OrgComponent[]>>(`/orgs/${provider}/${slug}/components`)
+  }
+
+  getOrgScorecard(provider: string, slug: string, projectKey: string, includeDetails = false) {
+    const query = new URLSearchParams({ project_key: projectKey })
+    if (includeDetails) query.set('include_details', 'true')
+    return this.request<ApiResponse<ScorecardProjectDetail>>(`/orgs/${provider}/${slug}/scorecards?${query.toString()}`)
   }
 
   getOrgLicenses(provider: string, slug: string) {

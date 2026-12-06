@@ -2209,6 +2209,26 @@ type ProductPackageMapping struct {
 	RevokedAt      sql.NullTime    `json:"revoked_at"`
 }
 
+type ProjectScorecard struct {
+	ProjectKey       string          `json:"project_key"`
+	Score            sql.NullFloat64 `json:"score"`
+	Checks           json.RawMessage `json:"checks"`
+	ScoredCommit     string          `json:"scored_commit"`
+	ScorecardVersion string          `json:"scorecard_version"`
+	ScoredAt         sql.NullTime    `json:"scored_at"`
+	Status           string          `json:"status"`
+	FetchedAt        time.Time       `json:"fetched_at"`
+	NextFetchAt      time.Time       `json:"next_fetch_at"`
+	LastSeenAt       time.Time       `json:"last_seen_at"`
+}
+
+type ProjectScorecardHistory struct {
+	ProjectKey  string          `json:"project_key"`
+	ScoredAt    time.Time       `json:"scored_at"`
+	Score       float64         `json:"score"`
+	CheckScores json.RawMessage `json:"check_scores"`
+}
+
 type QualityGate struct {
 	ID                uuid.UUID     `json:"id"`
 	OrgID             uuid.UUID     `json:"org_id"`

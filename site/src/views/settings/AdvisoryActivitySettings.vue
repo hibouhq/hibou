@@ -183,6 +183,116 @@
       </div>
     </div>
 
+    <div
+      v-if="scorecard"
+      class="rounded-md border bg-surface-raised px-4 py-3"
+      :class="scorecardTone === 'failing' ? 'border-danger/40' : 'border-surface-border'"
+    >
+      <div class="flex items-center justify-between">
+        <span class="text-sm font-medium text-gray-200">OpenSSF Scorecard</span>
+        <span
+          class="flex items-center gap-1.5 text-xs"
+          :class="scorecardTone === 'failing' ? 'text-danger' : scorecardTone === 'stale' ? 'text-warn' : 'text-ok'"
+        >
+          <span
+            class="h-1.5 w-1.5 rounded-full"
+            :class="scorecardTone === 'failing' ? 'bg-danger' : scorecardTone === 'stale' ? 'bg-warn' : 'bg-ok'"
+          />
+          {{ scorecardTone === 'failing' ? 'Failing' : scorecardTone === 'stale' ? 'Stale' : 'Up to date' }}
+        </span>
+      </div>
+      <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-400">
+        <span v-if="scorecard.succeeded_at">
+          Last pass <span class="text-gray-200">{{ relative(scorecard.succeeded_at) }}</span>
+        </span>
+        <span v-if="scorecard.stored">
+          <span class="font-mono text-gray-200">{{ scorecard.stored.toLocaleString() }}</span> projects cached
+        </span>
+        <span v-if="scorecard.looked_up">
+          <span class="font-mono text-gray-200">{{ scorecard.looked_up.toLocaleString() }}</span> fetched
+        </span>
+        <span
+          v-if="scorecard.url"
+          class="font-mono"
+        >{{ scorecard.url }}</span>
+      </div>
+
+      <!-- Daily budget meter & UTC reset countdown (ADR-059 §9.9) -->
+      <div
+        v-if="scorecard.budget"
+        class="mt-3 space-y-1.5"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="text-gray-400">
+            Daily lookup budget:
+            <span class="font-mono text-gray-200">{{ (scorecard.budget_used ?? 0).toLocaleString() }} / {{ scorecard.budget.toLocaleString() }}</span>
+            ({{ scorecardBudgetPct }}%)
+          </span>
+          <span class="text-[11px] text-gray-500">
+            resets at 00:00 UTC ({{ utcResetLabel }})
+          </span>
+        </div>
+        <div class="h-1.5 overflow-hidden rounded-full bg-surface-overlay">
+          <div
+            class="h-full rounded-full bg-posture transition-all"
+            :style="{ width: `${scorecardBudgetPct}%` }"
+          />
+        </div>
+      </div>
+
+      <!-- Coverage stacked bar & backlog ETA -->
+      <div
+        v-if="scorecardCoverageTotal > 0"
+        class="mt-3 space-y-1.5"
+      >
+        <div class="flex h-2 overflow-hidden rounded-full bg-surface-overlay">
+          <div
+            v-for="seg in scorecardCoverageSegments"
+            :key="seg.label"
+            :class="seg.barClass"
+            :style="{ width: `${(seg.count / scorecardCoverageTotal) * 100}%` }"
+            :title="`${seg.label}: ${seg.count.toLocaleString()}`"
+          />
+        </div>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-400">
+          <span
+            v-for="seg in scorecardCoverageSegments"
+            :key="`legend-${seg.label}`"
+            class="inline-flex items-center gap-1.5"
+          >
+            <span
+              class="h-2 w-2 rounded-full"
+              :class="seg.dotClass"
+            />
+            <span>{{ seg.label }}</span>
+            <span class="font-mono text-gray-200">{{ seg.count.toLocaleString() }}</span>
+          </span>
+        </div>
+      </div>
+
+      <p
+        v-if="scorecardBacklogEta"
+        class="mt-2 text-xs text-gray-400"
+      >
+        {{ scorecardBacklogEta }}
+      </p>
+      <div
+        v-if="scorecard.error"
+        class="mt-2 border-t border-danger/20 pt-2"
+      >
+        <p class="text-xs text-red-200">
+          Failing
+          <template v-if="scorecard.failing_since">
+            since {{ relative(scorecard.failing_since) }}
+          </template>
+          — last good results are retained.
+        </p>
+        <p class="mt-1 break-all font-mono text-[11px] text-red-300/80">
+          {{ scorecard.error }}
+        </p>
+      </div>
+    </div>
+
     <!-- Why it is failing. A status colour tells someone to look; only the
          reason tells them where. -->
     <div
@@ -296,7 +406,7 @@
 import { Check, Flame, Plus, RefreshCw, TriangleAlert, X } from 'lucide-vue-next'
 import { computed, onMounted, ref } from 'vue'
 
-import { api, type AdvisoryActivityEvent, type CorpusState, type DepsDevHealth, type FeedHealth, type KEVHealth, type KEVSourceHealth } from '@/api/client'
+import { api, type AdvisoryActivityEvent, type CorpusState, type DepsDevHealth, type FeedHealth, type KEVHealth, type KEVSourceHealth, type ScorecardHealth } from '@/api/client'
 import { kevSourceLabel, kevSyncTone } from '@/lib/kev'
 import { advisoryFeedTone } from '@/lib/advisoryFeed'
 
@@ -305,6 +415,7 @@ const health = ref<FeedHealth | null>(null)
 const corpus = ref<CorpusState | null>(null)
 const kev = ref<KEVHealth | null>(null)
 const depsdev = ref<DepsDevHealth | null>(null)
+const scorecard = ref<ScorecardHealth | null>(null)
 
 /**
  * Same verdict rule as the catalog cards: an error is actionable now, a
@@ -318,6 +429,56 @@ const depsdevTone = computed<'ok' | 'stale' | 'failing'>(() => {
   if (!state.succeeded_at) return 'stale'
   const interval = (state.interval_seconds ?? 86_400) * 1000
   return Date.now() - new Date(state.succeeded_at).getTime() > 4 * interval ? 'stale' : 'ok'
+})
+
+const scorecardTone = computed<'ok' | 'stale' | 'failing'>(() => {
+  const state = scorecard.value
+  if (!state) return 'ok'
+  if (state.error) return 'failing'
+  if (!state.succeeded_at) return 'stale'
+  const interval = (state.interval_seconds ?? 86_400) * 1000
+  return Date.now() - new Date(state.succeeded_at).getTime() > 4 * interval ? 'stale' : 'ok'
+})
+
+const scorecardBudgetPct = computed(() => {
+  const state = scorecard.value
+  if (!state?.budget || state.budget <= 0) return 0
+  return Math.min(100, Math.round(((state.budget_used ?? 0) / state.budget) * 100))
+})
+
+const utcResetLabel = computed(() => {
+  const now = new Date()
+  const nextMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
+  const minsLeft = Math.max(1, Math.round((nextMidnight - now.getTime()) / 60_000))
+  const hours = Math.floor(minsLeft / 60)
+  const mins = minsLeft % 60
+  return hours > 0 ? `in ${hours}h ${mins}m` : `in ${mins}m`
+})
+
+const scorecardCoverageSegments = computed(() => {
+  const state = scorecard.value
+  if (!state) return []
+  const notFound = state.not_found ?? 0
+  const unsupported = state.unsupported ?? 0
+  const deferred = state.deferred ?? 0
+  const scored = Math.max(0, (state.stored ?? 0) - notFound)
+  return [
+    { label: 'Scored', count: scored, barClass: 'bg-posture', dotClass: 'bg-posture' },
+    { label: 'Not published', count: notFound, barClass: 'bg-gray-500', dotClass: 'bg-gray-500' },
+    { label: 'Unsupported host', count: unsupported, barClass: 'bg-gray-700', dotClass: 'bg-gray-700' },
+    { label: 'Deferred', count: deferred, barClass: 'bg-posture/35', dotClass: 'bg-posture/40' },
+  ].filter((seg) => seg.count > 0)
+})
+
+const scorecardCoverageTotal = computed(() =>
+  scorecardCoverageSegments.value.reduce((sum, seg) => sum + seg.count, 0),
+)
+
+const scorecardBacklogEta = computed(() => {
+  const state = scorecard.value
+  if (!state?.deferred || state.deferred <= 0 || !state.budget || state.budget <= 0) return ''
+  const days = Math.max(1, Math.ceil(state.deferred / state.budget))
+  return `${state.deferred.toLocaleString()} queued in backlog — first fill completes in ≈ ${days} ${days === 1 ? 'day' : 'days'} at ${state.budget.toLocaleString()}/day.`
 })
 
 function kevToneDot(source: KEVSourceHealth): string {
@@ -421,6 +582,7 @@ onMounted(async () => {
     corpus.value = response.data.corpus
     kev.value = response.data.kev ?? null
     depsdev.value = response.data.depsdev ?? null
+    scorecard.value = response.data.scorecard ?? null
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to load advisory activity'
   } finally {

@@ -66,6 +66,84 @@ SELECT count(*)::bigint FROM package_signals;
 -- otherwise show cooldown and deprecation states nobody refreshes.
 DELETE FROM package_signals;
 
+-- name: GetProjectScorecards :many
+SELECT * FROM project_scorecards
+WHERE project_key = ANY(sqlc.arg(project_keys)::text[]);
+
+-- name: UpsertProjectScorecard :exec
+INSERT INTO project_scorecards (
+    project_key, score, checks, scored_commit, scorecard_version, scored_at,
+    status, fetched_at, next_fetch_at
+)
+VALUES (
+    sqlc.arg(project_key),
+    sqlc.narg(score),
+    sqlc.arg(checks)::jsonb,
+    sqlc.arg(scored_commit),
+    sqlc.arg(scorecard_version),
+    nullif(sqlc.arg(scored_at), '')::timestamptz,
+    sqlc.arg(status),
+    now(),
+    sqlc.arg(next_fetch_at)
+)
+ON CONFLICT (project_key) DO UPDATE SET
+    score = EXCLUDED.score,
+    checks = EXCLUDED.checks,
+    scored_commit = EXCLUDED.scored_commit,
+    scorecard_version = EXCLUDED.scorecard_version,
+    scored_at = EXCLUDED.scored_at,
+    status = EXCLUDED.status,
+    fetched_at = now(),
+    next_fetch_at = EXCLUDED.next_fetch_at;
+
+-- name: RecordProjectScorecardHistory :exec
+INSERT INTO project_scorecard_history (project_key, scored_at, score, check_scores)
+SELECT sqlc.arg(project_key), sqlc.arg(scored_at), sqlc.arg(score), sqlc.arg(check_scores)::jsonb
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM (
+        SELECT score, check_scores
+        FROM project_scorecard_history
+        WHERE project_key = sqlc.arg(project_key)
+        ORDER BY scored_at DESC
+        LIMIT 1
+    ) previous
+    WHERE previous.score = sqlc.arg(score)
+      AND previous.check_scores = sqlc.arg(check_scores)::jsonb
+)
+ON CONFLICT (project_key, scored_at) DO NOTHING;
+
+-- name: MarkProjectScorecardError :exec
+INSERT INTO project_scorecards (
+    project_key, status, fetched_at, next_fetch_at
+)
+VALUES (sqlc.arg(project_key), 'error', now(), sqlc.arg(next_fetch_at))
+ON CONFLICT (project_key) DO UPDATE SET
+    status = CASE
+        WHEN project_scorecards.score IS NULL THEN 'error'
+        ELSE project_scorecards.status
+    END,
+    fetched_at = now(),
+    next_fetch_at = EXCLUDED.next_fetch_at;
+
+-- name: CountProjectScorecards :one
+SELECT count(*)::bigint FROM project_scorecards;
+
+-- name: TouchProjectScorecards :exec
+UPDATE project_scorecards
+SET last_seen_at = now()
+WHERE project_key = ANY(sqlc.arg(project_keys)::text[]);
+
+-- name: DeleteUnusedProjectScorecards :exec
+DELETE FROM project_scorecards
+WHERE last_seen_at < sqlc.arg(older_than);
+
+-- name: ListProjectScorecardHistory :many
+SELECT project_key, scored_at, score, check_scores
+FROM project_scorecard_history
+WHERE project_key = sqlc.arg(project_key)
+ORDER BY scored_at ASC;
+
 -- name: ListDistinctComponentPurlsBySnapshots :many
 -- The candidate set for one sync chunk: every distinct purl in the given
 -- snapshots. The caller chunks snapshot ids and filters by system.

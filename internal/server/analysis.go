@@ -22,6 +22,7 @@ import (
 	"github.com/hibouhq/hibou/internal/cwe"
 	"github.com/hibouhq/hibou/internal/filterquery"
 	"github.com/hibouhq/hibou/internal/license"
+	"github.com/hibouhq/hibou/internal/provider/openssf/scorecard"
 	"github.com/hibouhq/hibou/internal/repoconfig"
 	"github.com/hibouhq/hibou/internal/scanner"
 	"github.com/hibouhq/hibou/internal/shipped"
@@ -93,17 +94,30 @@ type componentWithVulnsResponse struct {
 // computed at read time from stored timestamps, so a cooldown ends on its
 // own without a refresh.
 type componentSignalsResponse struct {
-	PublishedAt        *string  `json:"published_at,omitempty"`
-	CooldownUntil      *string  `json:"cooldown_until,omitempty"`
-	InCooldown         bool     `json:"in_cooldown"`
-	Deprecated         bool     `json:"deprecated"`
-	DeprecatedReason   string   `json:"deprecated_reason,omitempty"`
-	LowUsage           bool     `json:"low_usage"`
-	Alternatives       []string `json:"alternatives,omitempty"`
-	Unpublished        bool     `json:"unpublished"`
-	RecommendedVersion string   `json:"recommended_version,omitempty"`
-	Source             string   `json:"source"`
-	FetchedAt          string   `json:"fetched_at"`
+	PublishedAt        *string                   `json:"published_at,omitempty"`
+	CooldownUntil      *string                   `json:"cooldown_until,omitempty"`
+	InCooldown         bool                      `json:"in_cooldown"`
+	Deprecated         bool                      `json:"deprecated"`
+	DeprecatedReason   string                    `json:"deprecated_reason,omitempty"`
+	LowUsage           bool                      `json:"low_usage"`
+	Alternatives       []string                  `json:"alternatives,omitempty"`
+	Unpublished        bool                      `json:"unpublished"`
+	RecommendedVersion string                    `json:"recommended_version,omitempty"`
+	SourceRepo         string                    `json:"source_repo,omitempty"`
+	Source             string                    `json:"source"`
+	FetchedAt          string                    `json:"fetched_at"`
+	Scorecard          *scorecardSummaryResponse `json:"scorecard,omitempty"`
+}
+
+type scorecardSummaryResponse struct {
+	Status           string            `json:"status"`
+	ProjectKey       string            `json:"project_key,omitempty"`
+	Score            *float64          `json:"score,omitempty"`
+	Checks           []scorecard.Check `json:"checks,omitempty"`
+	ScoredAt         *string           `json:"scored_at,omitempty"`
+	ScoredCommit     string            `json:"scored_commit,omitempty"`
+	ScorecardVersion string            `json:"scorecard_version,omitempty"`
+	FetchedAt        string            `json:"fetched_at,omitempty"`
 }
 
 func componentSignalsFromRow(row store.PackageSignal, now time.Time) *componentSignalsResponse {
@@ -113,6 +127,7 @@ func componentSignalsFromRow(row store.PackageSignal, now time.Time) *componentS
 		LowUsage:           row.LowUsage,
 		Unpublished:        row.NotFound,
 		RecommendedVersion: row.RecommendedVersion,
+		SourceRepo:         row.SourceRepo,
 		Source:             row.Source,
 		FetchedAt:          row.FetchedAt.UTC().Format(time.RFC3339),
 	}
@@ -1216,6 +1231,7 @@ func (s *Server) buildComponentResponses(r *http.Request, components []dbgen.Com
 		purls = append(purls, component.Purl)
 	}
 	signals := s.packageSignalsFor(r.Context(), purls)
+	scorecards := s.scorecardsForSignals(r.Context(), signals)
 	now := time.Now()
 
 	responses := make([]componentWithVulnsResponse, 0, len(components))
@@ -1233,6 +1249,7 @@ func (s *Server) buildComponentResponses(r *http.Request, components []dbgen.Com
 		response.UsagePaths = computeUsagePathsFromRoots(usageRoots, adjacency, nodeLabels, component.Purl)
 		if row, ok := signals[component.Purl]; ok {
 			response.Signals = componentSignalsFromRow(row, now)
+			response.Signals.Scorecard = s.scorecardForSignal(row.SourceRepo, scorecards)
 		}
 		if raw, ok := labels[component.ID]; ok {
 			response.componentProvenance = provenanceFromLabels(raw)

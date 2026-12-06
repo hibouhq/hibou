@@ -24,6 +24,7 @@ const (
 	LockRatingsPass      = "hibou:ratings-pass"
 	LockEPSSSync         = "hibou:epss-sync"
 	LockPackageSignals   = "hibou:package-signals-sync"
+	LockScorecardSync    = "hibou:scorecard-sync"
 	// LockDepExtractionUpgrade serialises the extractor-upgrade pass
 	// (ADR-045 §4.3.1).
 	LockDepExtractionUpgrade = "hibou:dep-extraction-upgrade"

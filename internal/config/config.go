@@ -86,6 +86,7 @@ type Config struct {
 	KEV                          KEVConfig
 	EPSS                         EPSSConfig
 	DepsDev                      DepsDevConfig
+	OpenSSF                      OpenSSFConfig
 	DepInventory                 DepInventoryConfig
 	Worker                       WorkerConfig
 	SecretScan                   SecretScanConfig
@@ -230,6 +231,18 @@ type DepsDevConfig struct {
 	// NOT_FOUND at critical risk for anything not on a public registry, and
 	// the name itself is a disclosure.
 	PrivateNamespaces []string
+}
+
+// OpenSSFConfig groups configuration for OpenSSF-hosted supply-chain data sources.
+type OpenSSFConfig struct {
+	Scorecard OpenSSFScorecardConfig
+}
+
+// OpenSSFScorecardConfig configures the public OpenSSF Scorecard results provider.
+type OpenSSFScorecardConfig struct {
+	Enabled     bool
+	URL         string
+	DailyBudget int
 }
 
 // DepInventoryConfig configures the built-in dependency inventory
@@ -442,6 +455,9 @@ func Load() (Config, error) {
 	v.SetDefault("depsdev.url", "")
 	v.SetDefault("depsdev.interval", "24h")
 	v.SetDefault("depsdev.private_namespaces", []string{})
+	v.SetDefault("openssf.scorecard.enabled", true)
+	v.SetDefault("openssf.scorecard.url", "")
+	v.SetDefault("openssf.scorecard.daily_budget", 5000)
 	v.SetDefault("dep_inventory.enabled", true)
 	v.SetDefault("dep_inventory.on_push", true)
 	v.SetDefault("dep_inventory.temp_dir", "")
@@ -543,6 +559,10 @@ func Load() (Config, error) {
 	depsdevInterval, err := time.ParseDuration(v.GetString("depsdev.interval"))
 	if err != nil || depsdevInterval <= 0 {
 		return Config{}, errors.New("parsing depsdev.interval: must be a positive duration")
+	}
+	scorecardDailyBudget := v.GetInt("openssf.scorecard.daily_budget")
+	if scorecardDailyBudget <= 0 || scorecardDailyBudget > 100000 {
+		return Config{}, errors.New("parsing openssf.scorecard.daily_budget: must be between 1 and 100000")
 	}
 
 	kevInterval, err := time.ParseDuration(v.GetString("kev.interval"))
@@ -701,6 +721,13 @@ func Load() (Config, error) {
 			URL:               strings.TrimSpace(v.GetString("depsdev.url")),
 			Interval:          depsdevInterval,
 			PrivateNamespaces: normalizeList(v.GetStringSlice("depsdev.private_namespaces")),
+		},
+		OpenSSF: OpenSSFConfig{
+			Scorecard: OpenSSFScorecardConfig{
+				Enabled:     v.GetBool("openssf.scorecard.enabled"),
+				URL:         strings.TrimSpace(v.GetString("openssf.scorecard.url")),
+				DailyBudget: scorecardDailyBudget,
+			},
 		},
 		AdvisoryScan: AdvisoryScanConfig{
 			Providers:      normalizeProviderList(v.GetStringSlice("advisory_scan.providers")),
