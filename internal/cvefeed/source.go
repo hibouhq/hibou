@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hibouhq/hibou/internal/gitoid"
 )
 
 // Source is where records come from.
@@ -429,7 +431,7 @@ func parseLsTreeBlobs(out []byte) map[string]string {
 			continue
 		}
 		fields := strings.Fields(string(entry[:tab]))
-		if len(fields) != 3 || fields[1] != "blob" || !commitPattern.MatchString(fields[2]) {
+		if len(fields) != 3 || fields[1] != "blob" || !gitoid.IsFull(fields[2]) {
 			continue
 		}
 		blobs[string(entry[tab+1:])] = fields[2]
@@ -492,7 +494,7 @@ func (g *GitSource) missingBlobs(ctx context.Context, oids []string) ([]string, 
 	for _, line := range strings.Split(string(out), "\n") {
 		if strings.HasPrefix(line, "?") {
 			oid := strings.TrimSpace(line[1:])
-			if commitPattern.MatchString(oid) {
+			if gitoid.IsFull(oid) {
 				missing = append(missing, oid)
 			}
 		}
@@ -655,7 +657,7 @@ func (g *GitSource) RemoteHead(ctx context.Context) (string, error) {
 		return "", err
 	}
 	fields := strings.Fields(string(out))
-	if len(fields) == 0 || !commitPattern.MatchString(fields[0]) {
+	if len(fields) == 0 || !gitoid.IsFull(fields[0]) {
 		return "", errors.New("cvefeed: unexpected ls-remote output")
 	}
 	return strings.ToLower(fields[0]), nil
@@ -674,10 +676,10 @@ func (g *GitSource) RemoteHead(ctx context.Context) (string, error) {
 // seeded from. Returns "" when neither route works — the caller fails closed
 // rather than silently advancing past unseen changes.
 func (g *GitSource) fetchCommit(ctx context.Context, commit string, committedAt time.Time) string {
-	if !commitPattern.MatchString(commit) {
+	commit, ok := gitoid.Normalize(commit)
+	if !ok {
 		return ""
 	}
-	commit = strings.ToLower(commit)
 
 	if _, err := g.exec(ctx, "fetch", "--quiet", "--depth", "1", "--", "origin", commit); err == nil {
 		if out, err := g.exec(ctx, "rev-parse", "FETCH_HEAD"); err == nil {
@@ -698,6 +700,3 @@ func (g *GitSource) fetchCommit(ctx context.Context, commit string, committedAt 
 	}
 	return commit
 }
-
-// commitPattern matches a full commit SHA.
-var commitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)

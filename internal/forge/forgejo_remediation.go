@@ -58,10 +58,10 @@ func (f *Forgejo) PublishRemediation(ctx context.Context, owner, repo string, r 
 	if r.Audit == nil {
 		return nil, errors.New("durable publication audit required")
 	}
-	if !commitSHAPattern.MatchString(r.BaseSHA) || !artifactDigestPattern.MatchString(r.ArtifactSHA) {
+	if !isCommitSHA(r.BaseSHA) || !artifactDigestPattern.MatchString(r.ArtifactSHA) {
 		return nil, errors.New("full base and artifact digests required")
 	}
-	if r.ExpectedCommitSHA != "" && !commitSHAPattern.MatchString(r.ExpectedCommitSHA) {
+	if r.ExpectedCommitSHA != "" && !isCommitSHA(r.ExpectedCommitSHA) {
 		return nil, errors.New("invalid expected remediation commit digest")
 	}
 	names, err := validateRemediationFiles(r.Files)
@@ -254,7 +254,7 @@ func (f *Forgejo) createRemediationCommit(ctx context.Context, owner, repo, pref
 	}, &resp); err != nil {
 		return "", err
 	}
-	if !commitSHAPattern.MatchString(resp.Commit.SHA) {
+	if !isCommitSHA(resp.Commit.SHA) {
 		return "", errors.New("forgejo returned no valid commit SHA")
 	}
 	if len(resp.Commit.Parents) != 1 || resp.Commit.Parents[0].SHA != r.BaseSHA {
@@ -275,7 +275,7 @@ func (f *Forgejo) confirmedMaintenanceTagSHA(ctx context.Context, prefix, tag, e
 	if err := ValidateMaintenanceRef(tag); err != nil {
 		return "", err
 	}
-	if !maintenanceCommitSHA.MatchString(expected) {
+	if !isCommitSHA(expected) {
 		return "", errors.New("full pinned release SHA required")
 	}
 	escapedTag, err := escapeRefPath(tag)
@@ -298,7 +298,7 @@ func (f *Forgejo) confirmedMaintenanceTagSHA(ctx context.Context, prefix, tag, e
 	if err != nil {
 		return "", err
 	}
-	if !maintenanceCommitSHA.MatchString(payload.Commit.SHA) {
+	if !isCommitSHA(payload.Commit.SHA) {
 		return "", errors.New("forgejo returned an invalid tag commit SHA")
 	}
 	if payload.Commit.SHA != expected {
