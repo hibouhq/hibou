@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -205,14 +203,7 @@ func (p *KingfisherProvider) runScan(ctx context.Context, home, target string, b
 
 	cmd := exec.CommandContext(ctx, p.bin, args...) // #nosec G204 -- bin resolved via LookPath
 	cmd.Env = scannerEnv(home, extraEnv...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	cmd.WaitDelay = 2 * time.Second
+	configureProcessGroup(cmd)
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -317,14 +308,7 @@ func (p *KingfisherProvider) findMatchingSnippetInFile(ctx context.Context, work
 	}
 	cmd := exec.CommandContext(ctx, p.bin, args...) // #nosec G204 -- bin resolved via LookPath
 	cmd.Env = scannerEnv(workDir, extraEnv...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	cmd.WaitDelay = 2 * time.Second
+	configureProcessGroup(cmd)
 
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError

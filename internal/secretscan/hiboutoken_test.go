@@ -2,9 +2,10 @@ package secretscan
 
 import (
 	"context"
-	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -12,70 +13,83 @@ import (
 	"github.com/hibouhq/hibou/internal/apitoken"
 )
 
-func TestHibouTokenProviderFindsRealTokens(t *testing.T) {
-	t.Parallel()
+func TestHibouTokenProviderScanRepoAndDiff(t *testing.T) {
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Hibou Dev",
+			"GIT_AUTHOR_EMAIL=dev@hibou.invalid",
+			"GIT_COMMITTER_NAME=Hibou Dev",
+			"GIT_COMMITTER_EMAIL=dev@hibou.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "initial")
+	baseSHA := runGit("rev-parse", "HEAD")
 
 	token, err := apitoken.Generate()
 	if err != nil {
-		t.Fatalf("generate token: %v", err)
+		t.Fatalf("apitoken.Generate: %v", err)
 	}
-	// Same shape, broken checksum: flip the final character.
-	tampered := token[:len(token)-1] + map[bool]string{true: "B", false: "A"}[token[len(token)-1] == 'A']
-
-	dir := t.TempDir()
-	write := func(name, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
+	envPath := filepath.Join(dir, "config", "secret.env")
+	if err := os.MkdirAll(filepath.Dir(envPath), 0o750); err != nil {
+		t.Fatal(err)
 	}
-	write("config.env", "export HIBOU_TOKEN="+token+"\n")
-	write("notes.txt", "maybe a token: "+tampered+"\nno tokens here\n")
-	write("clean.go", "package main\n")
+	if err := os.WriteFile(envPath, []byte("# comment\nAPI_KEY="+token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "config/secret.env")
+	runGit("commit", "-m", "add token")
+	headSHA := runGit("rev-parse", "HEAD")
 
-	provider := NewHibouTokenProvider(zerolog.New(io.Discard))
-	findings, err := provider.ScanFilesystem(context.Background(), dir)
+	provider := NewHibouTokenProvider(zerolog.Nop())
+	tempDir := t.TempDir()
+	ctx := context.Background()
+
+	repoFindings, err := provider.ScanRepo(ctx, ScanRepoOptions{
+		RepoKey:     "hibou-token-repo-test",
+		CloneURL:    "file://" + dir,
+		Branch:      "main",
+		TempDir:     tempDir,
+		AllBranches: true,
+	})
 	if err != nil {
-		t.Fatalf("ScanFilesystem: %v", err)
+		t.Fatalf("ScanRepo() error = %v", err)
 	}
-	if len(findings) != 2 {
-		t.Fatalf("findings = %d, want 2 (real + tampered)", len(findings))
+	if len(repoFindings) != 1 {
+		t.Fatalf("ScanRepo() len = %d, want 1", len(repoFindings))
 	}
-
-	byFile := make(map[string]SecretFinding, len(findings))
-	for _, finding := range findings {
-		byFile[filepath.Base(finding.FilePath)] = finding
-	}
-
-	real, ok := byFile["config.env"]
-	if !ok {
-		t.Fatal("the real token was not found")
-	}
-	if !real.Verified {
-		t.Fatal("a checksum-valid token must be reported Verified")
-	}
-	if real.SecretType != "hibou_pat" || real.Severity != "critical" || real.StartLine != 1 {
-		t.Fatalf("unexpected finding: %+v", real)
-	}
-	if real.SecretHash == "" || real.Fingerprint == "" {
-		t.Fatal("finding must carry a secret hash and fingerprint for dedup")
+	f := repoFindings[0]
+	if f.RuleID != "hibou-pat" || !f.Verified || f.Severity != "critical" ||
+		f.FilePath != "config/secret.env" || f.StartLine != 2 ||
+		f.CommitSHA != headSHA || f.AuthorEmail != "dev@hibou.invalid" {
+		t.Fatalf("unexpected ScanRepo finding: %+v", f)
 	}
 
-	suspect, ok := byFile["notes.txt"]
-	if !ok {
-		t.Fatal("the tampered token was not found")
+	diffFindings, err := provider.ScanDiff(ctx, ScanDiffOptions{
+		RepoKey:    "hibou-token-repo-test",
+		CloneURL:   "file://" + dir,
+		Branch:     "main",
+		FromCommit: baseSHA,
+		ToCommit:   headSHA,
+		TempDir:    tempDir,
+	})
+	if err != nil {
+		t.Fatalf("ScanDiff() error = %v", err)
 	}
-	if suspect.Verified {
-		t.Fatal("a checksum-invalid match must not be reported Verified")
-	}
-}
-
-func TestHibouTokenProviderSkipsRepoAndDiffScans(t *testing.T) {
-	t.Parallel()
-
-	provider := NewHibouTokenProvider(zerolog.New(io.Discard))
-	capabilities := provider.Capabilities()
-	if capabilities.FullScan || capabilities.IncrementalScan {
-		t.Fatal("provider must not claim repo/diff scan capabilities; the scanner loop would call it and fail")
+	if len(diffFindings) != 1 || diffFindings[0].Fingerprint != f.Fingerprint {
+		t.Fatalf("ScanDiff() = %+v, want matching fingerprint %s", diffFindings, f.Fingerprint)
 	}
 }

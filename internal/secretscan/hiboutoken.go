@@ -2,12 +2,15 @@ package secretscan
 
 import (
 	"bufio"
+	"bytes"
 	"context"
-	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/rs/zerolog"
 
@@ -30,6 +33,8 @@ var hibouTokenPattern = regexp.MustCompile(regexp.QuoteMeta(apitoken.Prefix) + `
 // clones; skipping big/binary blobs keeps it O(source code).
 const hibouTokenMaxFileSize = 4 << 20
 
+const hibouCommitHeaderPrefix = "HIBOU_COMMIT:"
+
 func NewHibouTokenProvider(log zerolog.Logger) *HibouTokenProvider {
 	return &HibouTokenProvider{log: log.With().Str("component", "secretscan.hiboutoken").Logger()}
 }
@@ -37,18 +42,167 @@ func NewHibouTokenProvider(log zerolog.Logger) *HibouTokenProvider {
 func (p *HibouTokenProvider) Name() string { return "hibou-token" }
 
 func (p *HibouTokenProvider) Capabilities() ProviderCapabilities {
-	return ProviderCapabilities{Verification: true}
+	return ProviderCapabilities{FullScan: true, IncrementalScan: true, Verification: true}
 }
 
-// ScanRepo and ScanDiff are intentionally unimplemented: repository scans
-// already run Kingfisher over a mirror, and this provider's checksum check
-// adds targeted Hibou PAT validation on ScanFilesystem (push-check path).
-func (p *HibouTokenProvider) ScanRepo(context.Context, ScanRepoOptions) ([]SecretFinding, error) {
-	return nil, errors.New("hibou-token provider only scans filesystems")
+func (p *HibouTokenProvider) ScanRepo(ctx context.Context, opts ScanRepoOptions) ([]SecretFinding, error) {
+	mirrorDir, home, unlock, err := ensureBareMirror(ctx, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	revRange := "--all"
+	if !opts.AllBranches && strings.TrimSpace(opts.Branch) != "" {
+		branchRef := "refs/heads/" + strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
+		if base, ok := resolveMergeBase(ctx, mirrorDir, home, opts.DefaultBranch, opts.Branch); ok {
+			revRange = base + ".." + branchRef
+		} else {
+			revRange = branchRef
+		}
+	}
+	return p.scanMirrorRevRange(ctx, mirrorDir, home, revRange, opts.AuthToken)
 }
 
-func (p *HibouTokenProvider) ScanDiff(context.Context, ScanDiffOptions) ([]SecretFinding, error) {
-	return nil, errors.New("hibou-token provider only scans filesystems")
+func (p *HibouTokenProvider) ScanDiff(ctx context.Context, opts ScanDiffOptions) ([]SecretFinding, error) {
+	if err := validateCommitRange(opts.FromCommit, opts.ToCommit); err != nil {
+		return nil, err
+	}
+	mirrorDir, home, unlock, err := ensureBareMirror(ctx, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	if err := ensureMirrorCommitPresent(ctx, mirrorDir, home, opts.FromCommit); err != nil {
+		return nil, err
+	}
+
+	target := strings.TrimSpace(opts.ToCommit)
+	if target == "" && strings.TrimSpace(opts.Branch) != "" {
+		target = "refs/heads/" + strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
+	}
+	if target == "" {
+		target = "HEAD"
+	}
+	revRange := target
+	if from := strings.TrimSpace(opts.FromCommit); from != "" {
+		revRange = from + ".." + target
+	}
+	return p.scanMirrorRevRange(ctx, mirrorDir, home, revRange, opts.AuthToken)
+}
+
+func (p *HibouTokenProvider) scanMirrorRevRange(ctx context.Context, mirrorDir, home, revRange, authToken string) ([]SecretFinding, error) {
+	if revRange == "--all" {
+		refs, err := gitCommand(ctx, home, nil, "-C", mirrorDir, "for-each-ref", "--count=1", "refs/heads", "refs/tags").Output()
+		if err != nil || len(bytes.TrimSpace(refs)) == 0 {
+			return nil, nil
+		}
+	}
+
+	args := []string{
+		"-C", mirrorDir,
+		"log",
+		"-S", apitoken.Prefix,
+		"-p",
+		"--no-color",
+		"--unified=0",
+		"--format=" + hibouCommitHeaderPrefix + "%H:%ae",
+		revRange,
+	}
+	cmd := gitCommand(ctx, home, nil, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("open git log pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start git log: %w", err)
+	}
+
+	findings, scanErr := p.parseGitLogDiff(stdout)
+	waitErr := cmd.Wait()
+	if scanErr != nil {
+		return nil, fmt.Errorf("scan git log for hibou tokens: %w", scanErr)
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("git log for hibou tokens: %w: %s", waitErr, scrubSecrets(stderr.String(), authToken))
+	}
+	return findings, nil
+}
+
+func (p *HibouTokenProvider) parseGitLogDiff(r interface{ Read([]byte) (int, error) }) ([]SecretFinding, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64<<10), 4<<20)
+
+	var (
+		findings    []SecretFinding
+		commitSHA   string
+		authorEmail string
+		filePath    string
+		lineNum     int32
+		inHunk      bool
+	)
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		switch {
+		case strings.HasPrefix(line, hibouCommitHeaderPrefix):
+			rest := strings.TrimPrefix(line, hibouCommitHeaderPrefix)
+			commitSHA, authorEmail, _ = strings.Cut(rest, ":")
+			commitSHA = strings.TrimSpace(commitSHA)
+			authorEmail = strings.TrimSpace(authorEmail)
+			filePath = ""
+			lineNum = 0
+			inHunk = false
+		case strings.HasPrefix(line, "diff --git "):
+			filePath = ""
+			lineNum = 0
+			inHunk = false
+		case strings.HasPrefix(line, "+++ "):
+			p := strings.TrimPrefix(line, "+++ ")
+			if p == "/dev/null" {
+				filePath = ""
+			} else {
+				filePath = filepath.ToSlash(strings.TrimPrefix(p, "b/"))
+			}
+			inHunk = false
+		case strings.HasPrefix(line, "@@ "):
+			if start, ok := parseUnifiedHunkNewStart(line); ok {
+				lineNum = start - 1
+				inHunk = true
+			} else {
+				inHunk = false
+			}
+		case inHunk && filePath != "" && strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+			lineNum++
+			findings = append(findings, p.matchLine(filePath, lineNum, commitSHA, authorEmail, line[1:])...)
+		case inHunk && !strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "\\"):
+			lineNum++
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return findings, nil
+}
+
+func parseUnifiedHunkNewStart(header string) (int32, bool) {
+	idx := strings.Index(header, "+")
+	if idx < 0 {
+		return 0, false
+	}
+	rest := header[idx+1:]
+	end := strings.IndexAny(rest, ", ")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	n, err := strconv.ParseInt(rest, 10, 32)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return int32(n), true
 }
 
 func (p *HibouTokenProvider) ScanFilesystem(ctx context.Context, dir string) ([]SecretFinding, error) {
@@ -83,7 +237,7 @@ func (p *HibouTokenProvider) ScanFilesystem(ctx context.Context, dir string) ([]
 }
 
 func (p *HibouTokenProvider) scanFile(path string) ([]SecretFinding, error) {
-	file, err := os.Open(path)
+	file, err := os.Open(path) // #nosec G304 -- caller owns dir passed to WalkDir
 	if err != nil {
 		return nil, err
 	}
@@ -95,27 +249,39 @@ func (p *HibouTokenProvider) scanFile(path string) ([]SecretFinding, error) {
 	lineNumber := int32(0)
 	for scanner.Scan() {
 		lineNumber++
-		for _, match := range hibouTokenPattern.FindAllString(scanner.Text(), -1) {
-			verified := apitoken.HasValidChecksum(match)
-			secretHash := HashSecret(match)
-			finding := SecretFinding{
-				Tool:        p.Name(),
-				RuleID:      "hibou-pat",
-				Description: "Hibou API token",
-				Severity:    "critical",
-				FilePath:    path,
-				StartLine:   lineNumber,
-				EndLine:     lineNumber,
-				SecretType:  "hibou_pat",
-				SecretHash:  secretHash,
-				Verified:    verified,
-			}
-			finding.Fingerprint = ComputeFingerprint(finding.FilePath, finding.StartLine, finding.SecretHash)
-			findings = append(findings, finding)
-		}
+		findings = append(findings, p.matchLine(path, lineNumber, "", "", scanner.Text())...)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
 	return findings, nil
+}
+
+func (p *HibouTokenProvider) matchLine(filePath string, lineNumber int32, commitSHA, authorEmail, line string) []SecretFinding {
+	matches := hibouTokenPattern.FindAllString(line, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	findings := make([]SecretFinding, 0, len(matches))
+	for _, match := range matches {
+		verified := apitoken.HasValidChecksum(match)
+		secretHash := HashSecret(match)
+		finding := SecretFinding{
+			Tool:        p.Name(),
+			RuleID:      "hibou-pat",
+			Description: "Hibou API token",
+			Severity:    "critical",
+			FilePath:    filePath,
+			StartLine:   lineNumber,
+			EndLine:     lineNumber,
+			SecretType:  "hibou_pat",
+			SecretHash:  secretHash,
+			CommitSHA:   commitSHA,
+			AuthorEmail: authorEmail,
+			Verified:    verified,
+		}
+		finding.Fingerprint = ComputeFingerprint(finding.FilePath, finding.StartLine, finding.SecretHash)
+		findings = append(findings, finding)
+	}
+	return findings
 }
