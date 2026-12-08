@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,8 +36,7 @@ type remediationVersionCache struct {
 	entries      map[string]cachedRegistryVersions
 	group        singleflight.Group
 	publicClient *http.Client
-	mirrorKey    string
-	mirrorClient *http.Client
+	clients      map[string]*http.Client
 }
 
 func (c *remediationVersionCache) sharedPublicClient() *http.Client {
@@ -60,30 +60,39 @@ func (c *remediationVersionCache) sharedPublicClient() *http.Client {
 	return c.publicClient
 }
 
-func (c *remediationVersionCache) sharedMirrorClient(execCfg config.ManagedExecutionConfig) (*http.Client, error) {
-	key := execCfg.RegistryURL + "\x00" + execCfg.RegistryCAFile + "\x00" + execCfg.RegistryTokenFile
+func (c *remediationVersionCache) sharedRegistryClient(reg config.ApprovedRegistry) (*http.Client, error) {
+	key := reg.Type + "\x00" + reg.URL + "\x00" + reg.CAFile + "\x00" + reg.TokenFile + "\x00" + strconv.FormatBool(reg.AllowPublic)
 	c.mu.Lock()
-	if c.mirrorClient != nil && c.mirrorKey == key {
-		client := c.mirrorClient
+	if client := c.clients[key]; client != nil {
 		c.mu.Unlock()
 		return client, nil
 	}
 	c.mu.Unlock()
-	client, err := remediation.NewNPMMirrorClient(remediation.NPMMirrorConfig{
-		URL: execCfg.RegistryURL, CAFile: execCfg.RegistryCAFile, TokenFile: execCfg.RegistryTokenFile,
-	})
+
+	var client *http.Client
+	var err error
+	if reg.Type == config.RegistryTypeNPM {
+		client, err = remediation.NewNPMMirrorClient(remediation.NPMMirrorConfig{
+			URL: reg.URL, CAFile: reg.CAFile, TokenFile: reg.TokenFile, AllowPublic: reg.AllowPublic,
+		})
+	} else {
+		client, err = remediation.NewUpstreamRegistryClient(remediation.UpstreamRegistryConfig{
+			URL: reg.URL, CAFile: reg.CAFile, TokenFile: reg.TokenFile, AllowPublic: reg.AllowPublic,
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
-	if c.mirrorClient != nil && c.mirrorKey == key {
+	if existing := c.clients[key]; existing != nil {
 		client.CloseIdleConnections()
-		existing := c.mirrorClient
 		c.mu.Unlock()
 		return existing, nil
 	}
-	c.mirrorKey = key
-	c.mirrorClient = client
+	if c.clients == nil {
+		c.clients = make(map[string]*http.Client)
+	}
+	c.clients[key] = client
 	c.mu.Unlock()
 	return client, nil
 }
@@ -227,13 +236,24 @@ func (s *Server) handleRemediationVersions(w http.ResponseWriter, r *http.Reques
 	var warning string
 	execCfg, cfgErr := config.ManagedExecutionFromEnv()
 	publicClient := s.remediationVersionCache.sharedPublicClient()
+	eco := config.CanonicalRegistryType(foundUnit.Manager)
+	var approvedReg config.ApprovedRegistry
+	hasApprovedReg := false
+	if cfgErr == nil && execCfg.Enabled {
+		if foundUnit.RegistryOrigin != "" {
+			approvedReg, hasApprovedReg = execCfg.FindRegistry(eco, foundUnit.RegistryOrigin)
+		} else if regs := execCfg.RegistriesFor(eco); len(regs) == 1 {
+			approvedReg, hasApprovedReg = regs[0], true
+		}
+	}
+
 	if foundUnit.Manager == "npm" {
 		var listErr error
 		switch {
-		case cfgErr == nil && execCfg.RegistryURL != "":
-			cacheKey := "npm\x00" + execCfg.RegistryURL + "\x00" + foundPkg.Name
+		case hasApprovedReg:
+			cacheKey := "npm\x00" + approvedReg.URL + "\x00" + foundPkg.Name
 			rawVersions, listErr = s.remediationVersionCache.getOrFetch(r.Context(), cacheKey, func(fetchCtx context.Context) ([]string, error) {
-				mirrorClient, mirrorErr := s.remediationVersionCache.sharedMirrorClient(execCfg)
+				mirrorClient, mirrorErr := s.remediationVersionCache.sharedRegistryClient(approvedReg)
 				if mirrorErr != nil {
 					return nil, mirrorErr
 				}
@@ -248,7 +268,7 @@ func (s *Server) handleRemediationVersions(w http.ResponseWriter, r *http.Reques
 		default:
 			warning = "Live registry version listing is not configured on the API server; showing advisory and recommended candidates."
 		}
-		if listErr != nil && s.cfg.IsDevelopment() && execCfg.RegistryURL != "" {
+		if listErr != nil && s.cfg.IsDevelopment() && hasApprovedReg {
 			cacheKey := "npm\x00public\x00" + foundPkg.Name
 			if publicVersions, pubErr := s.remediationVersionCache.getOrFetch(r.Context(), cacheKey, func(fetchCtx context.Context) ([]string, error) {
 				return listRemediationRegistryVersions(fetchCtx, publicClient, foundUnit.Manager, "", foundPkg.Name)
@@ -262,18 +282,28 @@ func (s *Server) handleRemediationVersions(w http.ResponseWriter, r *http.Reques
 			warning = "Unable to load live registry versions; showing advisory and recommended candidates."
 		}
 	} else {
-		if s.cfg.IsDevelopment() || (cfgErr == nil && execCfg.AllowPublicRegistries) {
+		var listErr error
+		switch {
+		case hasApprovedReg:
+			cacheKey := eco + "\x00" + approvedReg.URL + "\x00" + foundPkg.Name
+			rawVersions, listErr = s.remediationVersionCache.getOrFetch(r.Context(), cacheKey, func(fetchCtx context.Context) ([]string, error) {
+				client, clientErr := s.remediationVersionCache.sharedRegistryClient(approvedReg)
+				if clientErr != nil {
+					return nil, clientErr
+				}
+				return listRemediationRegistryVersions(fetchCtx, client, foundUnit.Manager, approvedReg.URL, foundPkg.Name)
+			})
+		case s.cfg.IsDevelopment() || (cfgErr == nil && execCfg.AllowPublicRegistries):
 			cacheKey := foundUnit.Manager + "\x00public\x00" + foundPkg.Name
-			var listErr error
 			rawVersions, listErr = s.remediationVersionCache.getOrFetch(r.Context(), cacheKey, func(fetchCtx context.Context) ([]string, error) {
 				return listRemediationRegistryVersions(fetchCtx, publicClient, foundUnit.Manager, "", foundPkg.Name)
 			})
-			if listErr != nil {
-				s.log.Warn().Err(listErr).Str("manager", foundUnit.Manager).Str("package", foundPkg.Name).Msg("list remediation registry versions")
-				warning = "Unable to load live registry versions; showing advisory and recommended candidates."
-			}
-		} else {
+		default:
 			warning = "Live public registry version listing is disabled on the API server; showing advisory and recommended candidates."
+		}
+		if listErr != nil {
+			s.log.Warn().Err(listErr).Str("manager", foundUnit.Manager).Str("package", foundPkg.Name).Msg("list remediation registry versions")
+			warning = "Unable to load live registry versions; showing advisory and recommended candidates."
 		}
 	}
 

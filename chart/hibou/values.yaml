@@ -59,6 +59,9 @@ workload:
         memory: 2Gi
         ephemeral-storage: 2Gi
   controller:
+    # Bounded concurrent remediation Jobs per controller replica (1..16).
+    # Keep <= workload.quota.jobs and <= workload.quota.pods.
+    maxConcurrent: 2
     # Uses the API's artifact backend/credentials. Filesystem storage requires
     # artifact.filesystem.persistence.enabled and accessMode=ReadWriteMany.
     resources:
@@ -85,18 +88,28 @@ managedRemediation:
   enabled: false
   # Allow public npm/Maven/PyPI registries (default false for air-gapped mirrors).
   allowPublicRegistries: false
-  # Approved npm mirror. Credentials and private CA are mounted only on the
-  # controller; workloads receive neither and can use only its scoped broker.
-  registry:
-    url: ""
-    existingSecret: ""
-    tokenKey: token
-    caKey: ca.crt
-    # Select which optional keys exist in the operator-managed Secret.
-    tokenEnabled: false
-    caEnabled: false
+  # Operator-approved upstream registry allowlist across npm, Maven, and PyPI.
+  # Hibou auto-selects each repository's matching registry from committed lockfiles
+  # or index/repo declarations without ever rewriting lockfile origins.
+  # Credentials and private CAs are mounted only on the controller.
+  registries: []
+  # - id: corp-npm
+  #   type: npm
+  #   url: https://artifactory.internal/artifactory/api/npm/npm-virtual
+  #   existingSecret: ""
+  #   tokenEnabled: false
+  #   tokenKey: token
+  #   caEnabled: false
+  #   caKey: ca.crt
+  # - id: corp-maven
+  #   type: maven
+  #   url: https://nexus.internal/repository/maven-public
+  # - id: corp-pypi
+  #   type: pypi
+  #   url: https://artifactory.internal/artifactory/api/pypi/pypi-virtual/simple
   # Operator-approved offline images and exact preinstalled tools. Repository
   # requirements only select a catalog entry; they never supply images or paths.
+  # Omit Node/npm fields for a base Maven/Python-only profile.
   # Required when managedRemediation.enabled=true; no bootstrap/download or defaults.
   profiles: []
   # - id: node22-npm11

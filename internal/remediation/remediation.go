@@ -41,14 +41,15 @@ type Request struct {
 
 // Unit is a complete dependency resolution boundary, not one advisory.
 type Unit struct {
-	ID            string   `json:"id"`
-	Manager       string   `json:"manager"`
-	Manifest      string   `json:"manifest"`
-	Lockfile      string   `json:"lockfile,omitempty"`
-	RequiredFiles []string `json:"required_files"`
-	WritableFiles []string `json:"writable_files"`
-	Vulns         []string `json:"vulns"`
-	UpgradeLevel  string   `json:"upgrade_level"`
+	ID             string   `json:"id"`
+	Manager        string   `json:"manager"`
+	Manifest       string   `json:"manifest"`
+	Lockfile       string   `json:"lockfile,omitempty"`
+	RegistryOrigin string   `json:"registry_origin,omitempty"`
+	RequiredFiles  []string `json:"required_files"`
+	WritableFiles  []string `json:"writable_files"`
+	Vulns          []string `json:"vulns"`
+	UpgradeLevel   string   `json:"upgrade_level"`
 	// InputSHA256 binds discovery to the committed file set, including files
 	// whose absence influences manager detection.
 	InputSHA256    map[string]string    `json:"input_sha256"`

@@ -66,6 +66,51 @@ func sanitizeControllerFailureMessage(err error) string {
 	return msg
 }
 
+type managedRegistryPool map[string]*http.Client
+
+func (p managedRegistryPool) key(regType, origin string) string {
+	return config.CanonicalRegistryType(regType) + "\x00" + origin
+}
+
+func (p managedRegistryPool) get(regType, origin string) *http.Client {
+	return p[p.key(regType, origin)]
+}
+
+func (p managedRegistryPool) closeAll() {
+	for _, client := range p {
+		if client != nil {
+			client.CloseIdleConnections()
+		}
+	}
+}
+
+func buildManagedRegistryPool(cfg config.ManagedExecutionConfig) (managedRegistryPool, error) {
+	pool := make(managedRegistryPool, len(cfg.Registries))
+	for _, reg := range cfg.Registries {
+		var client *http.Client
+		var err error
+		switch reg.Type {
+		case config.RegistryTypeNPM:
+			client, err = remediation.NewNPMMirrorClient(remediation.NPMMirrorConfig{
+				URL: reg.URL, CAFile: reg.CAFile, TokenFile: reg.TokenFile, AllowPublic: reg.AllowPublic,
+			})
+		case config.RegistryTypeMaven, config.RegistryTypePyPI:
+			client, err = remediation.NewUpstreamRegistryClient(remediation.UpstreamRegistryConfig{
+				URL: reg.URL, CAFile: reg.CAFile, TokenFile: reg.TokenFile, AllowPublic: reg.AllowPublic,
+			})
+		default:
+			pool.closeAll()
+			return nil, fmt.Errorf("unsupported managed remediation registry type %q", reg.Type)
+		}
+		if err != nil {
+			pool.closeAll()
+			return nil, err
+		}
+		pool[pool.key(reg.Type, reg.URL)] = client
+	}
+	return pool, nil
+}
+
 // RunManagedController belongs to the separately deployed controller, never
 // the API background loops. Only the shared runner creates Kubernetes Jobs.
 func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, jobTimeout time.Duration) error {
@@ -78,13 +123,11 @@ func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloa
 	if err := runner.Cleanup(ctx); err != nil {
 		return err
 	}
-	registry, err := remediation.NewNPMMirrorClient(remediation.NPMMirrorConfig{
-		URL: cfg.RegistryURL, CAFile: cfg.RegistryCAFile, TokenFile: cfg.RegistryTokenFile,
-	})
+	registries, err := buildManagedRegistryPool(cfg)
 	if err != nil {
 		return err
 	}
-	defer registry.CloseIdleConnections()
+	defer registries.closeAll()
 
 	id := uuid.New()
 	defer func() {
@@ -141,33 +184,39 @@ func (s *Server) RunManagedController(ctx context.Context, runner ManagedWorkloa
 			}
 		}
 	})
-	group.Go(func() error {
-		for {
-			job, err := s.queries.ClaimRemediationJob(runCtx, uuid.New())
-			if err != nil {
-				if runCtx.Err() != nil {
+	workers := 1
+	if concurrent, ok := runner.(interface{ MaxConcurrent() int }); ok && concurrent.MaxConcurrent() > 0 {
+		workers = concurrent.MaxConcurrent()
+	}
+	for range workers {
+		group.Go(func() error {
+			for {
+				job, err := s.queries.ClaimRemediationJob(runCtx, uuid.New())
+				if err != nil {
+					if runCtx.Err() != nil {
+						return nil
+					}
+					s.log.Warn().Err(err).Msg("claim remediation job failed")
+				} else if job != nil {
+					if err := s.runManagedClaim(runCtx, runner, cfg, job, registries, jobTimeout); err != nil {
+						s.log.Error().Err(err).Str("job_id", job.ID.String()).Msg("managed Kubernetes remediation failed")
+					}
+					continue
+				}
+				timer := time.NewTimer(2 * time.Second)
+				select {
+				case <-runCtx.Done():
+					timer.Stop()
 					return nil
+				case <-timer.C:
 				}
-				s.log.Warn().Err(err).Msg("claim remediation job failed")
-			} else if job != nil {
-				if err := s.runManagedClaim(runCtx, runner, cfg, job, registry, jobTimeout); err != nil {
-					s.log.Error().Err(err).Str("job_id", job.ID.String()).Msg("managed Kubernetes remediation failed")
-				}
-				continue
 			}
-			timer := time.NewTimer(2 * time.Second)
-			select {
-			case <-runCtx.Done():
-				timer.Stop()
-				return nil
-			case <-timer.C:
-			}
-		}
-	})
+		})
+	}
 	return group.Wait()
 }
 
-func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, registry *http.Client, jobTimeout time.Duration) (returnErr error) {
+func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, registries managedRegistryPool, jobTimeout time.Duration) (returnErr error) {
 	var request remediation.ManagedInput
 	if job.State == "generating" && json.Unmarshal(job.Request, &request) == nil &&
 		len(request.Units) > 1 && len(request.Units) <= remediation.MaxUnits {
@@ -234,7 +283,7 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 		returnErr = errors.Join(returnErr, finishErr)
 	}()
 
-	result, err := s.executeManagedClaim(workCtx, runner, cfg, job, registry)
+	result, err := s.executeManagedClaim(workCtx, runner, cfg, job, registries)
 	if workCtx.Err() != nil {
 		return workCtx.Err()
 	}
@@ -291,7 +340,7 @@ func (s *Server) runManagedClaim(ctx context.Context, runner ManagedWorkloadRunn
 	return nil
 }
 
-func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, registry *http.Client) (*remediation.ManagedResult, error) {
+func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, registries managedRegistryPool) (*remediation.ManagedResult, error) {
 	var input remediation.ManagedInput
 	if err := json.Unmarshal(job.Request, &input); err != nil {
 		return nil, permanentManaged(err)
@@ -300,7 +349,11 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 		return nil, permanentManaged(errors.New("managed source/profile changed; prepare a new draft"))
 	}
 	input.Profiles = cfg.Profiles
-	input.Tool.RegistryOrigin = cfg.RegistryURL
+	input.AllowedRegistries = map[string][]string{
+		config.RegistryTypeNPM:   cfg.AllowedOrigins(config.RegistryTypeNPM),
+		config.RegistryTypeMaven: cfg.AllowedOrigins(config.RegistryTypeMaven),
+		config.RegistryTypePyPI:  cfg.AllowedOrigins(config.RegistryTypePyPI),
+	}
 
 	repo, err := s.queries.GetRepositoryByID(ctx, job.RepoID)
 	if err != nil || repo == nil {
@@ -333,18 +386,87 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 		return nil, permanentManaged(errors.New("managed generation requires bounded selected units"))
 	}
 	profiles := make([]toolchain.Profile, len(input.Units))
-	for i, unit := range input.Units {
+	unitClients := make([]*http.Client, len(input.Units))
+	for i := range input.Units {
+		unit := &input.Units[i]
+		eco := config.CanonicalRegistryType(unit.Manager)
+		allowed := input.AllowedRegistries[eco]
+		var fallbackOrigin string
+		if unit.RegistryOrigin != "" {
+			reg, ok := cfg.FindRegistry(eco, unit.RegistryOrigin)
+			if !ok {
+				return nil, permanentManaged(fmt.Errorf("unit %s uses unapproved %s registry %q", unit.ID, eco, unit.RegistryOrigin))
+			}
+			fallbackOrigin = reg.URL
+		}
 		switch unit.Manager {
 		case "npm":
-			profiles[i], err = remediation.ValidateUnitToolchain(snapshot, unit, cfg.Profiles)
+			npmrcOrigin, reason := remediation.InspectManagedNPMControls(unit.Manifest, snapshot.Files, allowed)
+			if reason != "" {
+				return nil, permanentManaged(errors.New(reason))
+			}
+			lockBytes, ok := snapshot.Files[unit.Lockfile]
+			if !ok {
+				return nil, permanentManaged(fmt.Errorf("managed unit %s is missing %s in committed snapshot", unit.ID, unit.Lockfile))
+			}
+			detectedOrigin, regErr := remediation.DetectNPMRegistryOrigin(lockBytes, allowed, npmrcOrigin, fallbackOrigin)
+			if regErr != nil {
+				return nil, permanentManaged(regErr)
+			}
+			if unit.RegistryOrigin != "" && detectedOrigin != fallbackOrigin {
+				return nil, permanentManaged(fmt.Errorf("unit %s lockfile origin differs from prepared registry", unit.ID))
+			}
+			unit.RegistryOrigin = detectedOrigin
+			unitClients[i] = registries.get(config.RegistryTypeNPM, detectedOrigin)
+			if unitClients[i] == nil {
+				return nil, permanentManaged(errors.New("managed npm remediation requires an approved npm registry client"))
+			}
+			profiles[i], err = remediation.ValidateUnitToolchain(snapshot, *unit, cfg.Profiles)
 			if err != nil {
 				return nil, permanentManaged(err)
 			}
-		case "maven", "python":
-			if len(cfg.Profiles) == 0 {
-				return nil, permanentManaged(errors.New("no approved remediation profile configured"))
+		case "maven":
+			manifestBytes, ok := snapshot.Files[unit.Manifest]
+			if !ok {
+				return nil, permanentManaged(fmt.Errorf("managed unit %s is missing %s in committed snapshot", unit.ID, unit.Manifest))
 			}
-			profiles[i] = cfg.Profiles[0]
+			detectedOrigin, regErr := remediation.DetectMavenRegistryOrigin(manifestBytes, allowed, fallbackOrigin)
+			if regErr != nil {
+				return nil, permanentManaged(regErr)
+			}
+			if unit.RegistryOrigin != "" && detectedOrigin != fallbackOrigin {
+				return nil, permanentManaged(fmt.Errorf("unit %s pom.xml repository differs from prepared registry", unit.ID))
+			}
+			unit.RegistryOrigin = detectedOrigin
+			unitClients[i] = registries.get(config.RegistryTypeMaven, detectedOrigin)
+			if unitClients[i] == nil {
+				return nil, permanentManaged(errors.New("managed Maven remediation requires an approved Maven registry client"))
+			}
+			profiles[i], err = toolchain.SelectBase(cfg.Profiles)
+			if err != nil {
+				return nil, permanentManaged(err)
+			}
+		case "python":
+			manifestBytes, ok := snapshot.Files[unit.Manifest]
+			if !ok {
+				return nil, permanentManaged(fmt.Errorf("managed unit %s is missing %s in committed snapshot", unit.ID, unit.Manifest))
+			}
+			detectedOrigin, regErr := remediation.DetectPythonRegistryOrigin(manifestBytes, allowed, fallbackOrigin)
+			if regErr != nil {
+				return nil, permanentManaged(regErr)
+			}
+			if unit.RegistryOrigin != "" && detectedOrigin != fallbackOrigin {
+				return nil, permanentManaged(fmt.Errorf("unit %s requirements index URL differs from prepared registry", unit.ID))
+			}
+			unit.RegistryOrigin = detectedOrigin
+			unitClients[i] = registries.get(config.RegistryTypePyPI, detectedOrigin)
+			if unitClients[i] == nil {
+				return nil, permanentManaged(errors.New("managed Python remediation requires an approved PyPI registry client"))
+			}
+			profiles[i], err = toolchain.SelectBase(cfg.Profiles)
+			if err != nil {
+				return nil, permanentManaged(err)
+			}
 		default:
 			return nil, permanentManaged(fmt.Errorf("unsupported remediation manager %q", unit.Manager))
 		}
@@ -353,12 +475,25 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 	for i, unit := range input.Units {
 		single := input
 		single.Units = []remediation.Unit{unit}
-		if unit.Manager == "npm" {
-			single.Tool = remediation.ProfileTool(profiles[i], cfg.RegistryURL)
-		} else {
-			single.Tool = remediation.Tool{}
+		brokerOpts := remediation.ManagedBrokerOptions{
+			Managers:              []string{unit.Manager},
+			AllowPublicRegistries: cfg.AllowPublicRegistries || s.cfg.IsDevelopment(),
 		}
-		part, err := s.executeManagedUnit(ctx, runner, cfg, job, repo, checkout.Dir, snapshot, single, profiles[i], registry, i)
+		var npmUpstream *http.Client
+		switch unit.Manager {
+		case "npm":
+			single.Tool = remediation.ProfileTool(profiles[i], unit.RegistryOrigin)
+			npmUpstream = unitClients[i]
+		case "maven":
+			single.Tool = remediation.Tool{}
+			brokerOpts.MavenOrigin = unit.RegistryOrigin
+			brokerOpts.MavenClient = unitClients[i]
+		case "python":
+			single.Tool = remediation.Tool{}
+			brokerOpts.PyPIOrigin = unit.RegistryOrigin
+			brokerOpts.PyPIClient = unitClients[i]
+		}
+		part, err := s.executeManagedUnit(ctx, runner, cfg, job, repo, checkout.Dir, snapshot, single, profiles[i], npmUpstream, brokerOpts, i)
 		if err != nil {
 			return nil, err
 		}
@@ -370,21 +505,19 @@ func (s *Server) executeManagedClaim(ctx context.Context, runner ManagedWorkload
 	return remediation.MergeManagedResults(ctx, checkout.Dir, input, parts)
 }
 
-func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, repo *store.Repository, repository string, snapshot remediation.ManagedSnapshot, input remediation.ManagedInput, profile toolchain.Profile, registry *http.Client, index int) (*remediation.ManagedResult, error) {
+func (s *Server) executeManagedUnit(ctx context.Context, runner ManagedWorkloadRunner, cfg config.ManagedExecutionConfig, job *store.RemediationJob, repo *store.Repository, repository string, snapshot remediation.ManagedSnapshot, input remediation.ManagedInput, profile toolchain.Profile, registry *http.Client, brokerOpts remediation.ManagedBrokerOptions, index int) (*remediation.ManagedResult, error) {
 	match := s.managedMatch(repo)
 	var err error
 	snapshot, err = remediation.SelectManagedSnapshot(snapshot, input.Units)
 	if err != nil {
 		return nil, permanentManaged(err)
 	}
-	managers := make([]string, 0, len(input.Units))
-	for _, u := range input.Units {
-		managers = append(managers, u.Manager)
+	if len(brokerOpts.Managers) == 0 {
+		for _, u := range input.Units {
+			brokerOpts.Managers = append(brokerOpts.Managers, u.Manager)
+		}
 	}
-	handler, closeBroker, err := remediation.ManagedBrokerHandlerWithOptions(ctx, match, registry, remediation.ManagedBrokerOptions{
-		Managers:              managers,
-		AllowPublicRegistries: cfg.AllowPublicRegistries || s.cfg.IsDevelopment(),
-	})
+	handler, closeBroker, err := remediation.ManagedBrokerHandlerWithOptions(ctx, match, registry, brokerOpts)
 	if err != nil {
 		return nil, err
 	}

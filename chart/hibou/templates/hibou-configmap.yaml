@@ -9,7 +9,7 @@ data:
   HIBOU_REMEDIATION_ENABLED: {{ .Values.managedRemediation.enabled | quote }}
   HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES: {{ dig "allowPublicRegistries" false .Values.managedRemediation | quote }}
   HIBOU_REMEDIATION_PROFILES: {{ .Values.managedRemediation.profiles | toJson | quote }}
-  HIBOU_REMEDIATION_NPM_REGISTRY: {{ .Values.managedRemediation.registry.url | quote }}
+  HIBOU_REMEDIATION_REGISTRIES: {{ include "hibou.managedRegistries" (dict "root" . "includeFiles" false) | quote }}
   HIBOU_HOST: "0.0.0.0"
   HIBOU_PORT: "8080"
   HIBOU_LOG_LEVEL: {{ .Values.hibou.logging.level | quote }}

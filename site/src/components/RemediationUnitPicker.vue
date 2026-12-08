@@ -119,10 +119,18 @@
         class="mt-3 space-y-2 border-t border-surface-border/80 pt-3"
       >
         <p
-          v-if="module.unit.toolchain"
+          v-if="module.unit.toolchain || module.unit.registry_origin"
           class="text-[11px] text-gray-500"
         >
-          Toolchain: {{ module.unit.toolchain.id }} · Node {{ module.unit.toolchain.node_version }} · npm {{ module.unit.toolchain.npm_version }}
+          <template v-if="module.unit.toolchain">
+            Toolchain: {{ module.unit.toolchain.id }} · Node {{ module.unit.toolchain.node_version }} · npm {{ module.unit.toolchain.npm_version }}
+          </template>
+          <template v-if="module.unit.toolchain && module.unit.registry_origin">
+            ·
+          </template>
+          <template v-if="module.unit.registry_origin">
+            Registry: {{ module.unit.registry_origin }}
+          </template>
         </p>
 
         <!-- Per-Library Rows -->

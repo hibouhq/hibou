@@ -30,6 +30,7 @@ describe('RemediationUnitPicker and RemediationDiffViewer', () => {
             manager: 'npm',
             manifest: 'web/package.json',
             lockfile: 'web/package-lock.json',
+            registry_origin: 'https://artifactory.corp.internal/npm',
             vulns: ['CVE-2025-27152', 'CVE-2021-23337'],
             upgrade_level: 'minor',
             direct_packages: [
@@ -65,6 +66,7 @@ describe('RemediationUnitPicker and RemediationDiffViewer', () => {
     expect(html).toContain('CRIT')
     expect(html).toContain('1 advisory deferred')
     expect(html).toContain('Keep 4.17.20')
+    expect(html).toContain('Registry: https://artifactory.corp.internal/npm')
   })
 
   it('auto-collapses lockfiles while keeping manifest diffs expanded in RemediationDiffViewer', async () => {

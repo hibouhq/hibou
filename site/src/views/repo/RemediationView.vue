@@ -120,6 +120,37 @@
             Find fixable dependencies →
           </button>
         </div>
+        <details
+          v-if="multiRegistryGroups.length > 0"
+          class="rounded border border-surface-border/70 bg-surface-overlay/30 px-3 py-2 text-xs text-gray-400"
+        >
+          <summary class="cursor-pointer select-none font-medium text-gray-300 hover:text-white">
+            Registry fallback (optional)
+          </summary>
+          <p class="mt-1.5 text-[11px] text-gray-500">
+            Repositories automatically use the approved registry matching their lockfile or manifest. Select a fallback only when an empty lockfile or unpinned manifest is ambiguous.
+          </p>
+          <div class="mt-2 grid gap-2 sm:grid-cols-3">
+            <label
+              v-for="group in multiRegistryGroups"
+              :key="group.type"
+              class="text-[11px] text-gray-400"
+            >
+              <span class="uppercase">{{ group.type }}</span>
+              <select
+                v-model="selectedFallbacks[group.type]"
+                class="field mt-1 w-full"
+              >
+                <option value="">Automatic (detect from repo)</option>
+                <option
+                  v-for="reg in group.registries"
+                  :key="reg.id"
+                  :value="reg.id"
+                >{{ reg.id }} ({{ reg.url }})</option>
+              </select>
+            </label>
+          </div>
+        </details>
       </form>
 
       <form
@@ -146,6 +177,37 @@
             Find fixable dependencies →
           </button>
         </div>
+        <details
+          v-if="multiRegistryGroups.length > 0"
+          class="rounded border border-surface-border/70 bg-surface-overlay/30 px-3 py-2 text-xs text-gray-400"
+        >
+          <summary class="cursor-pointer select-none font-medium text-gray-300 hover:text-white">
+            Registry fallback (optional)
+          </summary>
+          <p class="mt-1.5 text-[11px] text-gray-500">
+            Repositories automatically use the approved registry matching their lockfile or manifest. Select a fallback only when an empty lockfile or unpinned manifest is ambiguous.
+          </p>
+          <div class="mt-2 grid gap-2 sm:grid-cols-3">
+            <label
+              v-for="group in multiRegistryGroups"
+              :key="group.type"
+              class="text-[11px] text-gray-400"
+            >
+              <span class="uppercase">{{ group.type }}</span>
+              <select
+                v-model="selectedFallbacks[group.type]"
+                class="field mt-1 w-full"
+              >
+                <option value="">Automatic (detect from repo)</option>
+                <option
+                  v-for="reg in group.registries"
+                  :key="reg.id"
+                  :value="reg.id"
+                >{{ reg.id }} ({{ reg.url }})</option>
+              </select>
+            </label>
+          </div>
+        </details>
         <p
           v-if="!capabilities.can_generate && capabilities.generation_reason"
           class="text-xs text-warn"
@@ -480,6 +542,7 @@ const targetChoice = ref<TargetChoice>({ targetBranch: '', maintenanceTarget: fa
 const releaseSource = ref<MaintenanceSource>()
 const manualBranch = ref(branchQuery.value ?? '')
 const autoPrepared = ref(false)
+const selectedFallbacks = ref<Record<string, string>>({})
 
 const {
   capabilities,
@@ -644,6 +707,27 @@ const reviewScorecard = computed(() => {
 
 const safePRURL = computed(() => safeHref(pullRequest.value?.html_url))
 
+const multiRegistryGroups = computed(() => {
+  const byType = new Map<string, { id: string; type: string; url: string }[]>()
+  for (const reg of capabilities.value?.approved_registries ?? []) {
+    const list = byType.get(reg.type) ?? []
+    list.push(reg)
+    byType.set(reg.type, list)
+  }
+  return Array.from(byType.entries())
+    .filter(([, registries]) => registries.length > 1)
+    .map(([type, registries]) => ({ type, registries }))
+})
+
+function fallbackRegistriesPayload(): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  for (const [eco, value] of Object.entries(selectedFallbacks.value)) {
+    const trimmed = value.trim()
+    if (trimmed) out[eco] = trimmed
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 async function onPublish() {
   await publish()
   if (pullRequest.value) {
@@ -655,12 +739,14 @@ async function onPublish() {
 }
 
 async function onPrepare() {
+  const fallback_registries = fallbackRegistriesPayload()
   if (releaseID.value) {
     await prepare({
       release_id: releaseID.value,
       target_branch: targetChoice.value.targetBranch || undefined,
       maintenance_target: targetChoice.value.maintenanceTarget,
       expected_head_sha: targetChoice.value.maintenanceTarget ? targetChoice.value.headSHA : undefined,
+      fallback_registries,
     })
     return
   }
@@ -668,6 +754,7 @@ async function onPrepare() {
   await prepare({
     target_branch: branch || undefined,
     maintenance_target: false,
+    fallback_registries,
   })
 }
 

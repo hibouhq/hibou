@@ -29,11 +29,17 @@ var (
 type Profile struct {
 	ID          string `json:"id"`
 	Image       string `json:"image"`
-	NPMPath     string `json:"npmPath"`
-	NPMVersion  string `json:"npmVersion"`
-	NodePath    string `json:"nodePath"`
-	NodeVersion string `json:"nodeVersion"`
-	ToolPath    string `json:"toolPath"`
+	NPMPath     string `json:"npmPath,omitempty"`
+	NPMVersion  string `json:"npmVersion,omitempty"`
+	NodePath    string `json:"nodePath,omitempty"`
+	NodeVersion string `json:"nodeVersion,omitempty"`
+	ToolPath    string `json:"toolPath,omitempty"`
+}
+
+// HasNPM reports whether the profile provides a Node/npm toolchain for npm modules.
+// Base profiles omit all Node/npm fields and serve pure-Go Maven/Python workloads.
+func (p Profile) HasNPM() bool {
+	return p.NPMPath != "" || p.NPMVersion != "" || p.NodePath != "" || p.NodeVersion != "" || p.ToolPath != ""
 }
 
 type Selection struct {
@@ -74,6 +80,9 @@ func ValidateCatalog(profiles []Profile) error {
 			return errors.New("toolchain profiles require unique valid IDs and digest-pinned images")
 		}
 		seen[profile.ID] = true
+		if !profile.HasNPM() {
+			continue
+		}
 		for _, value := range []string{profile.NPMPath, profile.NodePath} {
 			if !path.IsAbs(value) || path.Clean(value) != value || strings.ContainsAny(value, "\x00\r\n\t ") {
 				return fmt.Errorf("profile %s requires clean absolute executable paths", profile.ID)
@@ -128,6 +137,9 @@ func Select(profiles []Profile, files map[string][]byte, manifest string) (Profi
 	}
 	var matches []Profile
 	for _, profile := range profiles {
+		if !profile.HasNPM() {
+			continue
+		}
 		if requirements.accepts(profile) {
 			matches = append(matches, profile)
 		}
@@ -153,6 +165,21 @@ func Select(profiles []Profile, files map[string][]byte, manifest string) (Profi
 		ID: selected.ID, Fingerprint: selected.Fingerprint(), NodeVersion: selected.NodeVersion,
 		NPMVersion: selected.NPMVersion, InputSHA256: requirements.InputSHA256,
 	}, nil
+}
+
+// SelectBase returns the operator-approved profile used for non-npm workloads
+// (Maven, Python). Dedicated base profiles without Node/npm fields are
+// preferred over Node/npm profiles when both appear in the catalog.
+func SelectBase(profiles []Profile) (Profile, error) {
+	if len(profiles) == 0 {
+		return Profile{}, errors.New("no approved remediation profile configured")
+	}
+	for _, profile := range profiles {
+		if !profile.HasNPM() {
+			return profile, nil
+		}
+	}
+	return profiles[0], nil
 }
 
 func Resolve(profiles []Profile, selected Selection) (Profile, error) {

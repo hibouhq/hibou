@@ -367,36 +367,153 @@ func (p *npmRegistryProxy) close() error {
 	return errors.Join(err, p.failure)
 }
 
-type NPMMirrorConfig struct {
-	URL       string
-	CAFile    string
-	TokenFile string
+type UpstreamRegistryConfig struct {
+	URL         string
+	CAFile      string
+	TokenFile   string
+	AllowPublic bool
 }
 
-// NewNPMMirrorClient preserves npm identities while acquiring metadata/archives
-// only from one operator-approved HTTPS mirror. It has no public fallback.
-func NewNPMMirrorClient(cfg NPMMirrorConfig) (*http.Client, error) {
-	base, err := url.Parse(cfg.URL)
-	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil ||
-		base.RawQuery != "" || base.Fragment != "" || base.Hostname() == "registry.npmjs.org" ||
-		path.Clean(base.Path) != strings.TrimSuffix(base.Path, "/") && base.Path != "" && base.Path != "/" {
-		return nil, errors.New("an approved HTTPS npm mirror origin/path is required")
+// NewUpstreamRegistryClient builds an HTTPS-only client pinned to one
+// operator-approved upstream registry (such as a Maven or PyPI mirror, or a
+// canonical public registry when AllowPublic is true). It attaches controller-
+// local CA roots and bearer tokens, and disables external redirects.
+func NewUpstreamRegistryClient(cfg UpstreamRegistryConfig) (*http.Client, error) {
+	base, err := url.Parse(strings.TrimSpace(cfg.URL))
+	isPublicHost := err == nil && (strings.EqualFold(base.Hostname(), "registry.npmjs.org") ||
+		strings.EqualFold(base.Hostname(), "repo.maven.apache.org") ||
+		strings.EqualFold(base.Hostname(), "repo1.maven.apache.org") ||
+		strings.EqualFold(base.Hostname(), "pypi.org"))
+	if err != nil || !strings.EqualFold(base.Scheme, "https") || base.Host == "" || base.User != nil ||
+		base.RawQuery != "" || base.Fragment != "" || base.Opaque != "" || strings.Contains(base.Path, "..") ||
+		(!cfg.AllowPublic && isPublicHost) ||
+		strings.EqualFold(base.Hostname(), "files.pythonhosted.org") ||
+		(path.Clean(base.Path) != strings.TrimSuffix(base.Path, "/") && base.Path != "" && base.Path != "/") {
+		return nil, errors.New("an approved HTTPS upstream registry origin/path is required")
 	}
+	roots, err := loadRegistryRoots(cfg.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	var proxyFn func(*http.Request) (*url.URL, error)
+	if cfg.AllowPublic && isPublicHost {
+		proxyFn = http.ProxyFromEnvironment
+	}
+	transport := &http.Transport{
+		Proxy: proxyFn, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		ResponseHeaderTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 4,
+	}
+	redirectCheck := refuseJobRedirect
+	if cfg.AllowPublic && isPublicHost {
+		redirectCheck = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") ||
+				req.URL.User != nil || canonicalHostPort(req.URL) != canonicalHostPort(base) {
+				return errors.New("upstream registry redirect left approved host")
+			}
+			return nil
+		}
+	}
+	return &http.Client{
+		Transport:     &pinnedUpstreamTransport{base: base, tokenFile: cfg.TokenFile, transport: transport},
+		Timeout:       2 * time.Minute,
+		CheckRedirect: redirectCheck,
+	}, nil
+}
+
+func loadRegistryRoots(caFile string) (*x509.CertPool, error) {
 	roots, err := x509.SystemCertPool()
 	if err != nil {
 		return nil, err
 	}
-	if cfg.CAFile != "" {
-		ca, err := os.ReadFile(cfg.CAFile)
+	if caFile != "" {
+		ca, err := os.ReadFile(caFile)
 		if err != nil {
 			return nil, err
 		}
 		if !roots.AppendCertsFromPEM(ca) {
-			return nil, errors.New("npm mirror CA bundle contains no certificates")
+			return nil, errors.New("registry CA bundle contains no certificates")
 		}
 	}
+	return roots, nil
+}
+
+func readRegistryBearerToken(tokenFile string) (string, error) {
+	token, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return "", err
+	}
+	value := strings.TrimSpace(string(token))
+	if value == "" || len(value) > 4096 || strings.ContainsAny(value, "\r\n\x00") {
+		return "", errors.New("invalid registry bearer credential")
+	}
+	return value, nil
+}
+
+type pinnedUpstreamTransport struct {
+	base      *url.URL
+	tokenFile string
+	transport http.RoundTripper
+}
+
+func (t *pinnedUpstreamTransport) CloseIdleConnections() {
+	if transport, ok := t.transport.(interface{ CloseIdleConnections() }); ok {
+		transport.CloseIdleConnections()
+	}
+}
+
+func (t *pinnedUpstreamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") || req.URL.User != nil ||
+		canonicalHostPort(req.URL) != canonicalHostPort(t.base) ||
+		(req.Method != http.MethodGet && req.Method != http.MethodHead) {
+		return nil, errors.New("only canonical read-only requests to the approved registry host are permitted")
+	}
+	clone := req.Clone(req.Context())
+	clone.Header = make(http.Header)
+	if accept := req.Header.Get("Accept"); accept != "" && len(accept) <= 256 {
+		clone.Header.Set("Accept", accept)
+	}
+	clone.Header.Set("User-Agent", "hibou/"+version.Version)
+	if t.tokenFile != "" {
+		token, err := readRegistryBearerToken(t.tokenFile)
+		if err != nil {
+			return nil, err
+		}
+		clone.Header.Set("Authorization", "Bearer "+token)
+	}
+	return t.transport.RoundTrip(clone)
+}
+
+type NPMMirrorConfig struct {
+	URL         string
+	CAFile      string
+	TokenFile   string
+	AllowPublic bool
+}
+
+// NewNPMMirrorClient preserves npm identities while acquiring metadata/archives
+// only from one operator-approved HTTPS mirror (or registry.npmjs.org when
+// AllowPublic is true). It never follows external redirects.
+func NewNPMMirrorClient(cfg NPMMirrorConfig) (*http.Client, error) {
+	base, err := url.Parse(cfg.URL)
+	isPublicNPMHost := err == nil && strings.EqualFold(base.Hostname(), "registry.npmjs.org")
+	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil ||
+		base.RawQuery != "" || base.Fragment != "" ||
+		(!cfg.AllowPublic && isPublicNPMHost) ||
+		(isPublicNPMHost && ((base.Path != "" && base.Path != "/") || (base.Port() != "" && base.Port() != "443"))) ||
+		path.Clean(base.Path) != strings.TrimSuffix(base.Path, "/") && base.Path != "" && base.Path != "/" {
+		return nil, errors.New("an approved HTTPS npm mirror origin/path is required")
+	}
+	roots, err := loadRegistryRoots(cfg.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	var proxyFn func(*http.Request) (*url.URL, error)
+	if cfg.AllowPublic && isPublicNPMHost {
+		proxyFn = http.ProxyFromEnvironment
+	}
 	transport := &http.Transport{
-		Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		Proxy: proxyFn, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		ResponseHeaderTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 4,
 	}
@@ -622,26 +739,36 @@ func loadIsolatedNPMRegistryClient(dir, registryURL string) (resolve.Client, err
 	return resolution.NewNPMRegistryClient(dir)
 }
 
-func approvedNPMLocation(location *url.URL, mirror string) bool {
-	if location == nil || location.Scheme != "https" || location.User != nil || location.RawQuery != "" || location.Fragment != "" {
+func approvedNPMLocation(location *url.URL, origin string) bool {
+	if location == nil || !strings.EqualFold(location.Scheme, "https") || location.User != nil ||
+		location.RawQuery != "" || location.Fragment != "" || location.Opaque != "" || strings.Contains(location.Path, "..") {
 		return false
 	}
-	if location.Host == "registry.npmjs.org" {
+	locHost := canonicalHostPort(location)
+	target := strings.TrimSpace(origin)
+	if target == "" {
+		return locHost == "registry.npmjs.org"
+	}
+	base, err := url.Parse(target)
+	if err != nil || !strings.EqualFold(base.Scheme, "https") || base.Hostname() == "" || base.User != nil {
+		return false
+	}
+	if locHost != canonicalHostPort(base) {
+		return false
+	}
+	basePath := strings.TrimSuffix(base.Path, "/")
+	if basePath == "" {
 		return true
 	}
-	base, err := url.Parse(mirror)
-	return err == nil && base.Scheme == "https" && base.Host != "" && location.Host == base.Host &&
-		strings.HasPrefix(location.Path, strings.TrimSuffix(base.Path, "/")+"/")
+	locPath := strings.TrimSuffix(location.Path, "/")
+	return locPath == basePath || strings.HasPrefix(locPath, basePath+"/")
 }
 
 func canonicalizeProxyLocations(root string, u Unit, registry, origin string) error {
-	sources := []string{registry}
 	if origin == "" {
-		origin = "https://registry.npmjs.org/"
-	} else {
-		sources = append(sources, "https://registry.npmjs.org/")
+		origin = publicNPMOrigin + "/"
 	}
-	return rewriteNPMLocations(root, u.Lockfile, sources, origin)
+	return rewriteNPMLocations(root, u.Lockfile, []string{registry}, origin)
 }
 
 func rewriteNPMLocations(root, lockfile string, sources []string, destination string) error {
@@ -684,6 +811,10 @@ func rewriteNPMLocations(root, lockfile string, sources []string, destination st
 type ManagedBrokerOptions struct {
 	Managers              []string
 	AllowPublicRegistries bool
+	MavenOrigin           string
+	MavenClient           *http.Client
+	PyPIOrigin            string
+	PyPIClient            *http.Client
 }
 
 // ManagedBrokerHandler is mounted behind a shared workload broker's per-attempt
@@ -696,16 +827,20 @@ func ManagedBrokerHandler(ctx context.Context, match MatchPackages, upstream *ht
 // ManagedBrokerHandlerWithOptions mounts the attempt's approved ecosystem handlers
 // and enforces private-namespace checks across all enabled registries.
 func ManagedBrokerHandlerWithOptions(ctx context.Context, match MatchPackages, upstream *http.Client, opts ManagedBrokerOptions) (http.Handler, func() error, error) {
-	if match == nil || upstream == nil {
-		return nil, nil, errors.New("managed matching and approved mirror transport are required")
-	}
 	allowManager := func(name string) bool {
 		return len(opts.Managers) == 0 || slices.Contains(opts.Managers, name)
 	}
+	if match == nil || (allowManager("npm") && upstream == nil) {
+		return nil, nil, errors.New("managed matching and approved mirror transport are required")
+	}
 	const prefix = "/registry/"
-	proxy, err := newNPMProxyHandler(ctx, prefix, "", match, upstream)
-	if err != nil {
-		return nil, nil, err
+	var proxy *npmRegistryProxy
+	if allowManager("npm") {
+		var err error
+		proxy, err = newNPMProxyHandler(ctx, prefix, "", match, upstream)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/match", func(w http.ResponseWriter, r *http.Request) {
@@ -741,25 +876,258 @@ func ManagedBrokerHandlerWithOptions(ctx context.Context, match MatchPackages, u
 		mux.Handle(prefix, proxy.handler)
 	}
 	var publicClient *http.Client
-	if opts.AllowPublicRegistries {
-		publicClient = newPublicRegistryProxyClient()
-		nsGuard := &publicNamespaceGuard{match: match, checked: make(map[string]bool)}
-		if allowManager("maven") {
-			mux.Handle("/maven/", proxyPublicRegistryHandler(ctx, "/maven/", "https://repo.maven.apache.org/maven2/", "repo.maven.apache.org", publicClient, mavenPathNamespaceGuard(nsGuard)))
+	nsGuard := &publicNamespaceGuard{match: match, checked: make(map[string]bool)}
+	needPublicClient := func() *http.Client {
+		if publicClient == nil {
+			publicClient = newPublicRegistryProxyClient()
 		}
-		if allowManager("python") {
-			mux.Handle("/pypi/", proxyPublicRegistryHandler(ctx, "/pypi/", "https://pypi.org/simple/", "pypi.org", publicClient, pypiPathNamespaceGuard(nsGuard)))
-			mux.Handle("/pypi-files/", proxyPublicRegistryHandler(ctx, "/pypi-files/", "https://files.pythonhosted.org/", "files.pythonhosted.org", publicClient, pypiFileNamespaceGuard(nsGuard)))
+		return publicClient
+	}
+	if allowManager("maven") {
+		if opts.MavenOrigin != "" {
+			mavenBase, err := url.Parse(strings.TrimSuffix(opts.MavenOrigin, "/") + "/")
+			if err != nil || !strings.EqualFold(mavenBase.Scheme, "https") || mavenBase.Hostname() == "" || mavenBase.User != nil {
+				return nil, nil, errors.New("invalid approved Maven registry origin")
+			}
+			isPublicMaven := mavenBase.Hostname() == "repo.maven.apache.org"
+			if isPublicMaven && !opts.AllowPublicRegistries {
+				return nil, nil, errors.New("public Maven Central requires allowPublicRegistries=true")
+			}
+			client := opts.MavenClient
+			if client == nil {
+				if !isPublicMaven {
+					return nil, nil, errors.New("approved Maven mirror transport is required")
+				}
+				client = needPublicClient()
+			}
+			mux.Handle("/maven/", proxyPublicRegistryHandler(ctx, "/maven/", mavenBase.String(), mavenBase.Hostname(), client, mavenPathNamespaceGuard(nsGuard)))
+		} else if opts.AllowPublicRegistries {
+			mux.Handle("/maven/", proxyPublicRegistryHandler(ctx, "/maven/", "https://repo.maven.apache.org/maven2/", "repo.maven.apache.org", needPublicClient(), mavenPathNamespaceGuard(nsGuard)))
+		}
+	}
+	if allowManager("python") {
+		if opts.PyPIOrigin != "" && opts.PyPIOrigin != publicPyPIOrigin {
+			pypiBase, err := url.Parse(strings.TrimSuffix(opts.PyPIOrigin, "/") + "/")
+			if err != nil || !strings.EqualFold(pypiBase.Scheme, "https") || pypiBase.Hostname() == "" || pypiBase.User != nil {
+				return nil, nil, errors.New("invalid approved PyPI registry origin")
+			}
+			if opts.PyPIClient == nil {
+				return nil, nil, errors.New("approved PyPI mirror transport is required")
+			}
+			mux.Handle("/pypi/", proxyPyPIMirrorIndexHandler(ctx, "/pypi/", pypiBase, opts.PyPIClient, pypiPathNamespaceGuard(nsGuard)))
+			mux.Handle("/pypi-files/", proxyPyPIMirrorFileHandler(ctx, "/pypi-files/", pypiBase, opts.PyPIClient, pypiFileNamespaceGuard(nsGuard)))
+		} else if opts.AllowPublicRegistries {
+			client := opts.PyPIClient
+			if client == nil {
+				client = needPublicClient()
+			}
+			mux.Handle("/pypi/", proxyPublicRegistryHandler(ctx, "/pypi/", "https://pypi.org/simple/", "pypi.org", client, pypiPathNamespaceGuard(nsGuard)))
+			mux.Handle("/pypi-files/", proxyPublicRegistryHandler(ctx, "/pypi-files/", "https://files.pythonhosted.org/", "files.pythonhosted.org", needPublicClient(), pypiFileNamespaceGuard(nsGuard)))
 		}
 	}
 	closeFn := func() error {
-		err := proxy.close()
+		var err error
+		if proxy != nil {
+			err = proxy.close()
+		}
 		if publicClient != nil {
 			publicClient.CloseIdleConnections()
 		}
 		return err
 	}
 	return mux, closeFn, nil
+}
+
+func proxyPyPIMirrorIndexHandler(ctx context.Context, prefix string, mirrorBase *url.URL, client *http.Client, checkPath func(context.Context, string) error) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ctx.Err() != nil {
+			http.Error(w, "broker closed", http.StatusGone)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.RawQuery != "" || strings.Contains(r.URL.Path, "..") || strings.ContainsAny(r.URL.Path, "\x00\r\n\\") || !strings.HasPrefix(r.URL.Path, prefix) {
+			http.Error(w, "invalid registry request path", http.StatusBadRequest)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, prefix)
+		reqCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+		defer cancel()
+		if checkPath != nil {
+			if err := checkPath(reqCtx, rel); err != nil {
+				http.Error(w, "registry request could not be approved", http.StatusForbidden)
+				return
+			}
+		}
+		target := *mirrorBase
+		target.Path = strings.TrimSuffix(mirrorBase.Path, "/") + "/" + strings.TrimPrefix(rel, "/")
+		upReq, err := http.NewRequestWithContext(reqCtx, r.Method, target.String(), nil)
+		if err != nil {
+			http.Error(w, "invalid registry request", http.StatusBadRequest)
+			return
+		}
+		upReq.Header.Set("User-Agent", "hibou/"+version.Version)
+		upReq.Header.Set("Accept", "application/vnd.pypi.simple.v1+json, application/json")
+		resp, err := client.Do(upReq) // #nosec G704 -- target scheme/host pinned to operator-approved mirrorBase.
+		if err != nil {
+			http.Error(w, "upstream registry error", http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.ContentLength > MaxInputBytes {
+			http.Error(w, "upstream registry response exceeds limit", http.StatusBadGateway)
+			return
+		}
+		if r.Method == http.MethodHead {
+			if ct := resp.Header.Get("Content-Type"); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.WriteHeader(resp.StatusCode)
+			return
+		}
+		if resp.StatusCode != http.StatusOK {
+			w.WriteHeader(resp.StatusCode)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, MaxInputBytes+1))
+		if err != nil || int64(len(body)) > MaxInputBytes {
+			http.Error(w, "upstream registry metadata exceeds limit", http.StatusBadGateway)
+			return
+		}
+		rewritten, err := rewritePyPIMirrorIndex(body, &target, mirrorBase)
+		if err != nil {
+			http.Error(w, "upstream PyPI mirror returned invalid JSON metadata", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rewritten)
+	})
+}
+
+func rewritePyPIMirrorIndex(data []byte, indexURL, mirrorBase *url.URL) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	rawFiles, hasFiles := doc["files"]
+	if !hasFiles || len(rawFiles) == 0 || string(rawFiles) == "null" {
+		return data, nil
+	}
+	var files []map[string]json.RawMessage
+	if err := json.Unmarshal(rawFiles, &files); err != nil {
+		return nil, err
+	}
+	expectedHost := canonicalHostPort(mirrorBase)
+	for _, entry := range files {
+		encodedURL, ok := entry["url"]
+		if !ok {
+			continue
+		}
+		var rawFileURL string
+		if err := json.Unmarshal(encodedURL, &rawFileURL); err != nil {
+			return nil, err
+		}
+		ref, err := url.Parse(strings.TrimSpace(rawFileURL))
+		if err != nil {
+			return nil, err
+		}
+		resolved := indexURL.ResolveReference(ref)
+		if !strings.EqualFold(resolved.Scheme, "https") || canonicalHostPort(resolved) != expectedHost ||
+			resolved.User != nil || resolved.RawQuery != "" || strings.Contains(resolved.Path, "..") ||
+			(path.Clean(resolved.Path) != strings.TrimSuffix(resolved.Path, "/") && resolved.Path != "" && resolved.Path != "/") {
+			return nil, errors.New("PyPI mirror archive URL left approved mirror host")
+		}
+		rewritten := "https://files.pythonhosted.org/packages/mirror" + resolved.EscapedPath()
+		if resolved.Fragment != "" {
+			rewritten += "#" + resolved.Fragment
+		}
+		entry["url"], err = json.Marshal(rewritten)
+		if err != nil {
+			return nil, err
+		}
+	}
+	encodedFiles, err := json.Marshal(files)
+	if err != nil {
+		return nil, err
+	}
+	doc["files"] = encodedFiles
+	return json.Marshal(doc)
+}
+
+func proxyPyPIMirrorFileHandler(ctx context.Context, prefix string, mirrorBase *url.URL, client *http.Client, checkPath func(context.Context, string) error) http.Handler {
+	const mirrorFilePrefix = "packages/mirror/"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ctx.Err() != nil {
+			http.Error(w, "broker closed", http.StatusGone)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.RawQuery != "" || strings.Contains(r.URL.Path, "..") || strings.ContainsAny(r.URL.Path, "\x00\r\n\\") || !strings.HasPrefix(r.URL.Path, prefix) {
+			http.Error(w, "invalid registry request path", http.StatusBadRequest)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, prefix)
+		if !strings.HasPrefix(rel, mirrorFilePrefix) {
+			http.Error(w, "invalid mirror file path", http.StatusBadRequest)
+			return
+		}
+		reqCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+		defer cancel()
+		if checkPath != nil {
+			if err := checkPath(reqCtx, rel); err != nil {
+				http.Error(w, "registry request could not be approved", http.StatusForbidden)
+				return
+			}
+		}
+		escapedRel := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
+		if !strings.HasPrefix(escapedRel, mirrorFilePrefix) {
+			http.Error(w, "invalid mirror file path", http.StatusBadRequest)
+			return
+		}
+		target := url.URL{
+			Scheme: "https",
+			Host:   mirrorBase.Host,
+			Path:   "/" + strings.TrimPrefix(rel, mirrorFilePrefix),
+		}
+		rawMirrorPath := "/" + strings.TrimPrefix(escapedRel, mirrorFilePrefix)
+		if rawMirrorPath != target.Path {
+			target.RawPath = rawMirrorPath
+		}
+		upReq, err := http.NewRequestWithContext(reqCtx, r.Method, target.String(), nil)
+		if err != nil {
+			http.Error(w, "invalid registry request", http.StatusBadRequest)
+			return
+		}
+		upReq.Header.Set("User-Agent", "hibou/"+version.Version)
+		resp, err := client.Do(upReq) // #nosec G704 -- target scheme/host pinned to operator-approved mirrorBase.
+		if err != nil {
+			http.Error(w, "upstream registry error", http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.ContentLength > MaxInputBytes {
+			http.Error(w, "upstream registry response exceeds limit", http.StatusBadGateway)
+			return
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.WriteHeader(resp.StatusCode)
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = io.Copy(w, io.LimitReader(resp.Body, MaxInputBytes))
+	})
 }
 
 type publicNamespaceGuard struct {

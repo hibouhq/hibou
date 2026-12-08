@@ -47,11 +47,19 @@ func normalizeTargetKey(manager, name string) string {
 
 // ManagedRemediationPrepareRequest pins an existing branch head or exact release snapshot.
 type ManagedRemediationPrepareRequest struct {
-	ReleaseID         string   `json:"release_id,omitempty"`
-	TargetBranch      string   `json:"target_branch,omitempty"`
-	MaintenanceTarget bool     `json:"maintenance_target,omitempty"`
-	ExpectedHeadSHA   string   `json:"expected_head_sha,omitempty"`
-	Vulns             []string `json:"vulns,omitempty" maxItems:"5000"`
+	ReleaseID          string            `json:"release_id,omitempty"`
+	TargetBranch       string            `json:"target_branch,omitempty"`
+	MaintenanceTarget  bool              `json:"maintenance_target,omitempty"`
+	ExpectedHeadSHA    string            `json:"expected_head_sha,omitempty"`
+	Vulns              []string          `json:"vulns,omitempty" maxItems:"5000"`
+	FallbackRegistries map[string]string `json:"fallback_registries,omitempty"`
+}
+
+// ManagedRemediationRegistryInfo summarizes one operator-approved registry without secret paths.
+type ManagedRemediationRegistryInfo struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	URL  string `json:"url"`
 }
 
 // ManagedRemediationGenerateRequest selects server-discovered remediation units.
@@ -104,19 +112,20 @@ type ManagedRemediationArtifactResponse struct {
 
 // ManagedRemediationCapabilitiesResponse reports readiness and caller permissions.
 type ManagedRemediationCapabilitiesResponse struct {
-	Available                    bool     `json:"available"`
-	Reason                       string   `json:"reason"`
-	Profile                      string   `json:"profile"`
-	CanGenerate                  bool     `json:"can_generate"`
-	GenerationReason             string   `json:"generation_reason"`
-	CanConsent                   bool     `json:"can_consent"`
-	PublicationAvailable         bool     `json:"publication_available"`
-	PublicationReason            string   `json:"publication_reason"`
-	MaintenanceCreationAvailable bool     `json:"maintenance_creation_available"`
-	MaintenanceCreationReason    string   `json:"maintenance_creation_reason"`
-	TargetSuggestionsURL         string   `json:"target_suggestions_url"`
-	TargetSuggestionsReason      string   `json:"target_suggestions_reason"`
-	Limits                       []string `json:"limits"`
+	Available                    bool                             `json:"available"`
+	Reason                       string                           `json:"reason"`
+	Profile                      string                           `json:"profile"`
+	CanGenerate                  bool                             `json:"can_generate"`
+	GenerationReason             string                           `json:"generation_reason"`
+	CanConsent                   bool                             `json:"can_consent"`
+	PublicationAvailable         bool                             `json:"publication_available"`
+	PublicationReason            string                           `json:"publication_reason"`
+	MaintenanceCreationAvailable bool                             `json:"maintenance_creation_available"`
+	MaintenanceCreationReason    string                           `json:"maintenance_creation_reason"`
+	TargetSuggestionsURL         string                           `json:"target_suggestions_url"`
+	TargetSuggestionsReason      string                           `json:"target_suggestions_reason"`
+	ApprovedRegistries           []ManagedRemediationRegistryInfo `json:"approved_registries,omitempty"`
+	Limits                       []string                         `json:"limits"`
 }
 
 // ManagedRemediationCancelResponse confirms job lease revocation and artifact cleanup.
@@ -239,7 +248,7 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	available, reason, _ := s.managedExecutionReady(r.Context())
+	available, reason, execCfg := s.managedExecutionReady(r.Context())
 	binding, bindErr := s.queries.VerifiedForgeRepositoryTarget(r.Context(), repo.ID)
 	if bindErr != nil || binding == nil {
 		available = false
@@ -276,6 +285,17 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 	if maintenanceErr == nil {
 		maintenanceReason = s.managedMaintenanceCreationReason(r, org, repo, maintenanceSettings)
 	}
+	var approvedRegistries []ManagedRemediationRegistryInfo
+	if execCfg.Enabled && len(execCfg.Registries) > 0 {
+		approvedRegistries = make([]ManagedRemediationRegistryInfo, 0, len(execCfg.Registries))
+		for _, reg := range execCfg.Registries {
+			approvedRegistries = append(approvedRegistries, ManagedRemediationRegistryInfo{
+				ID:   reg.ID,
+				Type: reg.Type,
+				URL:  reg.URL,
+			})
+		}
+	}
 	api.JSON(w, http.StatusOK, ManagedRemediationCapabilitiesResponse{
 		Available:                    available,
 		Reason:                       reason,
@@ -289,10 +309,11 @@ func (s *Server) handleRemediationCapabilities(w http.ResponseWriter, r *http.Re
 		MaintenanceCreationReason:    maintenanceReason,
 		TargetSuggestionsURL:         "maintenance-targets?release_id=<release UUID>",
 		TargetSuggestionsReason:      "Suggestions require explicit organization release-tag mappings and live tag/ancestry evidence; inventory branch patterns are not maintenance mappings.",
+		ApprovedRegistries:           approvedRegistries,
 		Limits: []string{
 			"Supports npm (package-lock v3), Maven (pom.xml), and Python (requirements*.txt) modules",
-			"npm modules select from approved Node/npm profiles matching committed constraints; Maven and Python resolve via registry APIs without build scripts",
-			"No public fallback or executable bootstrap for npm; private namespaces, workspaces and zero-network execution are unsupported",
+			"npm modules select from approved Node/npm profiles matching committed constraints; Maven and Python resolve via approved registry APIs without build scripts",
+			"Every repository automatically matches an operator-approved registry or explicit manual fallback without rewriting lockfile origins; unapproved registries, private namespaces, workspaces and zero-network execution are unsupported",
 			"Builds/application tests are not run; every selected unit and the combined patch must pass independent verification",
 		},
 	})
@@ -392,6 +413,31 @@ func (s *Server) handleRemediationPrepare(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	var fallbackRegistries map[string]string
+	if len(req.FallbackRegistries) > 16 {
+		api.JSONError(w, http.StatusBadRequest, "too many fallback registries")
+		return
+	}
+	if len(req.FallbackRegistries) > 0 {
+		fallbackRegistries = make(map[string]string, len(req.FallbackRegistries))
+		for rawEco, rawReg := range req.FallbackRegistries {
+			eco := config.CanonicalRegistryType(rawEco)
+			if eco == "" {
+				api.JSONError(w, http.StatusBadRequest, "unsupported fallback registry ecosystem")
+				return
+			}
+			if _, dup := fallbackRegistries[eco]; dup {
+				api.JSONError(w, http.StatusBadRequest, "duplicate fallback registry ecosystem")
+				return
+			}
+			reg, found := execCfg.FindRegistry(eco, rawReg)
+			if !found {
+				api.JSONError(w, http.StatusBadRequest, "fallback registry is not in the operator-approved allowlist")
+				return
+			}
+			fallbackRegistries[eco] = reg.URL
+		}
+	}
 	ctx, provider, live, err := s.managedLiveTarget(r.Context(), repo)
 	if err != nil {
 		api.JSONError(w, http.StatusConflict, "repository binding is unavailable")
@@ -441,7 +487,7 @@ func (s *Server) handleRemediationPrepare(w http.ResponseWriter, r *http.Request
 		api.JSONError(w, http.StatusConflict, "forge did not provide a full immutable commit")
 		return
 	}
-	input := remediation.ManagedInput{Operation: "prepare", Profile: execCfg.Profile(), BaseSHA: base, Vulns: req.Vulns}
+	input := remediation.ManagedInput{Operation: "prepare", Profile: execCfg.Profile(), BaseSHA: base, Vulns: req.Vulns, FallbackRegistries: fallbackRegistries}
 	data, err := json.Marshal(input)
 	if err != nil {
 		api.JSONError(w, http.StatusBadRequest, "unable to encode remediation request")

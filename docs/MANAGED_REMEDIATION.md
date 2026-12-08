@@ -138,11 +138,19 @@ workload:
     <public PEM CA bundle for the broker certificate>
 managedRemediation:
   enabled: true
-  registry:
-    url: https://artifactory.internal/artifactory/api/npm/packages
-    existingSecret: hibou-remediation-registry
-    tokenEnabled: true
-    caEnabled: true
+  registries:
+    - id: corp-npm
+      type: npm
+      url: https://artifactory.internal/artifactory/api/npm/packages
+      existingSecret: hibou-remediation-npm
+      tokenEnabled: true
+      caEnabled: true
+    - id: corp-maven
+      type: maven
+      url: https://nexus.internal/repository/maven-public
+    - id: corp-pypi
+      type: pypi
+      url: https://artifactory.internal/artifactory/api/pypi/pypi-virtual/simple
   profiles:
     - id: node20-npm10
       image: registry.internal/hibou-node20@sha256:<approved-64-hex-digest>
@@ -162,18 +170,19 @@ managedRemediation:
 
 The versions above illustrate distinct profiles, not recommended current
 versions. Supply maintained, operator-qualified images and their actual exact
-`npm --version` / `node --version` output. The catalog is bounded to 32 entries
+`npm --version` / `node --version` output. For Maven/Python-only deployments, a
+base profile may omit the five Node/npm fields (`npmPath`, `npmVersion`,
+`nodePath`, `nodeVersion`, `toolPath`). The catalog is bounded to 32 entries
 with unique IDs; no profile is approved implicitly.
 
-The singular `workload.image` and `managedRemediation.profile` interface is
-retired and rejected rather than silently ignored. For non-Helm deployments, replace `HIBOU_WORKLOAD_IMAGE` and the singular
-Node/npm version/path variables with `HIBOU_REMEDIATION_ENABLED=true`,
+For non-Helm deployments, configure `HIBOU_REMEDIATION_ENABLED=true`,
 `HIBOU_REMEDIATION_PROFILES` (the JSON catalog above, from which the controller
-derives its approved image allowlist), `HIBOU_REMEDIATION_NPM_REGISTRY` (plus
-optional `HIBOU_REMEDIATION_REGISTRY_TOKEN_FILE` /
-`HIBOU_REMEDIATION_REGISTRY_CA_FILE`), `HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES`
-(default `false`; required in production to allow the broker's public Maven/PyPI
-proxies or public npm/Maven/PyPI version lookups), and on the controller
+derives its approved image allowlist), `HIBOU_REMEDIATION_REGISTRIES` (JSON array
+of operator-approved `npm`, `maven`, and `pypi` registries),
+`HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES=true` (optional: automatically permits
+canonical `https://registry.npmjs.org`, `https://repo.maven.apache.org/maven2`,
+and `https://pypi.org/simple`),
+and on the controller
 `HIBOU_WORKLOAD_NAMESPACE`, `HIBOU_WORKLOAD_CONTROLLER_NAMESPACE`,
 `HIBOU_WORKLOAD_RUNTIME_CLASS`, `HIBOU_WORKLOAD_RUNTIME_VALIDATED=true`,
 `HIBOU_WORKLOAD_ISOLATION` (`userNamespace`, `gvisor` or `unsandboxed`;
@@ -182,15 +191,23 @@ proxies or public npm/Maven/PyPI version lookups), and on the controller
 `HIBOU_WORKLOAD_SERVICE_ACCOUNT`, `HIBOU_WORKLOAD_BROKER_URL`,
 `HIBOU_WORKLOAD_CA`, `HIBOU_WORKLOAD_TLS_CERT_FILE`, and
 `HIBOU_WORKLOAD_TLS_KEY_FILE` (plus optional `HIBOU_WORKLOAD_IMAGE_PULL_SECRETS`,
-`HIBOU_WORKLOAD_DEADLINE_SECONDS`, and `HIBOU_WORKLOAD_{CPU,MEMORY,STORAGE}_{REQUEST,LIMIT}`).
+`HIBOU_WORKLOAD_DEADLINE_SECONDS`, `HIBOU_WORKLOAD_MAX_CONCURRENT`, and
+`HIBOU_WORKLOAD_{CPU,MEMORY,STORAGE}_{REQUEST,LIMIT}`).
 Existing first-draft jobs must be prepared again: the readiness/catalog
 fingerprint is versioned to prevent reuse of old single-profile heartbeats.
 
 Use normal values files/`helm upgrade --install`, not plaintext credentials in
-`--set`, arbitrary Pod templates or runtime security-context overrides. The
-registry Secret uses `token` and `ca.crt` by default, configurable through
-`tokenKey`/`caKey`; it mounts only on the controller. Disable the corresponding
-flag when the mirror needs neither bearer auth nor a private CA.
+`--set`, arbitrary Pod templates or runtime security-context overrides. Each
+entry in `managedRemediation.registries` maps its own `existingSecret` (using
+`token` and `ca.crt` keys by default, configurable through `tokenKey`/`caKey`)
+and mounts only on the controller under `/etc/hibou/registries/<id>`; disable
+`tokenEnabled`/`caEnabled` when a mirror needs neither bearer auth nor a
+private CA. Every repository automatically matches an operator-approved registry
+from its committed lockfile/manifest (`package-lock.json` or plain
+`registry=<approved>` `.npmrc`, Maven `<repositories>`, Python `--index-url`)
+without rewriting lockfile origins (`fetch origin === lockfile origin`); optional
+manual `fallback_registries` on `POST /prepare` only disambiguates unpinned
+manifests/empty lockfiles when multiple mirrors exist.
 The TLS Secret uses `tls.crt`/`tls.key` in the application namespace and must
 cover the controller Service DNS name. Supply it through the installation PKI
 or certificate manager; the chart does not silently generate ephemeral trust.
@@ -260,12 +277,15 @@ Paths are below
 `/api/v1/orgs/{provider}/{slug}/repos/{repoSlug}/remediation`.
 These interfaces use installation-managed execution, not per-repository CI.
 
-* `GET /capabilities`: explicit catalog/controller readiness and caller permissions,
-  maintenance settings and publication conditions.
+* `GET /capabilities`: explicit catalog/controller readiness, operator-approved
+  registry IDs/types/URLs (`approved_registries`, without secret paths), caller
+  permissions, maintenance settings and publication conditions.
 * `POST /prepare`: returns 202 when ready, or **503 after authorization with no
   enqueue** when unavailable. The
   source contract has optional release, existing target branch, explicit
-  maintenance mode, canonical advisory IDs and branch `expected_head_sha`.
+  maintenance mode, canonical advisory IDs, optional `fallback_registries` (map
+  of ecosystem to approved registry ID/URL for unpinned repositories), and branch
+  `expected_head_sha`.
   Future activation must retain immutable-source and stale-head rejection.
 * `GET /{id}`: authorized draft phase/summary; expired objects are not ready.
 * `GET /{id}/versions`: bounded safe/available candidate versions for a prepared

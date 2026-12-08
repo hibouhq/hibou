@@ -374,16 +374,24 @@ func isLoopbackHostname(host string) bool {
 }
 
 func startDevNPMMirror(managed config.ManagedExecutionConfig) (*http.Server, error) {
-	u, err := url.Parse(managed.RegistryURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Port() == "" || !isLoopbackHostname(u.Hostname()) {
-		return nil, errors.New("HIBOU_REMEDIATION_NPM_REGISTRY must be a valid https://127.0.0.1:<port> or https://localhost:<port> URL")
+	var mirrorURL, caFile string
+	for _, reg := range managed.RegistriesFor(config.RegistryTypeNPM) {
+		parsed, err := url.Parse(reg.URL)
+		if err == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.Port() != "" && isLoopbackHostname(parsed.Hostname()) {
+			mirrorURL, caFile = reg.URL, reg.CAFile
+			break
+		}
+	}
+	u, err := url.Parse(mirrorURL)
+	if mirrorURL == "" || err != nil {
+		return nil, errors.New("HIBOU_REMEDIATION_REGISTRIES must include a loopback npm entry with an https://127.0.0.1:<port> or https://localhost:<port> URL")
 	}
 	pair, caPEM, err := generateLoopbackCertPEM(u.Hostname(), "127.0.0.1", "localhost")
 	if err != nil {
 		return nil, err
 	}
-	if managed.RegistryCAFile != "" {
-		if err := writeFileAtomic(managed.RegistryCAFile, []byte(caPEM), 0o600); err != nil {
+	if caFile != "" {
+		if err := writeFileAtomic(caFile, []byte(caPEM), 0o600); err != nil {
 			return nil, err
 		}
 	}

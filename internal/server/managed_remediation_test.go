@@ -377,9 +377,9 @@ func TestRetiredControllerCannotEnableManagedExecution(t *testing.T) {
 
 func TestManagedKubernetesAPIRequiresMatchingProfileAndPinsDraft(t *testing.T) {
 	for name, value := range map[string]string{
-		"HIBOU_REMEDIATION_ENABLED":      "true",
-		"HIBOU_REMEDIATION_NPM_REGISTRY": "https://mirror.internal/npm",
-		"HIBOU_REMEDIATION_PROFILES":     `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
+		"HIBOU_REMEDIATION_ENABLED":    "true",
+		"HIBOU_REMEDIATION_REGISTRIES": `[{"id":"corp-npm","type":"npm","url":"https://mirror.internal/npm"}]`,
+		"HIBOU_REMEDIATION_PROFILES":   `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
 	} {
 		t.Setenv(name, value)
 	}
@@ -659,9 +659,9 @@ func TestManagedRemediationVersionsEndpointAndRetryFailedJob(t *testing.T) {
 	s.packagePolicy = packagepolicy.New(s.queries, packagepolicy.Options{})
 
 	for name, value := range map[string]string{
-		"HIBOU_REMEDIATION_ENABLED":      "true",
-		"HIBOU_REMEDIATION_NPM_REGISTRY": "https://mirror.internal/npm",
-		"HIBOU_REMEDIATION_PROFILES":     `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
+		"HIBOU_REMEDIATION_ENABLED":    "true",
+		"HIBOU_REMEDIATION_REGISTRIES": `[{"id":"corp-npm","type":"npm","url":"https://mirror.internal/npm"}]`,
+		"HIBOU_REMEDIATION_PROFILES":   `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
 	} {
 		t.Setenv(name, value)
 	}
@@ -781,11 +781,11 @@ func TestManagedRemediationVersionsEndpointAndRetryFailedJob(t *testing.T) {
 		_, _ = w.Write([]byte(`{"versions":{"1.6.2":{},"1.7.4":{}}}`))
 	}))
 	defer mirrorSrv.Close()
-	t.Setenv("HIBOU_REMEDIATION_NPM_REGISTRY", mirrorSrv.URL)
 	caPath := t.TempDir() + "/ca.pem"
 	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: mirrorSrv.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HIBOU_REMEDIATION_REGISTRIES", `[{"id":"tls-npm","type":"npm","url":"`+mirrorSrv.URL+`"}]`)
 	// Reset listRemediationRegistryVersions to real implementation for this check using mirrorSrv cert.
 	listRemediationRegistryVersions = remediation.ListRegistryVersions
 	s.cfg.DepsDev.Enabled = false
@@ -807,7 +807,7 @@ func TestManagedRemediationVersionsEndpointAndRetryFailedJob(t *testing.T) {
 	}
 	s.cfg.Development = false
 	// First verify real mirror round-trip succeeds when CA is configured.
-	t.Setenv("HIBOU_REMEDIATION_REGISTRY_CA_FILE", caPath)
+	t.Setenv("HIBOU_REMEDIATION_REGISTRIES", `[{"id":"tls-npm","type":"npm","url":"`+mirrorSrv.URL+`","caFile":"`+caPath+`"}]`)
 	reqMirrorOK := newEnrollRequest(t, admin, org.Provider, org.Slug, nil)
 	reqMirrorOK.Method = http.MethodGet
 	reqMirrorOK.Body = http.NoBody
@@ -830,7 +830,7 @@ func TestManagedRemediationVersionsEndpointAndRetryFailedJob(t *testing.T) {
 	}
 
 	// Next verify untrusted mirror in production degrades cleanly to warning without public fallback.
-	t.Setenv("HIBOU_REMEDIATION_REGISTRY_CA_FILE", "")
+	t.Setenv("HIBOU_REMEDIATION_REGISTRIES", `[{"id":"tls-npm","type":"npm","url":"`+mirrorSrv.URL+`"}]`)
 	s.remediationVersionCache = remediationVersionCache{}
 	reqNPM := newEnrollRequest(t, admin, org.Provider, org.Slug, nil)
 	reqNPM.Method = http.MethodGet
@@ -871,5 +871,116 @@ func TestManagedRemediationVersionsEndpointAndRetryFailedJob(t *testing.T) {
 	s.handleRemediationVersions(w, req409)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on empty-modules /versions, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestManagedMultiRegistryCapabilitiesAndPrepareFallback(t *testing.T) {
+	for name, value := range map[string]string{
+		"HIBOU_REMEDIATION_ENABLED": "true",
+		"HIBOU_REMEDIATION_REGISTRIES": `[
+			{"id":"npm-a","type":"npm","url":"https://npm-a.corp.internal/npm","caFile":"/etc/hibou/registries/npm-a/ca.crt","tokenFile":"/etc/hibou/registries/npm-a/token"},
+			{"id":"mvn-a","type":"maven","url":"https://mvn-a.corp.internal/maven2"},
+			{"id":"pypi-a","type":"pypi","url":"https://pypi-a.corp.internal/simple"}
+		]`,
+		"HIBOU_REMEDIATION_PROFILES": `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
+	} {
+		t.Setenv(name, value)
+	}
+	cfg, err := config.ManagedExecutionFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, org, admin, _, inventory := newSCAFixture(t)
+	ctx := t.Context()
+	repo, err := s.queries.CreateRepository(ctx, org.ID, nil, "app", "app", org.Provider, inventory.ProviderKey, "main", "enrolled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.queries.CaptureForgeRepositoryBinding(ctx, repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	head := strings.Repeat("a", 40)
+	s.forges = map[string]forge.Provider{org.Provider: managedHeadTestForge{
+		repository: forge.Repository{Owner: inventory.Owner, Name: inventory.Name, OwnerID: org.ForgeAccountID, ProviderRepoID: *inventory.ProviderRepoID, DefaultBranch: "main"},
+		head:       head,
+	}}
+	controller := uuid.New()
+	t.Cleanup(func() { _ = s.queries.RemoveRemediationController(context.Background(), controller) })
+	if err := s.queries.HeartbeatRemediationController(ctx, controller, cfg.Profile()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Capabilities expose approved IDs/types/URLs without secret paths.
+	capReq := newEnrollRequest(t, admin, org.Provider, org.Slug, nil)
+	capReq.Method = http.MethodGet
+	capReq.Body = http.NoBody
+	chi.RouteContext(capReq.Context()).URLParams.Add("repoSlug", repo.Slug)
+	w := httptest.NewRecorder()
+	s.handleRemediationCapabilities(w, capReq)
+	if w.Code != http.StatusOK {
+		t.Fatalf("capabilities status=%d body=%s", w.Code, w.Body.String())
+	}
+	var capResp struct {
+		Data ManagedRemediationCapabilitiesResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &capResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(capResp.Data.ApprovedRegistries) != 3 || strings.Contains(w.Body.String(), "caFile") || strings.Contains(w.Body.String(), "tokenFile") {
+		t.Fatalf("unexpected approved_registries payload: %+v body=%s", capResp.Data.ApprovedRegistries, w.Body.String())
+	}
+
+	// Prepare rejects unknown ecosystems or unapproved fallback registries.
+	for name, payload := range map[string]map[string]string{
+		"unknown-eco":      {"cargo": "crates"},
+		"unapproved-npm":   {"npm": "https://evil.example/npm"},
+		"wrong-eco-lookup": {"maven": "npm-a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := newEnrollRequest(t, admin, org.Provider, org.Slug, map[string]any{
+				"target_branch":       "main",
+				"expected_head_sha":   head,
+				"fallback_registries": payload,
+			})
+			chi.RouteContext(req.Context()).URLParams.Add("repoSlug", repo.Slug)
+			rec := httptest.NewRecorder()
+			s.handleRemediationPrepare(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %s, got %d %s", name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Prepare resolves approved ID or URL fallback into canonical URL on the persisted job input.
+	okReq := newEnrollRequest(t, admin, org.Provider, org.Slug, map[string]any{
+		"target_branch":     "main",
+		"expected_head_sha": head,
+		"fallback_registries": map[string]string{
+			"npm":    "npm-a",
+			"python": "https://pypi-a.corp.internal/simple/",
+		},
+	})
+	chi.RouteContext(okReq.Context()).URLParams.Add("repoSlug", repo.Slug)
+	w = httptest.NewRecorder()
+	s.handleRemediationPrepare(w, okReq)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("prepare with valid fallback failed: %d %s", w.Code, w.Body.String())
+	}
+	var prepResp struct {
+		Data ManagedRemediationJobResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &prepResp); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := s.queries.GetRemediationJob(ctx, repo.ID, prepResp.Data.ID)
+	if err != nil || persisted == nil {
+		t.Fatal(err)
+	}
+	var storedInput remediation.ManagedInput
+	if err := json.Unmarshal(persisted.Request, &storedInput); err != nil {
+		t.Fatal(err)
+	}
+	if storedInput.FallbackRegistries["npm"] != "https://npm-a.corp.internal/npm" || storedInput.FallbackRegistries["pypi"] != "https://pypi-a.corp.internal/simple" {
+		t.Fatalf("unexpected persisted fallback registries: %+v", storedInput.FallbackRegistries)
 	}
 }

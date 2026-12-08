@@ -23,10 +23,21 @@ type PythonPlanner func(ctx context.Context, root string, unit Unit, pypiURL str
 
 // PythonBackend generates and verifies upgrades for Python requirements*.txt manifests.
 type PythonBackend struct {
-	Match       MatchPackages
-	Planner     PythonPlanner
-	RegistryURL string
-	HTTPClient  *http.Client
+	Match          MatchPackages
+	Planner        PythonPlanner
+	RegistryURL    string
+	HTTPClient     *http.Client
+	AllowedOrigins []string
+}
+
+func (b PythonBackend) effectiveAllowedOrigins(u Unit) []string {
+	if len(b.AllowedOrigins) > 0 {
+		return b.AllowedOrigins
+	}
+	if u.RegistryOrigin != "" {
+		return []string{u.RegistryOrigin}
+	}
+	return nil
 }
 
 var (
@@ -70,7 +81,10 @@ func (b PythonBackend) Prepare(ctx context.Context, repository, sha, manifest st
 	if !IsPythonRequirementsName(path.Base(manifest)) {
 		return Unit{}, errors.New("python remediation requires a requirements*.txt manifest")
 	}
-	u, err := prepareManifestUnit(ctx, repository, sha, "python", manifest, selected, level, parsePythonRequirementsDeps, b.Match)
+	parseFn := func(raw []byte) ([]depSpec, error) {
+		return parsePythonRequirementsDepsWithAllowed(raw, b.AllowedOrigins)
+	}
+	u, err := prepareManifestUnit(ctx, repository, sha, "python", manifest, selected, level, parseFn, b.Match)
 	if err != nil {
 		return Unit{}, err
 	}
@@ -99,7 +113,8 @@ func (b PythonBackend) Generate(ctx context.Context, root string, u Unit) (UnitR
 	if err != nil {
 		return UnitResult{}, err
 	}
-	before, err := parsePythonRequirementsDeps(beforeRaw)
+	allowed := b.effectiveAllowedOrigins(u)
+	before, err := parsePythonRequirementsDepsWithAllowed(beforeRaw, allowed)
 	if err != nil {
 		return UnitResult{}, err
 	}
@@ -204,7 +219,7 @@ func (b PythonBackend) Generate(ctx context.Context, root string, u Unit) (UnitR
 	if err != nil {
 		return UnitResult{}, err
 	}
-	after, err := parsePythonRequirementsDeps(afterRaw)
+	after, err := parsePythonRequirementsDepsWithAllowed(afterRaw, allowed)
 	if err != nil {
 		return UnitResult{}, err
 	}
@@ -224,7 +239,7 @@ func (b PythonBackend) Verify(ctx context.Context, root string, u Unit, result U
 	if err != nil {
 		return Verification{}, err
 	}
-	after, err := parsePythonRequirementsDeps(afterRaw)
+	after, err := parsePythonRequirementsDepsWithAllowed(afterRaw, b.effectiveAllowedOrigins(u))
 	if err != nil {
 		return Verification{}, err
 	}
@@ -257,8 +272,13 @@ func parsePythonRawNames(data []byte) map[string]string {
 }
 
 func parsePythonRequirementsDeps(data []byte) ([]depSpec, error) {
+	return parsePythonRequirementsDepsWithAllowed(data, nil)
+}
+
+func parsePythonRequirementsDepsWithAllowed(data []byte, allowedOrigins []string) ([]depSpec, error) {
 	seen := map[string]bool{}
 	var out []depSpec
+	declaredIndex := ""
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -266,6 +286,23 @@ func parsePythonRequirementsDeps(data []byte) ([]depSpec, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "-") {
+			if len(allowedOrigins) > 0 {
+				rawURL, isIndex, err := parsePythonIndexLine(line)
+				if err != nil {
+					return nil, err
+				}
+				if isIndex {
+					matched, ok := resolveExactApprovedOrigin(rawURL, allowedOrigins)
+					if !ok {
+						return nil, fmt.Errorf("requirements index URL %s is not in the operator-approved allowlist", sanitizedURLLabel(rawURL))
+					}
+					if declaredIndex != "" && declaredIndex != matched {
+						return nil, fmt.Errorf("requirements file mixes multiple index URLs (%s and %s)", declaredIndex, matched)
+					}
+					declaredIndex = matched
+					continue
+				}
+			}
 			return nil, fmt.Errorf("unsupported pip directive in requirements file: %q", line)
 		}
 		if strings.Contains(line, "--hash=") || strings.Contains(line, "://") || strings.Contains(line, " @ ") {

@@ -101,9 +101,9 @@ func TestManagedClaimRequeuesTransientErrorUpToMaxAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, value := range map[string]string{
-		"HIBOU_REMEDIATION_ENABLED":      "true",
-		"HIBOU_REMEDIATION_NPM_REGISTRY": "https://mirror.internal/npm",
-		"HIBOU_REMEDIATION_PROFILES":     `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
+		"HIBOU_REMEDIATION_ENABLED":    "true",
+		"HIBOU_REMEDIATION_REGISTRIES": `[{"id":"corp-npm","type":"npm","url":"https://mirror.internal/npm"}]`,
+		"HIBOU_REMEDIATION_PROFILES":   `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
 	} {
 		t.Setenv(name, value)
 	}
@@ -128,7 +128,7 @@ func TestManagedClaimRequeuesTransientErrorUpToMaxAttempts(t *testing.T) {
 	if err != nil || claimed == nil {
 		t.Fatalf("claim failed: %v", err)
 	}
-	err = s.runManagedClaim(ctx, stubWorkloadRunner{err: errors.New("k8s timeout")}, cfg, claimed, &http.Client{}, time.Minute)
+	err = s.runManagedClaim(ctx, stubWorkloadRunner{err: errors.New("k8s timeout")}, cfg, claimed, nil, time.Minute)
 	if err == nil {
 		t.Fatal("expected error when forge unavailable")
 	}
@@ -153,9 +153,9 @@ func TestManagedPermanentWorkloadErrorFailsWithoutRetryAndPersistsReason(t *test
 		t.Fatal(err)
 	}
 	for name, value := range map[string]string{
-		"HIBOU_REMEDIATION_ENABLED":      "true",
-		"HIBOU_REMEDIATION_NPM_REGISTRY": "https://mirror.internal/npm",
-		"HIBOU_REMEDIATION_PROFILES":     `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
+		"HIBOU_REMEDIATION_ENABLED":    "true",
+		"HIBOU_REMEDIATION_REGISTRIES": `[{"id":"corp-npm","type":"npm","url":"https://mirror.internal/npm"}]`,
+		"HIBOU_REMEDIATION_PROFILES":   `[{"id":"node22","image":"registry.internal/workload@sha256:` + strings.Repeat("a", 64) + `","npmPath":"/usr/local/bin/npm","npmVersion":"10.9.4","nodePath":"/usr/local/bin/node","nodeVersion":"v22.16.0","toolPath":"/usr/local/bin:/usr/bin:/bin"}]`,
 	} {
 		t.Setenv(name, value)
 	}
@@ -185,7 +185,7 @@ func TestManagedPermanentWorkloadErrorFailsWithoutRetryAndPersistsReason(t *test
 		repository: forge.Repository{Owner: inventory.Owner, Name: inventory.Name, OwnerID: org.ForgeAccountID, ProviderRepoID: *inventory.ProviderRepoID, DefaultBranch: "main"},
 		head:       head,
 	}}
-	_, runErr := s.executeManagedUnit(ctx, stubWorkloadRunner{out: payload}, cfg, claimed, repo, t.TempDir(), snap, input, cfg.Profiles[0], &http.Client{}, 0)
+	_, runErr := s.executeManagedUnit(ctx, stubWorkloadRunner{out: payload}, cfg, claimed, repo, t.TempDir(), snap, input, cfg.Profiles[0], &http.Client{}, remediation.ManagedBrokerOptions{}, 0)
 	if !isPermanentManagedError(runErr) {
 		t.Fatalf("expected permanentManagedError from structured workload Error, got %v", runErr)
 	}
@@ -237,7 +237,7 @@ func TestManagedPermanentWorkloadErrorFailsWithoutRetryAndPersistsReason(t *test
 	if err != nil || claimedRetry == nil || claimedRetry.ID != selJob.ID {
 		t.Fatalf("claim retry failed: err=%v claimed=%+v", err, claimedRetry)
 	}
-	_ = s.runManagedClaim(ctx, stubWorkloadRunner{out: payload}, cfg, claimedRetry, &http.Client{}, time.Minute)
+	_ = s.runManagedClaim(ctx, stubWorkloadRunner{out: payload}, cfg, claimedRetry, nil, time.Minute)
 	failedJob, err := s.queries.GetRemediationJob(ctx, repo.ID, retryJob.ID)
 	if err != nil || failedJob == nil || failedJob.State != "failed" {
 		t.Fatalf("expected failed retry job, got err=%v job=%+v", err, failedJob)

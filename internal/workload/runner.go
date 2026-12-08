@@ -56,6 +56,9 @@ func NewRunner(config Config, c *Client, b *Broker) (*Runner, error) {
 	return &Runner{config: cfg, client: c, broker: b, active: make(map[string]bool)}, nil
 }
 
+// MaxConcurrent returns the bounded concurrent Jobs permitted per controller.
+func (r *Runner) MaxConcurrent() int { return r.config.MaxConcurrent }
+
 // Ready checks minimum Kubernetes version requirements and dry-runs admission for each approved image.
 func (r *Runner) Ready(ctx context.Context) error {
 	if err := r.client.version(ctx); err != nil {
@@ -118,7 +121,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (result Result, err error
 		r.mu.Unlock()
 		return result, errors.New("workload intent already active")
 	}
-	if len(r.active) >= 1 {
+	if len(r.active) >= r.config.MaxConcurrent {
 		r.mu.Unlock()
 		return result, errors.New("controller attempt capacity reached")
 	}

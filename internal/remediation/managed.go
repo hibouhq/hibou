@@ -23,14 +23,16 @@ var ErrManagedExecutionUnavailable = errors.New("managed Kubernetes execution is
 
 // ManagedInput is controller-created, never accepted directly from an API caller.
 type ManagedInput struct {
-	Operation string              `json:"operation"`
-	Profile   string              `json:"profile"`
-	BaseSHA   string              `json:"base_sha"`
-	Units     []Unit              `json:"units,omitempty"`
-	Vulns     []string            `json:"vulns,omitempty"`
-	Tool      Tool                `json:"tool"`
-	Profiles  []toolchain.Profile `json:"-"`
-	Candidate *ManagedResult      `json:"candidate,omitempty"`
+	Operation          string              `json:"operation"`
+	Profile            string              `json:"profile"`
+	BaseSHA            string              `json:"base_sha"`
+	Units              []Unit              `json:"units,omitempty"`
+	Vulns              []string            `json:"vulns,omitempty"`
+	Tool               Tool                `json:"tool"`
+	Profiles           []toolchain.Profile `json:"-"`
+	AllowedRegistries  map[string][]string `json:"-"`
+	FallbackRegistries map[string]string   `json:"fallback_registries,omitempty"`
+	Candidate          *ManagedResult      `json:"candidate,omitempty"`
 }
 
 type ManagedModule struct {
@@ -227,6 +229,24 @@ func PrepareManagedModules(ctx context.Context, repository string, input Managed
 		paths = append(paths, name)
 	}
 	slices.Sort(paths)
+	effectiveAllowed := func(eco string) []string {
+		if input.AllowedRegistries != nil {
+			return input.AllowedRegistries[eco]
+		}
+		switch eco {
+		case "npm":
+			if origin := strings.TrimSpace(input.Tool.RegistryOrigin); origin != "" {
+				return []string{origin}
+			}
+			return []string{publicNPMOrigin}
+		case "maven":
+			return []string{publicMavenOrigin}
+		case "pypi":
+			return []string{publicPyPIOrigin}
+		default:
+			return nil
+		}
+	}
 	result := &ManagedResult{Modules: []ManagedModule{}}
 	if len(manifests) == 0 {
 		result.Unavailable = "No supported npm, Maven (pom.xml), or Python (requirements*.txt) modules exist at the pinned source."
@@ -239,11 +259,37 @@ func PrepareManagedModules(ctx context.Context, repository string, input Managed
 		var prepErr error
 		switch {
 		case path.Base(manifest) == "pom.xml":
-			unit, prepErr = (MavenBackend{Match: match}).Prepare(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
+			allowedMaven := effectiveAllowed("maven")
+			origin, regErr := DetectMavenRegistryOrigin(snapshot.Files[manifest], allowedMaven, input.FallbackRegistries["maven"])
+			if regErr != nil {
+				prepErr = regErr
+			} else {
+				unit, prepErr = (MavenBackend{Match: match, AllowedOrigins: []string{origin}}).Prepare(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
+				if prepErr == nil {
+					unit.RegistryOrigin = origin
+				}
+			}
 		case IsPythonRequirementsName(path.Base(manifest)):
-			unit, prepErr = (PythonBackend{Match: match}).Prepare(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
+			allowedPyPI := effectiveAllowed("pypi")
+			origin, regErr := DetectPythonRegistryOrigin(snapshot.Files[manifest], allowedPyPI, input.FallbackRegistries["pypi"])
+			if regErr != nil {
+				prepErr = regErr
+			} else {
+				unit, prepErr = (PythonBackend{Match: match, AllowedOrigins: []string{origin}}).Prepare(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
+				if prepErr == nil {
+					unit.RegistryOrigin = origin
+				}
+			}
 		default:
-			if reason := managedNPMControlReason(manifest, paths); reason != "" {
+			var npmrcOrigin string
+			if input.AllowedRegistries != nil {
+				var reason string
+				npmrcOrigin, reason = InspectManagedNPMControls(manifest, snapshot.Files, effectiveAllowed("npm"))
+				if reason != "" {
+					result.Modules = append(result.Modules, ManagedModule{Manifest: manifest, Unavailable: reason})
+					continue
+				}
+			} else if reason := managedNPMControlReason(manifest, paths); reason != "" {
 				result.Modules = append(result.Modules, ManagedModule{Manifest: manifest, Unavailable: reason})
 				continue
 			}
@@ -252,10 +298,23 @@ func PrepareManagedModules(ctx context.Context, repository string, input Managed
 				result.Modules = append(result.Modules, ManagedModule{Manifest: manifest, Unavailable: selErr.Error()})
 				continue
 			}
-			tool := ProfileTool(profile, input.Tool.RegistryOrigin)
-			backend := NPMBackend{Tool: tool, Match: match}
+			allowedNPM := effectiveAllowed("npm")
+			lockPath := path.Join(path.Dir(manifest), "package-lock.json")
+			lockData, hasLock := snapshot.Files[lockPath]
+			origin := input.Tool.RegistryOrigin
+			if hasLock {
+				detectedOrigin, regErr := DetectNPMRegistryOrigin(lockData, allowedNPM, npmrcOrigin, input.FallbackRegistries["npm"])
+				if regErr != nil {
+					result.Modules = append(result.Modules, ManagedModule{Manifest: manifest, Unavailable: regErr.Error()})
+					continue
+				}
+				origin = detectedOrigin
+			}
+			tool := ProfileTool(profile, origin)
+			backend := NPMBackend{Tool: tool, Match: match, AllowedOrigins: allowedNPM}
 			unit, prepErr = backend.PrepareMetadata(ctx, repository, input.BaseSHA, manifest, input.Vulns, "patch")
 			if prepErr == nil {
+				unit.RegistryOrigin = origin
 				unit.Toolchain = &selection
 				for name, hash := range selection.InputSHA256 {
 					if !slices.Contains(unit.RequiredFiles, name) {
@@ -457,13 +516,21 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 
 		switch unit.Manager {
 		case "maven", "python":
-			parseDeps := parsePythonRequirementsDeps
+			var allowed []string
+			if unit.RegistryOrigin != "" {
+				allowed = []string{unit.RegistryOrigin}
+			}
+			parseDeps := func(raw []byte) ([]depSpec, error) {
+				return parsePythonRequirementsDepsWithAllowed(raw, allowed)
+			}
 			verifyManifest := verifyPythonManifestMutationOnlyDeps
-			var verifier Backend = PythonBackend{Match: backend.Match}
+			var verifier Backend = PythonBackend{Match: backend.Match, AllowedOrigins: allowed}
 			if unit.Manager == "maven" {
-				parseDeps = parseMavenPOMDeps
+				parseDeps = func(raw []byte) ([]depSpec, error) {
+					return parseMavenPOMDepsWithAllowed(raw, allowed)
+				}
 				verifyManifest = verifyMavenManifestMutationOnlyDeps
-				verifier = MavenBackend{Match: backend.Match}
+				verifier = MavenBackend{Match: backend.Match, AllowedOrigins: allowed}
 			}
 			beforeDeps, err := parseDeps(blobs[unit.Manifest])
 			if err != nil {
@@ -495,7 +562,12 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 			bound.Updates = computeDepUpdates(beforeDeps, afterDeps)
 			artifact.Units[i] = bound
 		case "npm":
-			before, err := readNPMProject(unitDir, unit, backend.Tool)
+			unitBackend := backend
+			if unit.RegistryOrigin != "" {
+				unitBackend.Tool.RegistryOrigin = unit.RegistryOrigin
+			}
+			expectedOrigin := unitBackend.Tool.RegistryOrigin
+			before, err := readNPMProject(unitDir, unit, unitBackend.Tool)
 			if err != nil {
 				return err
 			}
@@ -509,16 +581,23 @@ func VerifyManagedCandidate(ctx context.Context, repository string, input Manage
 			if err := verifyNPMManifestMutationOnlyDeps(blobs[unit.Manifest], afterManifestRaw); err != nil {
 				return fmt.Errorf("independent verification of %s: %w", unit.ID, err)
 			}
-			after, err := readNPMProject(unitDir, unit, backend.Tool)
+			afterLockRaw, err := readFileInRoot(unitDir, unit.Lockfile)
+			if err != nil {
+				return err
+			}
+			if err := verifyNPMLockfileOriginsPreserved(blobs[unit.Lockfile], afterLockRaw, expectedOrigin); err != nil {
+				return fmt.Errorf("independent verification of %s: %w", unit.ID, err)
+			}
+			after, err := readNPMProject(unitDir, unit, unitBackend.Tool)
 			if err != nil {
 				return err
 			}
 			bound := UnitResult{ID: unit.ID, baseline: before, RequestedTargets: slices.Clone(unit.VersionTargets), Toolchain: unit.Toolchain}
 			var verified Verification
 			if native {
-				verified, err = backend.Verify(ctx, unitDir, unit, bound)
+				verified, err = unitBackend.Verify(ctx, unitDir, unit, bound)
 			} else {
-				verified, err = backend.verifyGraph(ctx, unit, bound, after)
+				verified, err = unitBackend.verifyGraph(ctx, unit, bound, after)
 			}
 			if err != nil {
 				return fmt.Errorf("independent verification of %s: %w", unit.ID, err)

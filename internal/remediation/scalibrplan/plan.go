@@ -255,7 +255,15 @@ func PlanMavenManifest(ctx context.Context, root string, unit remediation.Unit, 
 	if err != nil {
 		return nil, err
 	}
-	mavenAPI, err := datasource.NewMavenRegistryAPIClient(ctx, datasource.MavenRegistry{URL: mavenURL, ReleasesEnabled: true}, "", true, safeClient, nil)
+	mavenRegistryURL := mavenURL
+	if mavenURL == "https://repo.maven.apache.org/maven2" {
+		origins := []string{"https://repo1.maven.apache.org/maven2"}
+		if unit.RegistryOrigin != "" && unit.RegistryOrigin != mavenURL && unit.RegistryOrigin != "https://repo1.maven.apache.org/maven2" {
+			origins = append(origins, unit.RegistryOrigin)
+		}
+		mavenRegistryURL = mavenURL + "[" + strings.Join(origins, ",") + "]"
+	}
+	mavenAPI, err := datasource.NewMavenRegistryAPIClient(ctx, datasource.MavenRegistry{URL: mavenRegistryURL, ReleasesEnabled: true}, "", true, safeClient, nil)
 	if err != nil {
 		return nil, err
 	}

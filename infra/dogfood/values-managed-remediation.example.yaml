@@ -28,11 +28,16 @@ workload:
 managedRemediation:
   enabled: true
   allowPublicRegistries: true
-  registry:
-    # Must be an internal HTTPS npm mirror (Verdaccio, Artifactory, Nexus...).
-    # The controller refuses registry.npmjs.org even with allowPublicRegistries,
-    # which only opens the public Maven/PyPI routes and version listing.
-    url: https://REPLACE_WITH_INTERNAL_NPM_MIRROR/
+  # Optional operator-approved upstream registry allowlist across npm, Maven, and
+  # PyPI (when allowPublicRegistries=true, canonical public registries are
+  # permitted automatically without listing them here):
+  # registries:
+  #   - id: corp-npm
+  #     type: npm
+  #     url: https://artifactory.internal/artifactory/api/npm/npm-virtual
+  #     existingSecret: hibou-corp-npm-auth
+  #     caEnabled: true
+  #     tokenEnabled: true
   profiles:
     - id: node22-npm12
       image: ghcr.io/hibouhq/hibou-workload-node22@sha256:REPLACE_WITH_64_HEX_DIGEST

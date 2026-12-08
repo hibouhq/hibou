@@ -79,10 +79,11 @@ type npmLockedPackage struct {
 }
 
 type npmPackage struct {
-	Path    string
-	Name    string
-	Version string
-	Purl    string
+	Path     string
+	Name     string
+	Version  string
+	Purl     string
+	Resolved string
 }
 
 type NPMBackend struct {
@@ -91,6 +92,7 @@ type NPMBackend struct {
 	Planner         ManifestPlanner
 	ResolverFactory func(string) (resolve.Client, error)
 	RegistryClient  *http.Client
+	AllowedOrigins  []string
 }
 
 func parseUpgradeLevel(level string) (upgrade.Level, error) {
@@ -190,6 +192,10 @@ func (b NPMBackend) Generate(ctx context.Context, root string, u Unit) (UnitResu
 	if err := b.strictCheck(ctx, root, u); err != nil {
 		return UnitResult{}, fmt.Errorf("baseline dependency verification: %w", err)
 	}
+	beforeLockRaw, err := readFileInRoot(root, u.Lockfile)
+	if err != nil {
+		return UnitResult{}, err
+	}
 	declarations, err := pinNPMTargets(ctx, root, u, before, matches, b.Match, effectiveVulns)
 	if err != nil {
 		return UnitResult{}, err
@@ -235,6 +241,17 @@ func (b NPMBackend) Generate(ctx context.Context, root string, u Unit) (UnitResu
 	}
 	if err := relocker.relock(ctx, root, u); err != nil {
 		return UnitResult{}, fmt.Errorf("relock failed: %w", err)
+	}
+	afterLockRaw, err := readFileInRoot(root, u.Lockfile)
+	if err != nil {
+		return UnitResult{}, err
+	}
+	expectedOrigin := u.RegistryOrigin
+	if expectedOrigin == "" {
+		expectedOrigin = b.Tool.RegistryOrigin
+	}
+	if err := verifyNPMLockfileOriginsPreserved(beforeLockRaw, afterLockRaw, expectedOrigin); err != nil {
+		return UnitResult{}, fmt.Errorf("lockfile origin verification failed: %w", err)
 	}
 	after, err := readNPMProject(root, u, b.Tool)
 	if err != nil {
@@ -300,8 +317,24 @@ func (b NPMBackend) verifyGraph(ctx context.Context, u Unit, result UnitResult, 
 	for _, dp := range u.DirectPackages {
 		directNames[dp.Name] = true
 	}
+	expectedOrigin := u.RegistryOrigin
+	if expectedOrigin == "" {
+		expectedOrigin = b.Tool.RegistryOrigin
+	}
+	for _, p := range result.baseline {
+		if p.Resolved != "" {
+			if parsed, err := url.Parse(p.Resolved); err != nil || !approvedNPMLocation(parsed, expectedOrigin) {
+				return Verification{}, fmt.Errorf("baseline package %s does not match approved registry origin %q", p.Name, expectedOrigin)
+			}
+		}
+	}
 	afterByPath := make(map[string]npmPackage, len(after))
 	for _, p := range after {
+		if p.Resolved != "" {
+			if parsed, err := url.Parse(p.Resolved); err != nil || !approvedNPMLocation(parsed, expectedOrigin) {
+				return Verification{}, fmt.Errorf("locked package %s changed registry origin away from %q", p.Name, expectedOrigin)
+			}
+		}
 		afterByPath[p.Path] = p
 		isDirect := len(directNames) == 0 || (directNames[p.Name] && p.Path == "node_modules/"+p.Name)
 		if old, exists := beforeByPath[p.Path]; exists && old.Name == p.Name {
@@ -440,7 +473,7 @@ func (b NPMBackend) strictCheck(ctx context.Context, root string, u Unit) error 
 	tool.RegistryURL = proxy.URL
 	if tool.RegistryOrigin != "" {
 		lockfile := filepath.Base(u.Lockfile)
-		if err := rewriteNPMLocations(dir, lockfile, []string{"https://registry.npmjs.org/", tool.RegistryOrigin}, proxy.URL); err != nil {
+		if err := rewriteNPMLocations(dir, lockfile, []string{tool.RegistryOrigin}, proxy.URL); err != nil {
 			return err
 		}
 		data, err := outputRoot.ReadFile(lockfile)
@@ -501,7 +534,7 @@ func (r targetedNPMRelocker) relock(ctx context.Context, root string, u Unit) er
 	tool.RegistryURL = proxy.URL
 	dir := filepath.Join(root, filepath.FromSlash(filepath.Dir(u.Manifest)))
 	if tool.RegistryOrigin != "" {
-		if err := rewriteNPMLocations(root, u.Lockfile, []string{"https://registry.npmjs.org/", tool.RegistryOrigin}, proxy.URL); err != nil {
+		if err := rewriteNPMLocations(root, u.Lockfile, []string{tool.RegistryOrigin}, proxy.URL); err != nil {
 			return err
 		}
 	}
@@ -787,7 +820,7 @@ func parseNPMLockAndManifest(data, lockData []byte, tool Tool) ([]npmPackage, er
 		if err != nil {
 			return nil, err
 		}
-		packages = append(packages, npmPackage{Path: location, Name: name, Version: p.Version, Purl: key.ToString()})
+		packages = append(packages, npmPackage{Path: location, Name: name, Version: p.Version, Purl: key.ToString(), Resolved: p.Resolved})
 	}
 	slices.SortFunc(packages, func(a, b npmPackage) int { return strings.Compare(a.Path, b.Path) })
 	return packages, nil
@@ -844,7 +877,7 @@ func (b NPMBackend) PrepareMetadata(ctx context.Context, repository, sha, manife
 	if b.Match == nil {
 		return Unit{}, ErrAdvisoryEvidence
 	}
-	u, err := PrepareNPM(ctx, repository, sha, manifest, selected, level)
+	u, err := prepareNPMUnit(ctx, repository, sha, manifest, selected, level, b.AllowedOrigins)
 	if err != nil {
 		return Unit{}, err
 	}
@@ -948,6 +981,10 @@ func validIntegrity(value string) bool {
 // PrepareNPM binds one selected independent module to committed inputs. It does
 // not read dirty working-tree files or execute a package manager.
 func PrepareNPM(ctx context.Context, repository, sha, manifest string, vulns []string, level string) (Unit, error) {
+	return prepareNPMUnit(ctx, repository, sha, manifest, vulns, level, nil)
+}
+
+func prepareNPMUnit(ctx context.Context, repository, sha, manifest string, vulns []string, level string, allowedOrigins []string) (Unit, error) {
 	if !validSHA(sha) || !safePath(manifest) || path.Base(manifest) != "package.json" {
 		return Unit{}, errors.New("invalid npm source target")
 	}
@@ -975,7 +1012,8 @@ func PrepareNPM(ctx context.Context, repository, sha, manifest string, vulns []s
 	}
 	var want []string
 	for _, file := range parseTreePaths(listing) {
-		if path.Dir(file) == manifestDir && managerControlFile("npm", "package.json", path.Base(file)) {
+		base := path.Base(file)
+		if path.Dir(file) == manifestDir && managerControlFile("npm", "package.json", base) && base != ".npmrc" {
 			want = append(want, file)
 		}
 	}
@@ -990,15 +1028,32 @@ func PrepareNPM(ctx context.Context, repository, sha, manifest string, vulns []s
 			allSet[f] = true
 		}
 	}
+	var npmrcFiles []string
 	for dir := manifestDir; ; dir = path.Dir(dir) {
-		for _, ctrl := range []string{".npmrc", ".yarnrc", ".yarnrc.yml"} {
+		for _, ctrl := range []string{".yarnrc", ".yarnrc.yml"} {
 			candidate := path.Join(dir, ctrl)
 			if allSet[candidate] {
 				return Unit{}, fmt.Errorf("repository registry control %s requires an approved registry-configuration adapter", candidate)
 			}
 		}
+		npmrcPath := path.Join(dir, ".npmrc")
+		if allSet[npmrcPath] {
+			if len(allowedOrigins) == 0 {
+				return Unit{}, fmt.Errorf("repository registry control %s requires an approved registry-configuration adapter", npmrcPath)
+			}
+			npmrcFiles = append(npmrcFiles, npmrcPath)
+		}
 		if dir == "." {
 			break
+		}
+	}
+	if len(npmrcFiles) > 0 {
+		npmrcBlobs, err := readCommittedBlobs(ctx, repository, home, sha, npmrcFiles)
+		if err != nil {
+			return Unit{}, err
+		}
+		if _, reason := InspectManagedNPMControls(manifest, npmrcBlobs, allowedOrigins); reason != "" {
+			return Unit{}, errors.New(reason)
 		}
 	}
 	for _, pinName := range []string{".nvmrc", ".node-version", ".tool-versions"} {

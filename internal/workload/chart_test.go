@@ -20,8 +20,10 @@ func chartValues() map[string]any {
 	return map[string]any{
 		"hibou": map[string]any{"baseURL": "https://hibou.internal"},
 		"managedRemediation": map[string]any{
-			"enabled":  true,
-			"registry": map[string]any{"url": "https://mirror.internal/npm"},
+			"enabled": true,
+			"registries": []any{
+				map[string]any{"id": "mirror-npm", "type": "npm", "url": "https://mirror.internal/npm"},
+			},
 			"profiles": []any{
 				map[string]any{"id": "node22-npm11", "image": "mirror.internal/workload@sha256:" + strings.Repeat("a", 64), "npmVersion": "11.0.0", "nodeVersion": "v22.0.0", "npmPath": "/usr/local/bin/npm", "nodePath": "/usr/local/bin/node", "toolPath": "/usr/local/bin:/usr/bin:/bin"},
 				map[string]any{"id": "node24-npm12", "image": "mirror.internal/workload@sha256:" + strings.Repeat("b", 64), "npmVersion": "12.0.0", "nodeVersion": "v24.0.0", "npmPath": "/opt/node/bin/npm", "nodePath": "/opt/node/bin/node", "toolPath": "/opt/node/bin:/usr/bin:/bin"},
@@ -262,7 +264,7 @@ func TestChartArtifactStoragePullSecretsAndDestinationPolicies(t *testing.T) {
 	values["postgresql"] = map[string]any{"enabled": false}
 	values["cnpg"] = map[string]any{"cluster": map[string]any{"enabled": true, "networkPolicy": map[string]any{"enabled": true, "operatorFrom": []any{map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "cloudnative-pg"}}}}}}}
 	values["workload"].(map[string]any)["imagePullSecrets"] = []any{map[string]any{"name": "internal-oci-auth"}}
-	registry := values["managedRemediation"].(map[string]any)["registry"].(map[string]any)
+	registry := values["managedRemediation"].(map[string]any)["registries"].([]any)[0].(map[string]any)
 	registry["existingSecret"] = "mirror-auth"
 	registry["tokenEnabled"] = true
 	registry["caEnabled"] = true
@@ -286,7 +288,7 @@ func TestChartArtifactStoragePullSecretsAndDestinationPolicies(t *testing.T) {
 	}
 }
 
-func TestChartSchemaRejectsUnsafeValuesAndLegacyFlags(t *testing.T) {
+func TestChartSchemaRejectsUnsafeValues(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
 		value      any
@@ -297,9 +299,9 @@ func TestChartSchemaRejectsUnsafeValuesAndLegacyFlags(t *testing.T) {
 		{"unqualified-runtime", "workload.runtimeValidated", false, "1.37.0"},
 		{"missing-ca", "workload.caBundle", "", "1.37.0"},
 		{"tagged-image", "managedRemediation.profiles.0.image", "mirror/tool:latest", "1.37.0"},
-		{"retired-workload-enabled", "workload.enabled", true, "1.37.0"},
-		{"retired-workload-image", "workload.image", "mirror/tool@sha256:" + strings.Repeat("a", 64), "1.37.0"},
-		{"missing-registry", "managedRemediation.registry.url", "", "1.37.0"},
+		{"missing-registries", "managedRemediation.registries", []any{}, "1.37.0"},
+		{"public-npm-without-allow-public", "managedRemediation.registries.0.url", "https://registry.npmjs.org", "1.37.0"},
+		{"max-concurrent-over-quota", "workload.controller.maxConcurrent", 9, "1.37.0"},
 		{"empty-catalog", "managedRemediation.profiles", []any{}, "1.37.0"},
 		{"duplicate-profile-id", "managedRemediation.profiles.1.id", "node22-npm11", "1.37.0"},
 		{"unknown-isolation", "workload.isolation", map[string]any{"mode": "none"}, "1.37.0"},
@@ -320,6 +322,153 @@ func TestChartSchemaRejectsUnsafeValuesAndLegacyFlags(t *testing.T) {
 	values["operatorUnrelatedSetting"] = map[string]any{"retained": true}
 	if b, err := lintChart(t, values); err != nil {
 		t.Fatalf("unrelated root rejected: %v %s", err, b)
+	}
+}
+
+func TestChartPublicRegistriesBaseProfilesAndConcurrency(t *testing.T) {
+	// allowPublicRegistries: true unlocks public npm and empty registries for base profiles.
+	values := chartValues()
+	values["managedRemediation"].(map[string]any)["allowPublicRegistries"] = true
+	values["managedRemediation"].(map[string]any)["registries"] = []any{
+		map[string]any{"id": "public-npm", "type": "npm", "url": "https://registry.npmjs.org"},
+	}
+	if _, err := renderChart(t, values, "1.37.0"); err != nil {
+		t.Fatalf("allowPublicRegistries=true with public npm failed: %v", err)
+	}
+
+	// Base profile for Maven/Python without Node/npm fields renders cleanly with empty registries when public registries are allowed.
+	baseValues := chartValues()
+	baseValues["managedRemediation"].(map[string]any)["allowPublicRegistries"] = true
+	baseValues["managedRemediation"].(map[string]any)["registries"] = []any{}
+	baseValues["managedRemediation"].(map[string]any)["profiles"] = []any{
+		map[string]any{"id": "base-maven-py", "image": "mirror.internal/base@sha256:" + strings.Repeat("c", 64)},
+	}
+	b, err := renderChart(t, baseValues, "1.37.0")
+	if err != nil {
+		t.Fatalf("base profile with empty registries failed: %v", err)
+	}
+	var sawConcEnv, sawAllowPublicEnv bool
+	for _, o := range decodeChart(t, b) {
+		if o["kind"] == "Deployment" && strings.Contains(fmt.Sprint(nested(o, "metadata", "name")), "workload-controller") {
+			containers := nested(o, "spec", "template", "spec", "containers").([]any)
+			envs := containers[0].(map[string]any)["env"].([]any)
+			for _, raw := range envs {
+				entry := raw.(map[string]any)
+				if entry["name"] == "HIBOU_WORKLOAD_MAX_CONCURRENT" && entry["value"] == "2" {
+					sawConcEnv = true
+				}
+				if entry["name"] == "HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES" && entry["value"] == "true" {
+					sawAllowPublicEnv = true
+				}
+			}
+		}
+	}
+	if !sawConcEnv || !sawAllowPublicEnv {
+		t.Fatalf("missing workload-controller env vars: maxConcurrent=%v allowPublic=%v", sawConcEnv, sawAllowPublicEnv)
+	}
+
+	// Base-only profile must be rejected when allowPublicRegistries is false and only an npm mirror is configured.
+	airgapBase := chartValues()
+	airgapBase["managedRemediation"].(map[string]any)["profiles"] = []any{
+		map[string]any{"id": "base-maven-py", "image": "mirror.internal/base@sha256:" + strings.Repeat("c", 64)},
+	}
+	if _, err := renderChart(t, airgapBase, "1.37.0"); err == nil {
+		t.Fatal("air-gapped base-only catalog without Node/npm profile accepted by chart")
+	}
+
+	// Custom path on public registry.npmjs.org must be rejected even with allowPublicRegistries=true.
+	badPublicPath := chartValues()
+	badPublicPath["managedRemediation"].(map[string]any)["allowPublicRegistries"] = true
+	badPublicPath["managedRemediation"].(map[string]any)["registries"] = []any{
+		map[string]any{"id": "bad-pub", "type": "npm", "url": "https://registry.npmjs.org/subpath"},
+	}
+	if _, err := renderChart(t, badPublicPath, "1.37.0"); err == nil {
+		t.Fatal("registry.npmjs.org subpath accepted by chart")
+	}
+
+	// Partial npm profile must fail schema/template validation.
+	partialValues := chartValues()
+	partialValues["managedRemediation"].(map[string]any)["profiles"] = []any{
+		map[string]any{"id": "partial", "image": "mirror.internal/base@sha256:" + strings.Repeat("d", 64), "nodePath": "/usr/bin/node"},
+	}
+	if _, err := renderChart(t, partialValues, "1.37.0"); err == nil {
+		t.Fatal("partial Node/npm profile accepted by chart")
+	}
+
+	// Multi-ecosystem registries[] allowlist renders ConfigMap without secret paths and controller with per-registry mounts.
+	multiReg := chartValues()
+	multiReg["managedRemediation"].(map[string]any)["registries"] = []any{
+		map[string]any{
+			"id": "corp-npm", "type": "npm", "url": "https://artifactory.internal/artifactory/api/npm/npm-virtual",
+			"existingSecret": "npm-corp-secret", "tokenEnabled": true, "caEnabled": true,
+		},
+		map[string]any{
+			"id": "corp-maven", "type": "maven", "url": "https://nexus.internal/repository/maven-public",
+		},
+		map[string]any{
+			"id": "corp-pypi", "type": "pypi", "url": "https://artifactory.internal/artifactory/api/pypi/pypi-virtual/simple",
+		},
+	}
+	multiOut, err := renderChart(t, multiReg, "1.37.0")
+	if err != nil {
+		t.Fatalf("multi-registry chart render failed: %v\n%s", err, multiOut)
+	}
+	var cmHasFiles, ctrlHasFiles, ctrlHasMount bool
+	for _, o := range decodeChart(t, multiOut) {
+		if o["kind"] == "ConfigMap" && nested(o, "metadata", "name") == "security-test-hibou" {
+			rawRegs := fmt.Sprint(o["data"].(map[string]any)["HIBOU_REMEDIATION_REGISTRIES"])
+			if !strings.Contains(rawRegs, "corp-npm") || !strings.Contains(rawRegs, "corp-maven") || !strings.Contains(rawRegs, "corp-pypi") {
+				t.Fatalf("ConfigMap missing HIBOU_REMEDIATION_REGISTRIES entries: %s", rawRegs)
+			}
+			cmHasFiles = strings.Contains(rawRegs, "/etc/hibou/registries/")
+		}
+		if o["kind"] == "Deployment" && strings.Contains(fmt.Sprint(nested(o, "metadata", "name")), "workload-controller") {
+			c := nested(o, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+			for _, e := range c["env"].([]any) {
+				m := e.(map[string]any)
+				if m["name"] == "HIBOU_REMEDIATION_REGISTRIES" {
+					val := fmt.Sprint(m["value"])
+					ctrlHasFiles = strings.Contains(val, "/etc/hibou/registries/corp-npm/ca.crt") && strings.Contains(val, "/etc/hibou/registries/corp-npm/token")
+				}
+			}
+			for _, vm := range c["volumeMounts"].([]any) {
+				if vm.(map[string]any)["mountPath"] == "/etc/hibou/registries/corp-npm" {
+					ctrlHasMount = true
+				}
+			}
+		}
+	}
+	if cmHasFiles || !ctrlHasFiles || !ctrlHasMount {
+		t.Fatalf("registry secret isolation mismatch: cmHasFiles=%v ctrlHasFiles=%v ctrlHasMount=%v", cmHasFiles, ctrlHasFiles, ctrlHasMount)
+	}
+
+	// Air-gapped base-only profile with an approved Maven mirror renders cleanly.
+	airgapMaven := chartValues()
+	airgapMaven["managedRemediation"].(map[string]any)["profiles"] = []any{
+		map[string]any{"id": "base", "image": "mirror.internal/base@sha256:" + strings.Repeat("c", 64)},
+	}
+	airgapMaven["managedRemediation"].(map[string]any)["registries"] = []any{
+		map[string]any{"id": "corp-maven", "type": "maven", "url": "https://nexus.internal/repository/maven-public"},
+	}
+	if _, err := renderChart(t, airgapMaven, "1.37.0"); err != nil {
+		t.Fatalf("air-gapped base + Maven mirror rejected by chart: %v", err)
+	}
+
+	// Reject duplicate registry IDs or public host in registries[] without allowPublicRegistries=true.
+	dupReg := chartValues()
+	dupReg["managedRemediation"].(map[string]any)["registries"] = []any{
+		map[string]any{"id": "same", "type": "npm", "url": "https://a.internal/npm"},
+		map[string]any{"id": "same", "type": "maven", "url": "https://b.internal/maven2"},
+	}
+	if _, err := renderChart(t, dupReg, "1.37.0"); err == nil {
+		t.Fatal("duplicate registry ID accepted by chart")
+	}
+	pubInArray := chartValues()
+	pubInArray["managedRemediation"].(map[string]any)["registries"] = []any{
+		map[string]any{"id": "mvn-pub", "type": "maven", "url": "https://repo.maven.apache.org/maven2"},
+	}
+	if _, err := renderChart(t, pubInArray, "1.37.0"); err == nil {
+		t.Fatal("public Maven Central without allowPublicRegistries accepted by chart")
 	}
 }
 

@@ -49,16 +49,10 @@ spec:
           env:
             - name: HIBOU_REMEDIATION_ENABLED
               value: "true"
-            - name: HIBOU_REMEDIATION_NPM_REGISTRY
-              value: {{ .Values.managedRemediation.registry.url | quote }}
-            {{- if .Values.managedRemediation.registry.tokenEnabled }}
-            - name: HIBOU_REMEDIATION_REGISTRY_TOKEN_FILE
-              value: /etc/hibou/registry/token
-            {{- end }}
-            {{- if .Values.managedRemediation.registry.caEnabled }}
-            - name: HIBOU_REMEDIATION_REGISTRY_CA_FILE
-              value: /etc/hibou/registry/ca.crt
-            {{- end }}
+            - name: HIBOU_REMEDIATION_ALLOW_PUBLIC_REGISTRIES
+              value: {{ dig "allowPublicRegistries" false .Values.managedRemediation | quote }}
+            - name: HIBOU_REMEDIATION_REGISTRIES
+              value: {{ include "hibou.managedRegistries" (dict "root" . "includeFiles" true) | quote }}
             - name: HIBOU_DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -102,6 +96,8 @@ spec:
               value: {{ .Values.workload.caBundle | quote }}
             - name: HIBOU_WORKLOAD_DEADLINE_SECONDS
               value: {{ .Values.workload.deadlineSeconds | quote }}
+            - name: HIBOU_WORKLOAD_MAX_CONCURRENT
+              value: {{ dig "maxConcurrent" 1 .Values.workload.controller | quote }}
             {{- range $group, $values := .Values.workload.job.resources }}
             {{- range $resource, $value := $values }}
             - name: {{ printf "HIBOU_WORKLOAD_%s_%s" ($resource | replace "ephemeral-storage" "storage" | upper) ($group | trimSuffix "s" | upper) }}
@@ -142,10 +138,12 @@ spec:
               readOnly: true
             - name: scratch
               mountPath: /scratch
-            {{- if or .Values.managedRemediation.registry.tokenEnabled .Values.managedRemediation.registry.caEnabled }}
-            - name: registry
-              mountPath: /etc/hibou/registry
+            {{- range $i, $reg := (dig "registries" (list) .Values.managedRemediation) }}
+            {{- if or (dig "tokenEnabled" false $reg) (dig "caEnabled" false $reg) }}
+            - name: {{ printf "registry-%d" $i }}
+              mountPath: {{ printf "/etc/hibou/registries/%s" $reg.id | quote }}
               readOnly: true
+            {{- end }}
             {{- end }}
             {{- if eq (include "hibou.artifactFilesystemPersistenceEnabled" .) "true" }}
             - name: artifact-filesystem
@@ -163,19 +161,21 @@ spec:
         - name: scratch
           emptyDir:
             sizeLimit: {{ index .Values.workload.controller.resources.requests "ephemeral-storage" | quote }}
-        {{- if or .Values.managedRemediation.registry.tokenEnabled .Values.managedRemediation.registry.caEnabled }}
-        - name: registry
+        {{- range $i, $reg := (dig "registries" (list) .Values.managedRemediation) }}
+        {{- if or (dig "tokenEnabled" false $reg) (dig "caEnabled" false $reg) }}
+        - name: {{ printf "registry-%d" $i }}
           secret:
-            secretName: {{ .Values.managedRemediation.registry.existingSecret | quote }}
+            secretName: {{ $reg.existingSecret | quote }}
             items:
-              {{- if .Values.managedRemediation.registry.tokenEnabled }}
-              - key: {{ .Values.managedRemediation.registry.tokenKey | quote }}
+              {{- if dig "tokenEnabled" false $reg }}
+              - key: {{ dig "tokenKey" "token" $reg | quote }}
                 path: token
               {{- end }}
-              {{- if .Values.managedRemediation.registry.caEnabled }}
-              - key: {{ .Values.managedRemediation.registry.caKey | quote }}
+              {{- if dig "caEnabled" false $reg }}
+              - key: {{ dig "caKey" "ca.crt" $reg | quote }}
                 path: ca.crt
               {{- end }}
+        {{- end }}
         {{- end }}
         {{- if eq (include "hibou.artifactFilesystemPersistenceEnabled" .) "true" }}
         - name: artifact-filesystem

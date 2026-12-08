@@ -286,7 +286,7 @@ export function useRemediationJob(options: {
     })
   }
 
-  async function prepare(input: { release_id?: string; target_branch?: string; maintenance_target: boolean; expected_head_sha?: string }) {
+  async function prepare(input: { release_id?: string; target_branch?: string; maintenance_target: boolean; expected_head_sha?: string; fallback_registries?: Record<string, string> }) {
     stopPolling()
     const epoch = ++requestEpoch
     const base = options.repoBase.value

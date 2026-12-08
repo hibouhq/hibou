@@ -33,6 +33,7 @@ export interface RemediationUnit {
   manager: string
   manifest: string
   lockfile?: string
+  registry_origin?: string
   vulns: string[]
   upgrade_level: 'patch' | 'minor' | 'major'
   direct_packages?: RemediationDirectPackage[]
@@ -90,6 +91,12 @@ export interface RemediationJob {
   }
 }
 
+export interface RemediationApprovedRegistry {
+  id: string
+  type: string
+  url: string
+}
+
 export interface RemediationCapabilities {
   available: boolean
   reason: string
@@ -101,6 +108,7 @@ export interface RemediationCapabilities {
   publication_reason: string
   maintenance_creation_available: boolean
   maintenance_creation_reason: string
+  approved_registries?: RemediationApprovedRegistry[]
   limits: string[]
 }
 
@@ -194,7 +202,7 @@ async function remediationRequest<T>(path: string, options?: RequestInit): Promi
 
 export const remediationApi = {
   capabilities: (repoBase: string) => remediationRequest<RemediationCapabilities>(`${repoBase}/capabilities`),
-  prepare: (repoBase: string, input: { release_id?: string; target_branch?: string; maintenance_target: boolean; expected_head_sha?: string }) =>
+  prepare: (repoBase: string, input: { release_id?: string; target_branch?: string; maintenance_target: boolean; expected_head_sha?: string; fallback_registries?: Record<string, string> }) =>
     remediationRequest<RemediationJob>(`${repoBase}/prepare`, { method: 'POST', body: JSON.stringify(input) }),
   get: (repoBase: string, id: string) => remediationRequest<RemediationJob>(`${repoBase}/${encodeURIComponent(id)}`),
   versions: (repoBase: string, id: string, unit: string, pkg: string, prereleases = false) =>

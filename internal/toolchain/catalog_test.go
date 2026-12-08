@@ -136,3 +136,32 @@ func TestSelectionFingerprintAndPrereleasePolicy(t *testing.T) {
 		t.Fatal("unconstrained repository selected a prerelease toolchain")
 	}
 }
+
+func TestBaseProfilesServeNonNPMWorkloadsAndRejectPartialNPM(t *testing.T) {
+	baseJSON := `[{"id":"base-maven-py","image":"registry.internal/hibou-base@sha256:` + strings.Repeat("c", 64) + `"}]`
+	profiles, err := ParseCatalog([]byte(baseJSON))
+	if err != nil {
+		t.Fatalf("valid base profile rejected: %v", err)
+	}
+	if profiles[0].HasNPM() {
+		t.Fatal("base profile unexpectedly reported HasNPM")
+	}
+	selected, err := SelectBase(profiles)
+	if err != nil || selected.ID != "base-maven-py" {
+		t.Fatalf("SelectBase returned (%+v, %v), want base-maven-py", selected, err)
+	}
+	if _, _, err := Select(profiles, map[string][]byte{"package.json": []byte(`{}`)}, "package.json"); err == nil {
+		t.Fatal("base profile without Node/npm selected for package.json")
+	}
+
+	mixed := append(testCatalog(), profiles[0])
+	baseFromMixed, err := SelectBase(mixed)
+	if err != nil || baseFromMixed.ID != "base-maven-py" {
+		t.Fatalf("SelectBase should prefer base profile from mixed catalog, got %+v (%v)", baseFromMixed, err)
+	}
+
+	partialJSON := `[{"id":"partial","image":"registry.internal/hibou-base@sha256:` + strings.Repeat("d", 64) + `","nodePath":"/usr/bin/node"}]`
+	if _, err := ParseCatalog([]byte(partialJSON)); err == nil {
+		t.Fatal("partial Node/npm profile accepted")
+	}
+}

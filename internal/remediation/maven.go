@@ -26,10 +26,21 @@ type MavenPlanner func(ctx context.Context, root string, unit Unit, mavenURL str
 
 // MavenBackend generates and verifies patch/minor/major upgrades for Maven pom.xml manifests.
 type MavenBackend struct {
-	Match       MatchPackages
-	Planner     MavenPlanner
-	RegistryURL string
-	HTTPClient  *http.Client
+	Match          MatchPackages
+	Planner        MavenPlanner
+	RegistryURL    string
+	HTTPClient     *http.Client
+	AllowedOrigins []string
+}
+
+func (b MavenBackend) effectiveAllowedOrigins(u Unit) []string {
+	if len(b.AllowedOrigins) > 0 {
+		return b.AllowedOrigins
+	}
+	if u.RegistryOrigin != "" {
+		return []string{u.RegistryOrigin}
+	}
+	return nil
 }
 
 var (
@@ -80,7 +91,10 @@ func (b MavenBackend) Prepare(ctx context.Context, repository, sha, manifest str
 	if path.Base(manifest) != "pom.xml" {
 		return Unit{}, errors.New("maven remediation requires pom.xml")
 	}
-	u, err := prepareManifestUnit(ctx, repository, sha, "maven", manifest, selected, level, parseMavenPOMDeps, b.Match)
+	parseFn := func(raw []byte) ([]depSpec, error) {
+		return parseMavenPOMDepsWithAllowed(raw, b.AllowedOrigins)
+	}
+	u, err := prepareManifestUnit(ctx, repository, sha, "maven", manifest, selected, level, parseFn, b.Match)
 	if err != nil {
 		return Unit{}, err
 	}
@@ -109,7 +123,8 @@ func (b MavenBackend) Generate(ctx context.Context, root string, u Unit) (UnitRe
 	if err != nil {
 		return UnitResult{}, err
 	}
-	before, err := parseMavenPOMDeps(beforeRaw)
+	allowed := b.effectiveAllowedOrigins(u)
+	before, err := parseMavenPOMDepsWithAllowed(beforeRaw, allowed)
 	if err != nil {
 		return UnitResult{}, err
 	}
@@ -199,7 +214,7 @@ func (b MavenBackend) Generate(ctx context.Context, root string, u Unit) (UnitRe
 	if err != nil {
 		return UnitResult{}, err
 	}
-	after, err := parseMavenPOMDeps(afterRaw)
+	after, err := parseMavenPOMDepsWithAllowed(afterRaw, allowed)
 	if err != nil {
 		return UnitResult{}, err
 	}
@@ -219,7 +234,7 @@ func (b MavenBackend) Verify(ctx context.Context, root string, u Unit, result Un
 	if err != nil {
 		return Verification{}, err
 	}
-	after, err := parseMavenPOMDeps(afterRaw)
+	after, err := parseMavenPOMDepsWithAllowed(afterRaw, b.effectiveAllowedOrigins(u))
 	if err != nil {
 		return Verification{}, err
 	}
@@ -267,28 +282,41 @@ func mavenPURL(name, version string) (string, error) {
 	return packageurl.NewPackageURL(packageurl.TypeMaven, groupID, artifactID, version, nil, "").ToString(), nil
 }
 
-func checkMavenRepositories(doc mavenXMLDoc) error {
+func checkMavenRepositories(doc mavenXMLDoc, allowedOrigins []string) error {
 	for _, repo := range append(slices.Clone(doc.Repositories), doc.PluginRepositories...) {
 		u := strings.TrimRight(strings.TrimSpace(repo.URL), "/")
 		if u == "" {
 			continue
 		}
-		switch u {
-		case "https://repo.maven.apache.org/maven2", "https://repo1.maven.apache.org/maven2":
-			continue
-		default:
+		if len(allowedOrigins) == 0 {
+			switch u {
+			case "https://repo.maven.apache.org/maven2", "https://repo1.maven.apache.org/maven2":
+				continue
+			default:
+				return fmt.Errorf("custom Maven repository %q is unsupported for remediation", repo.URL)
+			}
+		}
+		norm, err := canonicalMavenRepoOrigin(u)
+		if err != nil {
 			return fmt.Errorf("custom Maven repository %q is unsupported for remediation", repo.URL)
+		}
+		if _, ok := resolveExactApprovedOrigin(norm, allowedOrigins); !ok {
+			return fmt.Errorf("custom Maven repository %s is not in the operator-approved allowlist", sanitizedURLLabel(u))
 		}
 	}
 	return nil
 }
 
 func parseMavenPOMDeps(data []byte) ([]depSpec, error) {
+	return parseMavenPOMDepsWithAllowed(data, nil)
+}
+
+func parseMavenPOMDepsWithAllowed(data []byte, allowedOrigins []string) ([]depSpec, error) {
 	var doc mavenXMLDoc
 	if err := xml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse pom.xml: %w", err)
 	}
-	if err := checkMavenRepositories(doc); err != nil {
+	if err := checkMavenRepositories(doc, allowedOrigins); err != nil {
 		return nil, err
 	}
 	props := make(map[string]string, len(doc.Properties.Entries))

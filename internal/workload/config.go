@@ -71,6 +71,7 @@ type Config struct {
 	Isolation, AcceptRisk         string
 	Deadline, PollInterval        time.Duration
 	MaxInputBytes, MaxOutputBytes int64
+	MaxConcurrent                 int
 	Resources                     Resources
 }
 
@@ -152,6 +153,12 @@ func (c Config) normalized() (Config, error) {
 	if c.MaxInputBytes < 1 || c.MaxInputBytes > MaxBodyBytes || c.MaxOutputBytes < 1 || c.MaxOutputBytes > MaxBodyBytes {
 		return c, errors.New("invalid workload transport bounds")
 	}
+	if c.MaxConcurrent == 0 {
+		c.MaxConcurrent = 1
+	}
+	if c.MaxConcurrent < 1 || c.MaxConcurrent > 16 {
+		return c, errors.New("workload max concurrency must be between 1 and 16")
+	}
 	if c.Resources == (Resources{}) {
 		c.Resources = DefaultResources()
 	}
@@ -217,6 +224,13 @@ func ConfigFromEnv() (Config, error) {
 			return c, errors.New("invalid workload deadline")
 		}
 		c.Deadline = time.Duration(n) * time.Second
+	}
+	if v := os.Getenv("HIBOU_WORKLOAD_MAX_CONCURRENT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 16 {
+			return c, errors.New("workload max concurrency must be between 1 and 16")
+		}
+		c.MaxConcurrent = n
 	}
 	return c.normalized()
 }

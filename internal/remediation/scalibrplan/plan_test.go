@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -700,3 +701,158 @@ func TestPlanPythonMixedCaseSkipPreservesPyYAML(t *testing.T) {
 		t.Fatalf("PyYAML was upgraded despite skip:\n%s", artifact.Patch)
 	}
 }
+
+func TestPlanMavenCustomRepoAndPythonIndexURLPreserved(t *testing.T) {
+	// Python requirements.txt with approved --index-url keeps the directive intact across scalibrplan.
+	whl100 := testWheelBytes(t, "fixture-dep", "1.0.0")
+	whl101 := testWheelBytes(t, "fixture-dep", "1.0.1")
+	pypiOrigin := "https://pypi.corp.internal/simple"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fixture-dep/":
+			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meta":     map[string]any{"api-version": "1.1"},
+				"name":     "fixture-dep",
+				"versions": []string{"1.0.0", "1.0.1"},
+				"files": []map[string]any{
+					{"filename": "fixture_dep-1.0.0-py3-none-any.whl", "url": srv.URL + "/files/fixture_dep-1.0.0-py3-none-any.whl", "yanked": false},
+					{"filename": "fixture_dep-1.0.1-py3-none-any.whl", "url": srv.URL + "/files/fixture_dep-1.0.1-py3-none-any.whl", "yanked": false},
+				},
+			})
+		case "/files/fixture_dep-1.0.0-py3-none-any.whl":
+			_, _ = w.Write(whl100)
+		case "/files/fixture_dep-1.0.1-py3-none-any.whl":
+			_, _ = w.Write(whl101)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pyRepo, pySHA := gitRepo(t, map[string]string{
+		"requirements.txt": "--index-url " + pypiOrigin + "\nfixture-dep==1.0.0\n",
+	})
+	priv := false
+	pyMatch := func(_ context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
+		out := make([]remediation.AdvisoryMatch, 0, len(purls))
+		for _, p := range purls {
+			entry := remediation.AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &priv}
+			if p == "pkg:pypi/fixture-dep@1.0.0" {
+				entry.Advisories = []remediation.MatchedAdvisory{{
+					CanonicalID: "GHSA-fix-idx",
+					Ranges:      []advisorydb.Range{{Ecosystem: "PyPI", Package: "fixture-dep", Introduced: "0", Fixed: "1.0.1"}},
+				}}
+			}
+			out = append(out, entry)
+		}
+		return out, nil
+	}
+	pyB := remediation.PythonBackend{
+		Match:          pyMatch,
+		Planner:        scalibrplan.PlanPythonManifest,
+		RegistryURL:    srv.URL,
+		HTTPClient:     srv.Client(),
+		AllowedOrigins: []string{pypiOrigin},
+	}
+	pyUnit, err := pyB.Prepare(t.Context(), pyRepo, pySHA, "requirements.txt", nil, "minor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pyUnit.RegistryOrigin = pypiOrigin
+	pyArt, pyFiles, err := (remediation.Engine{Backend: pyB}).GenerateWithFiles(t.Context(), remediation.Request{
+		Repository: pyRepo, BaseSHA: pySHA, Units: []remediation.Unit{pyUnit},
+	})
+	if err != nil {
+		t.Fatalf("Python generate with --index-url failed: %v", err)
+	}
+	if !strings.HasPrefix(string(pyFiles["requirements.txt"]), "--index-url "+pypiOrigin+"\n") {
+		t.Fatalf("--index-url line was dropped or rewritten: %s", pyFiles["requirements.txt"])
+	}
+	if err := remediation.VerifyManagedCandidate(t.Context(), pyRepo, remediation.ManagedInput{BaseSHA: pySHA, Units: []remediation.Unit{pyUnit}}, &remediation.ManagedResult{Artifact: pyArt, Files: pyFiles}, remediation.NPMBackend{Match: pyMatch}, false); err != nil {
+		t.Fatalf("VerifyManagedCandidate for Python --index-url failed: %v", err)
+	}
+
+	// Maven pom.xml with custom approved <repositories> routes through canonical repo.maven.apache.org without leaving approved host.
+	mavenOrigin := "https://nexus.corp.internal/repository/maven-public"
+	pom := `<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>demo</artifactId>
+  <version>1.0.0</version>
+  <repositories>
+    <repository><id>corp</id><url>` + mavenOrigin + `</url></repository>
+  </repositories>
+  <dependencies>
+    <dependency>
+      <groupId>com.example</groupId>
+      <artifactId>lib</artifactId>
+      <version>1.0.0</version>
+    </dependency>
+  </dependencies>
+</project>
+`
+	mvnRepo, mvnSHA := gitRepo(t, map[string]string{"pom.xml": pom})
+	mvnMatch := func(_ context.Context, purls []string) ([]remediation.AdvisoryMatch, error) {
+		out := make([]remediation.AdvisoryMatch, 0, len(purls))
+		for _, p := range purls {
+			entry := remediation.AdvisoryMatch{Purl: p, Supported: true, Decision: "allow", PrivateNamespace: &priv}
+			if p == "pkg:maven/com.example/lib@1.0.0" {
+				entry.Advisories = []remediation.MatchedAdvisory{{
+					CanonicalID: "GHSA-mvn-repo",
+					Ranges:      []advisorydb.Range{{Ecosystem: "Maven", Package: "com.example:lib", Introduced: "0", Fixed: "1.0.1"}},
+				}}
+			}
+			out = append(out, entry)
+		}
+		return out, nil
+	}
+	mvnTransport := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "repo.maven.apache.org" {
+			t.Fatalf("PlanMavenManifest left canonical broker host: %s", r.URL.String())
+		}
+		switch r.URL.Path {
+		case "/maven2/com/example/lib/maven-metadata.xml":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/xml"}},
+				Body:       io.NopCloser(strings.NewReader(`<metadata><groupId>com.example</groupId><artifactId>lib</artifactId><versioning><versions><version>1.0.0</version><version>1.0.1</version></versions></versioning></metadata>`)),
+			}, nil
+		case "/maven2/com/example/lib/1.0.0/lib-1.0.0.pom":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0.0</version></project>`))}, nil
+		case "/maven2/com/example/lib/1.0.1/lib-1.0.1.pom":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0.1</version></project>`))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(nil)}, nil
+		}
+	})}
+	mvnB := remediation.MavenBackend{
+		Match:          mvnMatch,
+		Planner:        scalibrplan.PlanMavenManifest,
+		RegistryURL:    "https://repo.maven.apache.org/maven2",
+		HTTPClient:     mvnTransport,
+		AllowedOrigins: []string{mavenOrigin},
+	}
+	mvnUnit, err := mvnB.Prepare(t.Context(), mvnRepo, mvnSHA, "pom.xml", nil, "minor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mvnUnit.RegistryOrigin = mavenOrigin
+	mvnArt, mvnFiles, err := (remediation.Engine{Backend: mvnB}).GenerateWithFiles(t.Context(), remediation.Request{
+		Repository: mvnRepo, BaseSHA: mvnSHA, Units: []remediation.Unit{mvnUnit},
+	})
+	if err != nil {
+		t.Fatalf("Maven generate with custom repository failed: %v", err)
+	}
+	if !strings.Contains(string(mvnFiles["pom.xml"]), mavenOrigin) {
+		t.Fatalf("Maven <repository> URL was lost: %s", mvnFiles["pom.xml"])
+	}
+	if err := remediation.VerifyManagedCandidate(t.Context(), mvnRepo, remediation.ManagedInput{BaseSHA: mvnSHA, Units: []remediation.Unit{mvnUnit}}, &remediation.ManagedResult{Artifact: mvnArt, Files: mvnFiles}, remediation.NPMBackend{Match: mvnMatch}, false); err != nil {
+		t.Fatalf("VerifyManagedCandidate for Maven custom repo failed: %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

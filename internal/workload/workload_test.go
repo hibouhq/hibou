@@ -732,6 +732,22 @@ func TestConfigFromEnvProfilesPullSecretsAndResources(t *testing.T) {
 	if c.Deadline != 9*time.Minute || c.Resources != (Resources{"500m", "4", "1Gi", "4Gi", "2Gi", "4Gi"}) {
 		t.Fatalf("environment overrides not honored: %#v", c)
 	}
+	if c.MaxConcurrent != 1 {
+		t.Fatalf("default MaxConcurrent = %d, want 1", c.MaxConcurrent)
+	}
+	t.Setenv("HIBOU_WORKLOAD_MAX_CONCURRENT", "4")
+	if withConc, err := ConfigFromEnv(); err != nil || withConc.MaxConcurrent != 4 {
+		t.Fatalf("HIBOU_WORKLOAD_MAX_CONCURRENT=4 not honored: %+v %v", withConc, err)
+	} else if r, rErr := NewRunner(withConc, f.client, f.broker); rErr != nil || r.MaxConcurrent() != 4 {
+		t.Fatalf("Runner.MaxConcurrent() failed: %v %v", r, rErr)
+	}
+	for _, bad := range []string{"0", "17", "bad"} {
+		t.Setenv("HIBOU_WORKLOAD_MAX_CONCURRENT", bad)
+		if _, err := ConfigFromEnv(); err == nil {
+			t.Fatalf("invalid HIBOU_WORKLOAD_MAX_CONCURRENT %q accepted", bad)
+		}
+	}
+	t.Setenv("HIBOU_WORKLOAD_MAX_CONCURRENT", "")
 	if len(c.ImagePullSecrets) != 2 || c.ImagePullSecrets[0] != "internal-oci-auth" || c.ImagePullSecrets[1] != "secondary.oci" {
 		t.Fatal("image pull-reference environment not honored")
 	}

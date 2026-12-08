@@ -50,15 +50,28 @@
 {{- end -}}
 {{- end -}}
 
+{{- define "hibou.managedRegistries" -}}
+{{- $out := list -}}
+{{- $includeFiles := .includeFiles -}}
+{{- range (dig "registries" (list) .root.Values.managedRemediation) -}}
+{{- $item := dict "id" .id "type" .type "url" .url -}}
+{{- if and $includeFiles (dig "caEnabled" false .) -}}
+{{- $_ := set $item "caFile" (printf "/etc/hibou/registries/%s/ca.crt" .id) -}}
+{{- end -}}
+{{- if and $includeFiles (dig "tokenEnabled" false .) -}}
+{{- $_ := set $item "tokenFile" (printf "/etc/hibou/registries/%s/token" .id) -}}
+{{- end -}}
+{{- $out = append $out $item -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
 {{- define "hibou.workloadIsolation" -}}
 {{- $isolation := default dict .Values.workload.isolation -}}
 {{- default "userNamespace" $isolation.mode -}}
 {{- end -}}
 
 {{- define "hibou.validateWorkload" -}}
-{{- if or (hasKey .Values.workload "image") (hasKey .Values.workload "enabled") (hasKey .Values.managedRemediation "profile") -}}
-{{- fail "workload.image, workload.enabled and managedRemediation.profile are retired; enable via managedRemediation.enabled and managedRemediation.profiles" -}}
-{{- end -}}
 {{- $ids := dict -}}
 {{- range .Values.managedRemediation.profiles -}}
 {{- if or (not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" .id)) (hasKey $ids .id) -}}
@@ -96,16 +109,97 @@
 {{- if or (eq (len .Values.managedRemediation.profiles) 0) (gt (len .Values.managedRemediation.profiles) 32) -}}
 {{- fail "managedRemediation.profiles requires one to 32 approved toolchain profiles" -}}
 {{- end -}}
+{{- $hasAnyNPMProfile := false -}}
 {{- range .Values.managedRemediation.profiles -}}
 {{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$" .image) -}}
 {{- fail "managedRemediation.profiles images must be pinned by sha256 digest" -}}
 {{- end -}}
-{{- if or (not .npmPath) (not .nodePath) (not .toolPath) (not .npmVersion) (not .nodeVersion) -}}
-{{- fail "managedRemediation.profiles requires explicit paths and exact preinstalled tool versions" -}}
+{{- $hasAnyNPM := or (ne (default "" .npmPath) "") (ne (default "" .nodePath) "") (ne (default "" .toolPath) "") (ne (default "" .npmVersion) "") (ne (default "" .nodeVersion) "") -}}
+{{- $hasAllNPM := and (ne (default "" .npmPath) "") (ne (default "" .nodePath) "") (ne (default "" .toolPath) "") (ne (default "" .npmVersion) "") (ne (default "" .nodeVersion) "") -}}
+{{- if and $hasAnyNPM (not $hasAllNPM) -}}
+{{- fail "managedRemediation.profiles must either omit all Node/npm fields (base profile) or specify all of npmPath, npmVersion, nodePath, nodeVersion and toolPath" -}}
+{{- end -}}
+{{- if $hasAllNPM -}}
+{{- $hasAnyNPMProfile = true -}}
 {{- end -}}
 {{- end -}}
-{{- if not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" .Values.managedRemediation.registry.url) -}}
-{{- fail "managedRemediation.registry.url must identify the approved HTTPS npm mirror" -}}
+{{- $allowPublic := dig "allowPublicRegistries" false .Values.managedRemediation -}}
+{{- $regIDs := dict -}}
+{{- $regURLs := dict -}}
+{{- $hasNPMRegistry := false -}}
+{{- $hasMavenRegistry := false -}}
+{{- $hasPyPIRegistry := false -}}
+{{- range (dig "registries" (list) .Values.managedRemediation) -}}
+{{- if or (not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" .id)) (hasKey $regIDs .id) -}}
+{{- fail (printf "managedRemediation.registries requires unique valid IDs (%q)" .id) -}}
+{{- end -}}
+{{- if not (has .type (list "npm" "maven" "pypi")) -}}
+{{- fail (printf "managedRemediation.registries[%q].type must be npm, maven, or pypi" .id) -}}
+{{- end -}}
+{{- if or (not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" .url)) (contains "/../" .url) (hasSuffix "/.." .url) -}}
+{{- fail (printf "managedRemediation.registries[%q].url must be a clean HTTPS URL without credentials, query or fragment" .id) -}}
+{{- end -}}
+{{- $lowerURL := trimSuffix "/" (lower .url) -}}
+{{- $normURL := $lowerURL -}}
+{{- $isPublic := false -}}
+{{- if eq .type "npm" -}}
+{{- $hasNPMRegistry = true -}}
+{{- if regexMatch "^https://registry\\.npmjs\\.org(:[0-9]+)?(/|$)" $lowerURL -}}
+{{- if not $allowPublic -}}
+{{- fail "managedRemediation.registries cannot target public registry.npmjs.org unless managedRemediation.allowPublicRegistries is true" -}}
+{{- end -}}
+{{- if not (regexMatch "^https://registry\\.npmjs\\.org(:443)?$" $lowerURL) -}}
+{{- fail "public registry.npmjs.org URL cannot include a custom port or path" -}}
+{{- end -}}
+{{- $normURL = "https://registry.npmjs.org" -}}
+{{- $isPublic = true -}}
+{{- end -}}
+{{- else if eq .type "maven" -}}
+{{- $hasMavenRegistry = true -}}
+{{- if regexMatch "^https://(repo|repo1)\\.maven\\.apache\\.org(:[0-9]+)?(/|$)" $lowerURL -}}
+{{- if not $allowPublic -}}
+{{- fail "managedRemediation.registries cannot target public Maven Central unless managedRemediation.allowPublicRegistries is true" -}}
+{{- end -}}
+{{- if not (regexMatch "^https://(repo|repo1)\\.maven\\.apache\\.org(:443)?/maven2$" $lowerURL) -}}
+{{- fail "public Maven Central URL must target https://repo.maven.apache.org/maven2 without custom port or extra path" -}}
+{{- end -}}
+{{- $normURL = "https://repo.maven.apache.org/maven2" -}}
+{{- $isPublic = true -}}
+{{- end -}}
+{{- else if eq .type "pypi" -}}
+{{- $hasPyPIRegistry = true -}}
+{{- if regexMatch "^https://files\\.pythonhosted\\.org(:[0-9]+)?(/|$)" $lowerURL -}}
+{{- fail "files.pythonhosted.org is a file host, not a PyPI Simple index URL" -}}
+{{- end -}}
+{{- if regexMatch "^https://pypi\\.org(:[0-9]+)?(/|$)" $lowerURL -}}
+{{- if not $allowPublic -}}
+{{- fail "managedRemediation.registries cannot target public pypi.org unless managedRemediation.allowPublicRegistries is true" -}}
+{{- end -}}
+{{- if not (regexMatch "^https://pypi\\.org(:443)?/simple$" $lowerURL) -}}
+{{- fail "public pypi.org URL must target https://pypi.org/simple without custom port or extra path" -}}
+{{- end -}}
+{{- $normURL = "https://pypi.org/simple" -}}
+{{- $isPublic = true -}}
+{{- end -}}
+{{- end -}}
+{{- if and (has .id (list "public-npm" "public-maven" "public-pypi")) (not $isPublic) -}}
+{{- fail (printf "managedRemediation.registries[%q].id is reserved for canonical public registries" .id) -}}
+{{- end -}}
+{{- $typeKey := printf "%s:%s" .type $normURL -}}
+{{- if hasKey $regURLs $typeKey -}}
+{{- fail (printf "duplicate managedRemediation.registries URL %q for %s" .url .type) -}}
+{{- end -}}
+{{- $_ := set $regIDs .id true -}}
+{{- $_ := set $regURLs $typeKey true -}}
+{{- if and (or (dig "tokenEnabled" false .) (dig "caEnabled" false .)) (not (dig "existingSecret" "" .)) -}}
+{{- fail (printf "managedRemediation.registries[%q].existingSecret is required for token/CA file mounts" .id) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $allowPublic) (not (or (and $hasAnyNPMProfile $hasNPMRegistry) $hasMavenRegistry $hasPyPIRegistry)) -}}
+{{- if not $hasAnyNPMProfile -}}
+{{- fail "managedRemediation requires at least one Node/npm profile or an approved Maven/PyPI registry when allowPublicRegistries is false" -}}
+{{- end -}}
+{{- fail "managedRemediation requires at least one approved registry in managedRemediation.registries when allowPublicRegistries is false" -}}
 {{- end -}}
 {{- if and (eq (include "hibou.artifactBackend" .) "filesystem") (ne (include "hibou.artifactFilesystemPersistenceIsRWX" .) "true") -}}
 {{- fail "managed workloads require shared artifact storage: use bundled/external S3 or artifact.filesystem.persistence.enabled=true with accessMode=ReadWriteMany; controller-local filesystem and RWO are unsupported" -}}
@@ -115,12 +209,6 @@
 {{- if or (not (hasPrefix "/" $artifactPath)) (eq $artifactPath "/") (eq $artifactPath "/scratch") (hasPrefix "/etc/hibou" $artifactPath) (contains "/../" $artifactPath) (hasSuffix "/.." $artifactPath) -}}
 {{- fail "shared artifact filesystem path must be an absolute non-root directory that does not shadow controller scratch/TLS/credential mounts" -}}
 {{- end -}}
-{{- end -}}
-{{- if and (or .Values.managedRemediation.registry.tokenEnabled .Values.managedRemediation.registry.caEnabled) (not .Values.managedRemediation.registry.existingSecret) -}}
-{{- fail "managedRemediation.registry.existingSecret is required for token/CA file mounts" -}}
-{{- end -}}
-{{- if or (and .Values.managedRemediation.registry.tokenEnabled (not .Values.managedRemediation.registry.tokenKey)) (and .Values.managedRemediation.registry.caEnabled (not .Values.managedRemediation.registry.caKey)) -}}
-{{- fail "enabled registry token/CA mounts require nonempty tokenKey/caKey" -}}
 {{- end -}}
 {{- if and .Values.workload.runtimeClassName (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .Values.workload.runtimeClassName)) -}}
 {{- fail "workload.runtimeClassName must be a DNS label" -}}
@@ -142,6 +230,10 @@
 {{- end -}}
 {{- if or (lt (int .Values.workload.quota.jobs) 1) (gt (int .Values.workload.quota.jobs) 100) (lt (int .Values.workload.quota.pods) 1) (gt (int .Values.workload.quota.pods) 100) -}}
 {{- fail "workload quota jobs/pods must be between 1 and 100" -}}
+{{- end -}}
+{{- $maxConc := int (dig "maxConcurrent" 1 .Values.workload.controller) -}}
+{{- if or (lt $maxConc 1) (gt $maxConc 16) (gt $maxConc (int .Values.workload.quota.jobs)) (gt $maxConc (int .Values.workload.quota.pods)) -}}
+{{- fail "workload.controller.maxConcurrent must be between 1 and 16 and not exceed workload.quota.jobs/pods" -}}
 {{- end -}}
 {{- if and .Values.workload.dns.enabled (or (not .Values.workload.dns.namespace) (not .Values.workload.dns.podSelector)) -}}
 {{- fail "workload DNS requires both namespace and nonempty podSelector" -}}

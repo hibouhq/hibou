@@ -373,14 +373,17 @@ PY
   local profiles_json_escaped
   profiles_json_escaped="${profiles_json//\'/\'\\\'\'}"
 
+  local registries_json_escaped
+  registries_json_escaped="$(python3 -c 'import json,sys; print(json.dumps([{"id":"dev-npm","type":"npm","url":"https://127.0.0.1:18443","caFile":sys.argv[1]}], separators=(",", ":")))' "$workspace_dir/tmp/dev/remediation-tls/mirror-ca.pem")"
+  registries_json_escaped="${registries_json_escaped//\'/\'\\\'\'}"
+
   (
     umask 077
     cat >> "$env_file" <<REM_EOF
 
 # Local managed remediation (zero-mock subprocess runner + loopback npm mirror)
 HIBOU_REMEDIATION_ENABLED=true
-HIBOU_REMEDIATION_NPM_REGISTRY=https://127.0.0.1:18443
-HIBOU_REMEDIATION_REGISTRY_CA_FILE="$workspace_dir/tmp/dev/remediation-tls/mirror-ca.pem"
+HIBOU_REMEDIATION_REGISTRIES='$registries_json_escaped'
 HIBOU_REMEDIATION_PROFILES='$profiles_json_escaped'
 HIBOU_REMEDIATION_MAINTENANCE_BRANCH_ALLOWLIST=release/*,support/*
 HIBOU_WORKLOAD_RUNNER=local

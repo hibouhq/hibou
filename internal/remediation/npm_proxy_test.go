@@ -457,4 +457,32 @@ func TestManagedBrokerHandlerGatesPublicRegistriesAndPrivateNamespaces(t *testin
 	if recPy.Code != http.StatusNotFound {
 		t.Fatalf("expected /pypi/ not mounted on maven-only attempt, got %d", recPy.Code)
 	}
+
+	// Non-npm broker works without an npm upstream client when AllowPublicRegistries is true.
+	mavenOnly, closeMavenOnly, err := ManagedBrokerHandlerWithOptions(t.Context(), match, nil, ManagedBrokerOptions{
+		Managers:              []string{"maven"},
+		AllowPublicRegistries: true,
+	})
+	if err != nil {
+		t.Fatalf("maven-only broker without npm client failed: %v", err)
+	}
+	defer func() { _ = closeMavenOnly() }()
+	recReg := httptest.NewRecorder()
+	mavenOnly.ServeHTTP(recReg, httptest.NewRequest(http.MethodGet, "/registry/express", nil))
+	if recReg.Code != http.StatusNotFound {
+		t.Fatalf("expected /registry/ disabled on maven-only attempt, got %d", recReg.Code)
+	}
+
+	// NewNPMMirrorClient permits registry.npmjs.org only when AllowPublic is true, without custom paths.
+	if _, err := NewNPMMirrorClient(NPMMirrorConfig{URL: "https://registry.npmjs.org"}); err == nil {
+		t.Fatal("expected NewNPMMirrorClient to reject registry.npmjs.org when AllowPublic=false")
+	}
+	if _, err := NewNPMMirrorClient(NPMMirrorConfig{URL: "https://registry.npmjs.org/subpath", AllowPublic: true}); err == nil {
+		t.Fatal("expected NewNPMMirrorClient to reject registry.npmjs.org subpath even when AllowPublic=true")
+	}
+	pubClient, err := NewNPMMirrorClient(NPMMirrorConfig{URL: "https://registry.npmjs.org", AllowPublic: true})
+	if err != nil {
+		t.Fatalf("expected NewNPMMirrorClient to accept registry.npmjs.org when AllowPublic=true: %v", err)
+	}
+	pubClient.CloseIdleConnections()
 }
