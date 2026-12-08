@@ -13926,6 +13926,9 @@ const docTemplate = `{
                 "manifest": {
                     "type": "string"
                 },
+                "registry_origin": {
+                    "type": "string"
+                },
                 "required_files": {
                     "type": "array",
                     "items": {
@@ -14482,6 +14485,20 @@ const docTemplate = `{
                 }
             }
         },
+        "scorecard.Check": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "integer"
+                }
+            }
+        },
         "server.ManagedMaintenanceCreateRequest": {
             "type": "object",
             "properties": {
@@ -14589,6 +14606,12 @@ const docTemplate = `{
         "server.ManagedRemediationCapabilitiesResponse": {
             "type": "object",
             "properties": {
+                "approved_registries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/server.ManagedRemediationRegistryInfo"
+                    }
+                },
                 "available": {
                     "type": "boolean"
                 },
@@ -14707,6 +14730,12 @@ const docTemplate = `{
                 "expected_head_sha": {
                     "type": "string"
                 },
+                "fallback_registries": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "maintenance_target": {
                     "type": "boolean"
                 },
@@ -14721,6 +14750,20 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "server.ManagedRemediationRegistryInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
                 }
             }
         },
@@ -15242,7 +15285,13 @@ const docTemplate = `{
                 "recommended_version": {
                     "type": "string"
                 },
+                "scorecard": {
+                    "$ref": "#/definitions/server.scorecardSummaryResponse"
+                },
                 "source": {
+                    "type": "string"
+                },
+                "source_repo": {
                     "type": "string"
                 },
                 "unpublished": {
@@ -18379,6 +18428,38 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.scorecardSummaryResponse": {
+            "type": "object",
+            "properties": {
+                "checks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/scorecard.Check"
+                    }
+                },
+                "fetched_at": {
+                    "type": "string"
+                },
+                "project_key": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "scorecard_version": {
+                    "type": "string"
+                },
+                "scored_at": {
+                    "type": "string"
+                },
+                "scored_commit": {
+                    "type": "string"
+                },
+                "status": {
                     "type": "string"
                 }
             }

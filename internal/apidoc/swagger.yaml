@@ -856,6 +856,8 @@ definitions:
         type: string
       manifest:
         type: string
+      registry_origin:
+        type: string
       required_files:
         items:
           type: string
@@ -1225,6 +1227,15 @@ definitions:
       state:
         type: string
     type: object
+  scorecard.Check:
+    properties:
+      name:
+        type: string
+      reason:
+        type: string
+      score:
+        type: integer
+    type: object
   server.ManagedMaintenanceCreateRequest:
     properties:
       mapping_id:
@@ -1295,6 +1306,10 @@ definitions:
     type: object
   server.ManagedRemediationCapabilitiesResponse:
     properties:
+      approved_registries:
+        items:
+          $ref: '#/definitions/server.ManagedRemediationRegistryInfo'
+        type: array
       available:
         type: boolean
       can_consent:
@@ -1375,6 +1390,10 @@ definitions:
     properties:
       expected_head_sha:
         type: string
+      fallback_registries:
+        additionalProperties:
+          type: string
+        type: object
       maintenance_target:
         type: boolean
       release_id:
@@ -1385,6 +1404,15 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  server.ManagedRemediationRegistryInfo:
+    properties:
+      id:
+        type: string
+      type:
+        type: string
+      url:
+        type: string
     type: object
   server.ManagedRemediationResultResponse:
     properties:
@@ -1749,7 +1777,11 @@ definitions:
         type: string
       recommended_version:
         type: string
+      scorecard:
+        $ref: '#/definitions/server.scorecardSummaryResponse'
       source:
+        type: string
+      source_repo:
         type: string
       unpublished:
         type: boolean
@@ -3956,6 +3988,27 @@ definitions:
       path:
         type: string
       reason:
+        type: string
+    type: object
+  server.scorecardSummaryResponse:
+    properties:
+      checks:
+        items:
+          $ref: '#/definitions/scorecard.Check'
+        type: array
+      fetched_at:
+        type: string
+      project_key:
+        type: string
+      score:
+        type: number
+      scorecard_version:
+        type: string
+      scored_at:
+        type: string
+      scored_commit:
+        type: string
+      status:
         type: string
     type: object
   server.searchPreset:
