@@ -154,10 +154,17 @@ hibou:
   secretScan:
     enabled: false
     onPush: true
-    # -- Detection engines, executed in order; duplicate findings dedup by fingerprint. betterleaks adds live credential verification and can also prove a credential dead (invalid/revoked), which demotes its severity. NOTE: "trufflehog" is accepted but currently ignored by the server — it needs a shell in the runtime image, which we deliberately do not ship.
+    # -- Detection engine (`kingfisher`, Apache-2.0). Bulk monorepo baseline workers should size memory limits to 3–4 GiB (ADR-063).
     providers:
-      - gitleaks
-      - betterleaks
+      - kingfisher
+    # -- Kingfisher scanner threads (-j). Defaults to 4.
+    kingfisherJobs: 4
+    # -- Run live validation during automated scans (false keeps baseline/push scans offline; validate on-demand instead).
+    validateOnScan: false
+    # -- Concurrent baseline full scans per worker replica.
+    bulkMaxConcurrency: 1
+    # -- Concurrent interactive push-delta scans per worker replica.
+    interactiveMaxConcurrency: 2
     # -- Skip and warn above this repository size. Empty uses the app default (2048).
     maxRepoMB: ""
     # -- Per-job scan timeout. Empty uses the app default (5m).

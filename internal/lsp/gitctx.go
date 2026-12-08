@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -43,6 +44,23 @@ func findRepoRoot(ctx context.Context, dir string) (string, error) {
 
 func (g git) head(ctx context.Context) (string, error) {
 	return g.output(ctx, "rev-parse", "HEAD")
+}
+
+// isLinkedWorktree reports whether g.root is a secondary linked git worktree
+// (its git-dir differs from git-common-dir).
+func (g git) isLinkedWorktree(ctx context.Context) bool {
+	gd, err1 := g.output(ctx, "rev-parse", "--git-dir")
+	gcd, err2 := g.output(ctx, "rev-parse", "--git-common-dir")
+	if err1 != nil || err2 != nil || gd == "" || gcd == "" {
+		return false
+	}
+	abs := func(p string) string {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(g.root, p)
+		}
+		return filepath.Clean(p)
+	}
+	return abs(gd) != abs(gcd)
 }
 
 // branch returns the checked-out branch, or "" on a detached HEAD.

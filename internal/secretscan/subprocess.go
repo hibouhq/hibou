@@ -14,11 +14,11 @@ import (
 	"github.com/hibouhq/hibou/internal/gitexec"
 )
 
-// Subprocesses (git, gitleaks, trufflehog, betterleaks) parse attacker-
-// controlled repositories. They get an explicit, minimal environment so the
-// server's HIBOU_* secrets (database DSN, forge App private key, session
-// keys…) never reach them, and the forge token reaches only git, through the
-// environment rather than argv or .git/config.
+// Subprocesses (git, kingfisher) parse attacker-controlled repositories.
+// They get an explicit, minimal environment so the server's HIBOU_* secrets
+// (database DSN, forge App private key, session keys…) never reach them, and
+// the forge token reaches only git, through the environment rather than argv
+// or .git/config.
 
 // scannerEnv builds the environment for a scanner subprocess. home must be a
 // directory Hibou created (never the cloned repository). extra entries are

@@ -42,15 +42,34 @@ func NewScanner(providers []SecretScanProvider, store ScanStore, bus eventPublis
 	}
 }
 
+// Kingfisher returns the configured KingfisherProvider, if active.
+func (s *Scanner) Kingfisher() *KingfisherProvider {
+	if s == nil {
+		return nil
+	}
+	for _, p := range s.providers {
+		if kf, ok := p.(*KingfisherProvider); ok {
+			return kf
+		}
+	}
+	return nil
+}
+
 // allBranches distinguishes a whole-repo baseline (enrolment, manual rescan)
-// from a branch-scoped full scan (a new branch's first push).
+// from a branch-scoped scan (a new branch's first push).
 func (s *Scanner) RunFullScan(ctx context.Context, repoID, snapshotID uuid.UUID, cloneURL, branch, authToken string, allBranches bool) (int, error) {
+	return s.RunFullScanWithDefaultBranch(ctx, repoID, snapshotID, cloneURL, branch, "", authToken, allBranches)
+}
+
+func (s *Scanner) RunFullScanWithDefaultBranch(ctx context.Context, repoID, snapshotID uuid.UUID, cloneURL, branch, defaultBranch, authToken string, allBranches bool) (int, error) {
 	findings, err := s.collectRepoFindings(ctx, ScanRepoOptions{
-		CloneURL:    cloneURL,
-		Branch:      branch,
-		AuthToken:   authToken,
-		TempDir:     s.tempDir,
-		AllBranches: allBranches,
+		RepoKey:       repoID.String(),
+		CloneURL:      cloneURL,
+		Branch:        branch,
+		DefaultBranch: defaultBranch,
+		AuthToken:     authToken,
+		TempDir:       s.tempDir,
+		AllBranches:   allBranches,
 	})
 	if err != nil {
 		s.publishFailure(ctx, repoID, snapshotID, err)
@@ -73,6 +92,7 @@ func (s *Scanner) RunIncrementalScan(ctx context.Context, repoID, snapshotID uui
 	mode := "incremental"
 	source := "incremental_scan"
 	findings, err := s.collectDiffFindings(ctx, ScanDiffOptions{
+		RepoKey:    repoID.String(),
 		CloneURL:   cloneURL,
 		Branch:     branch,
 		FromCommit: fromCommit,
@@ -81,10 +101,6 @@ func (s *Scanner) RunIncrementalScan(ctx context.Context, repoID, snapshotID uui
 		TempDir:    s.tempDir,
 	})
 	if errors.Is(err, ErrBaseCommitUnreachable) {
-		// The diff base was rewritten away (force-push): there is no history
-		// to diff against, so only scanning the whole branch is correct —
-		// an incremental against unknown history would miss rewritten leaks.
-		// Loud on purpose: a repo doing this every run has a config problem.
 		s.log.Warn().
 			Str("repo_id", repoID.String()).
 			Str("from_commit", fromCommit).
@@ -93,6 +109,7 @@ func (s *Scanner) RunIncrementalScan(ctx context.Context, repoID, snapshotID uui
 		mode = "incremental_fallback_full"
 		source = "full_scan"
 		findings, err = s.collectRepoFindings(ctx, ScanRepoOptions{
+			RepoKey:   repoID.String(),
 			CloneURL:  cloneURL,
 			Branch:    branch,
 			AuthToken: authToken,
@@ -164,10 +181,12 @@ func (s *Scanner) collectDiffFindings(ctx context.Context, opts ScanDiffOptions)
 			providerFindings, err = provider.ScanDiff(ctx, opts)
 		case capabilities.FullScan:
 			providerFindings, err = provider.ScanRepo(ctx, ScanRepoOptions{
-				CloneURL:  opts.CloneURL,
-				Branch:    opts.Branch,
-				AuthToken: opts.AuthToken,
-				TempDir:   opts.TempDir,
+				RepoKey:       opts.RepoKey,
+				CloneURL:      opts.CloneURL,
+				Branch:        opts.Branch,
+				DefaultBranch: opts.DefaultBranch,
+				AuthToken:     opts.AuthToken,
+				TempDir:       opts.TempDir,
 			})
 		default:
 			continue

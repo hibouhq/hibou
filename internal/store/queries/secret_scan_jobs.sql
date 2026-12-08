@@ -61,12 +61,13 @@ candidate AS (
 				)
 			)
 		)
+		AND (sqlc.arg(mode_filter)::text = '' OR j.mode = sqlc.arg(mode_filter)::text)
 		AND j.attempts < sqlc.arg(max_attempts)
 		AND (
 			j.claim_expires_at IS NULL
 			OR j.claim_expires_at < NOW()
 		)
-	ORDER BY ols.last_started_at ASC NULLS FIRST, j.created_at ASC, j.id ASC
+	ORDER BY CASE WHEN j.mode = 'incremental' THEN 0 ELSE 1 END ASC, ols.last_started_at ASC NULLS FIRST, j.created_at ASC, j.id ASC
 	FOR UPDATE OF j SKIP LOCKED
 	LIMIT 1
 )

@@ -815,3 +815,192 @@ func TestWebUITriageReachesTheEditorWithoutANewScan(t *testing.T) {
 		}
 	}
 }
+
+func TestWorktreeFilteringAndLinkedWorktreeDetection(t *testing.T) {
+	t.Parallel()
+
+	for _, p := range []string{
+		"/repo/.claude/worktrees/feat-1",
+		"/repo/.worktrees/agent-a",
+		"/repo/.kilo/worktrees/k1",
+		"/repo/.cursor/worktrees/c1",
+	} {
+		if !isEphemeralWorktreePath(p) {
+			t.Errorf("isEphemeralWorktreePath(%q) = false, want true", p)
+		}
+	}
+	if isEphemeralWorktreePath("/repo/services/payments") {
+		t.Error("normal nested dir flagged as ephemeral worktree")
+	}
+
+	mainRepo := t.TempDir()
+	gitCmd(t, mainRepo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(mainRepo, "a.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, mainRepo, "add", "a.go")
+	gitCmd(t, mainRepo, "commit", "-q", "-m", "init")
+
+	if (git{root: mainRepo}).isLinkedWorktree(context.Background()) {
+		t.Fatal("primary repo must not be flagged as linked worktree")
+	}
+
+	wtDir := filepath.Join(t.TempDir(), "wt-branch")
+	gitCmd(t, mainRepo, "worktree", "add", "-q", wtDir, "-b", "feat/wt")
+	if !(git{root: wtDir}).isLinkedWorktree(context.Background()) {
+		t.Fatal("linked git worktree must be detected via git-dir vs git-common-dir")
+	}
+}
+
+func TestOfflineLocalFindingsFallbackAndDeduplication(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	s := &Server{
+		docs:       map[string]*document{},
+		workspaces: map[string]*workspace{},
+		rootOfDir:  map[string]string{},
+		opts:       Options{Mode: "connected"},
+	}
+	ws := newWorkspace(s, repo)
+	ws.state = stateSignedOut
+	ws.setLocalStatus(&localEngineStatus{
+		State:     "ready",
+		Engine:    "fouine",
+		RuleCount: 42,
+		Counts:    map[string]int{"high": 2},
+	})
+	ws.setLocalFindings([]panelFinding{
+		{
+			Fingerprint: "fp-local-1",
+			Root:        repo,
+			Title:       "SQL injection via user input",
+			Severity:    "high",
+			Status:      "detected",
+			Type:        "sast",
+			Category:    "sast",
+			Rule:        "go.sqli.1",
+			RuleID:      "go.sqli.1",
+			Path:        "app/db.go",
+			URI:         pathToURI(filepath.Join(repo, "app/db.go")),
+			Range:       lspRange{Start: position{Line: 10}, End: position{Line: 10, Character: 20}},
+		},
+		{
+			Fingerprint: "fp-local-2",
+			Root:        repo,
+			Title:       "AWS Access Key ID",
+			Severity:    "high",
+			Status:      "detected",
+			Type:        "secret",
+			Category:    "secret",
+			Rule:        "kingfisher.aws.1",
+			RuleID:      "kingfisher.aws.1",
+			Path:        ".env",
+			URI:         pathToURI(filepath.Join(repo, ".env")),
+			Range:       lspRange{Start: position{Line: 2}, End: position{Line: 2, Character: 30}},
+		},
+	})
+	s.workspaces[repo] = ws
+
+	// While signed out, status exposes local counts and findingsFor returns local findings.
+	st := ws.status()
+	if st.Counts["high"] != 2 || st.Local == nil || st.Local.RuleCount != 42 {
+		t.Fatalf("signedOut status should retain local fallback counts: %+v", st)
+	}
+	offlineRes := s.findingsFor(context.Background(), findingsParams{Root: repo})
+	if len(offlineRes.Findings) != 2 {
+		t.Fatalf("offline findings = %d, want 2: %+v", len(offlineRes.Findings), offlineRes.Findings)
+	}
+	if offlineRes.Findings[0].Provenance != "local" {
+		t.Errorf("expected local provenance, got %+v", offlineRes.Findings[0])
+	}
+
+	// Once ready with matching server finding within +-3 lines, server copy wins and deduplicates.
+	ws.mu.Lock()
+	ws.state = stateReady
+	ws.repo = &repoRef{Provider: "github", Org: "acme", Repo: "app"}
+	ws.snapshot = &pickedSnapshot{ID: "snap-1", Commit: "abc123"}
+	ws.findings = []apiFinding{
+		{
+			ID:                     "v1",
+			Fingerprint:            "fp-server-1",
+			Title:                  "SQL injection (server confirmed)",
+			Severity:               "high",
+			Status:                 "detected",
+			Type:                   "sast",
+			ScannerName:            "fouine",
+			PrimaryIdentifierKind:  "rule",
+			PrimaryIdentifierValue: "go.sqli.1",
+			FilePath:               "app/db.go",
+			StartLine:              12, // 0-based 11 (within +-3 of local 10)
+			EndLine:                12,
+		},
+	}
+	ws.mu.Unlock()
+
+	merged := s.findingsFor(context.Background(), findingsParams{Root: repo})
+	if len(merged.Findings) != 2 {
+		t.Fatalf("merged findings = %d, want 2 (1 server deduped + 1 unique local): %+v", len(merged.Findings), merged.Findings)
+	}
+	byRule := map[string]panelFinding{}
+	for _, f := range merged.Findings {
+		byRule[f.RuleID] = f
+	}
+	if byRule["go.sqli.1"].Provenance != "server" || byRule["kingfisher.aws.1"].Provenance != "local" {
+		t.Fatalf("unexpected provenance after dedup: %+v", byRule)
+	}
+}
+
+func TestPresetSaveDeleteAndCapabilities(t *testing.T) {
+	t.Parallel()
+
+	var deletedID string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users/me/search-presets":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"id": "p1", "name": "Crit", "query": "severity:critical"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/users/me/search-presets":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"id": "p2", "name": body["name"], "query": body["query"]},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/users/me/search-presets/p2":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"id": "p2", "name": body["name"], "query": body["query"]},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/users/me/search-presets/"):
+			deletedID = strings.TrimPrefix(r.URL.Path, "/api/v1/users/me/search-presets/")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+
+	s := &Server{server: api.URL, token: "hb_tok", cfg: Config{Version: "test"}}
+	list, err := s.presets(context.Background())
+	if err != nil || len(list.Presets) != 1 || list.Presets[0].Scope != "user" || !list.Presets[0].Editable {
+		t.Fatalf("presets = %+v, err=%v", list, err)
+	}
+	created, err := s.presetSave(context.Background(), presetSaveParams{Name: "Secrets", Query: "type:secret"})
+	if err != nil {
+		t.Fatalf("presetSave create: %v", err)
+	}
+	if p, _ := created["preset"].(apiSearchPreset); p.ID != "p2" || p.Scope != "user" || !p.Editable {
+		t.Fatalf("unexpected created preset: %+v", created)
+	}
+	if _, err := s.presetSave(context.Background(), presetSaveParams{ID: "p2", Name: "All Secrets", Query: "type:secret"}); err != nil {
+		t.Fatalf("presetSave update: %v", err)
+	}
+	if delRes, err := s.presetDelete(context.Background(), presetDeleteParams{ID: "p2"}); err != nil || deletedID != "p2" || delRes["ok"] != true {
+		t.Fatalf("presetDelete = %+v, deletedID=%q, err=%v", delRes, deletedID, err)
+	}
+	if !slices.Contains(hibouRequests, "hibou/presetSave") || !slices.Contains(hibouRequests, "hibou/presetDelete") || !slices.Contains(hibouRequests, "hibou/rescanLocal") {
+		t.Fatalf("hibouRequests missing new ADR-062 capabilities: %v", hibouRequests)
+	}
+}

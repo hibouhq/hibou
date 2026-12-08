@@ -293,17 +293,20 @@ type SecretScanConfig struct {
 	TempDir   string
 	OnPush    bool
 
-	// Guardrails for a scanner that clones. Concurrency is per replica: scale by
-	// adding workers, not goroutines, so disk and CPU stay bounded per pod.
-	MaxConcurrency int
-	// Timeout bounds a hung-but-alive gitleaks; the lease + heartbeat covers a
-	// dead worker. Independent mechanisms, so Timeout may exceed LeaseDuration —
-	// the heartbeat keeps extending the claim while work is genuinely running.
-	Timeout     time.Duration
-	MaxRepoMB   int
-	MaxAttempts int
-	// PollInterval is the idle backoff; a claimed job is followed immediately by
-	// the next claim attempt.
+	// Guardrails for scanning workers. Concurrency is split between interactive
+	// push deltas and bulk baseline scans so a multi-gigabyte baseline cannot
+	// starve push feedback (ADR-063).
+	MaxConcurrency            int
+	BulkMaxConcurrency        int
+	InteractiveMaxConcurrency int
+	KingfisherJobs            int
+	RuleCacheDir              string
+	ValidateOnScan            bool
+	// Timeout bounds a hung-but-alive kingfisher scan; the lease + heartbeat
+	// covers a dead worker.
+	Timeout      time.Duration
+	MaxRepoMB    int
+	MaxAttempts  int
 	PollInterval time.Duration
 }
 
@@ -489,6 +492,11 @@ func Load() (Config, error) {
 	v.SetDefault("secret_scan.temp_dir", "")
 	v.SetDefault("secret_scan.on_push", false)
 	v.SetDefault("secret_scan.max_concurrency", 1)
+	v.SetDefault("secret_scan.bulk_max_concurrency", 1)
+	v.SetDefault("secret_scan.interactive_max_concurrency", 2)
+	v.SetDefault("secret_scan.kingfisher_jobs", 4)
+	v.SetDefault("secret_scan.rule_cache_dir", "")
+	v.SetDefault("secret_scan.validate_on_scan", false)
 	v.SetDefault("secret_scan.timeout", "5m")
 	v.SetDefault("secret_scan.max_repo_mb", 2048)
 	v.SetDefault("secret_scan.max_attempts", 3)
@@ -601,6 +609,18 @@ func Load() (Config, error) {
 	secretScanMaxConcurrency := v.GetInt("secret_scan.max_concurrency")
 	if secretScanMaxConcurrency < 1 {
 		return Config{}, errors.New("parsing secret_scan.max_concurrency: must be at least 1")
+	}
+	secretScanBulkMax := v.GetInt("secret_scan.bulk_max_concurrency")
+	if secretScanBulkMax < 1 {
+		secretScanBulkMax = 1
+	}
+	secretScanInteractiveMax := v.GetInt("secret_scan.interactive_max_concurrency")
+	if secretScanInteractiveMax < 1 {
+		secretScanInteractiveMax = 1
+	}
+	kingfisherJobs := v.GetInt("secret_scan.kingfisher_jobs")
+	if kingfisherJobs < 1 {
+		kingfisherJobs = 4
 	}
 	secretScanMaxAttempts := v.GetInt("secret_scan.max_attempts")
 	if secretScanMaxAttempts < 1 || secretScanMaxAttempts > 100 {
@@ -739,15 +759,20 @@ func Load() (Config, error) {
 			HeartbeatInterval: workerHeartbeatInterval,
 		},
 		SecretScan: SecretScanConfig{
-			Enabled:        v.GetBool("secret_scan.enabled"),
-			Providers:      normalizeList(v.GetStringSlice("secret_scan.providers")),
-			TempDir:        strings.TrimSpace(v.GetString("secret_scan.temp_dir")),
-			OnPush:         v.GetBool("secret_scan.on_push"),
-			MaxConcurrency: secretScanMaxConcurrency,
-			Timeout:        secretScanTimeout,
-			MaxRepoMB:      v.GetInt("secret_scan.max_repo_mb"),
-			MaxAttempts:    secretScanMaxAttempts,
-			PollInterval:   secretScanPollInterval,
+			Enabled:                   v.GetBool("secret_scan.enabled"),
+			Providers:                 normalizeList(v.GetStringSlice("secret_scan.providers")),
+			TempDir:                   strings.TrimSpace(v.GetString("secret_scan.temp_dir")),
+			OnPush:                    v.GetBool("secret_scan.on_push"),
+			MaxConcurrency:            secretScanMaxConcurrency,
+			BulkMaxConcurrency:        secretScanBulkMax,
+			InteractiveMaxConcurrency: secretScanInteractiveMax,
+			KingfisherJobs:            kingfisherJobs,
+			RuleCacheDir:              strings.TrimSpace(v.GetString("secret_scan.rule_cache_dir")),
+			ValidateOnScan:            v.GetBool("secret_scan.validate_on_scan"),
+			Timeout:                   secretScanTimeout,
+			MaxRepoMB:                 v.GetInt("secret_scan.max_repo_mb"),
+			MaxAttempts:               secretScanMaxAttempts,
+			PollInterval:              secretScanPollInterval,
 		},
 		DepInventory: DepInventoryConfig{
 			Enabled:        v.GetBool("dep_inventory.enabled"),

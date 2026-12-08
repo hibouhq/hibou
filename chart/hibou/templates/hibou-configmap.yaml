@@ -79,6 +79,18 @@ data:
   {{- if .Values.hibou.secretScan.providers }}
   HIBOU_SECRET_SCAN_PROVIDERS: {{ join "," .Values.hibou.secretScan.providers | quote }}
   {{- end }}
+  {{- if .Values.hibou.secretScan.kingfisherJobs }}
+  HIBOU_SECRET_SCAN_KINGFISHER_JOBS: {{ .Values.hibou.secretScan.kingfisherJobs | quote }}
+  {{- end }}
+  {{- if hasKey .Values.hibou.secretScan "validateOnScan" }}
+  HIBOU_SECRET_SCAN_VALIDATE_ON_SCAN: {{ .Values.hibou.secretScan.validateOnScan | quote }}
+  {{- end }}
+  {{- if .Values.hibou.secretScan.bulkMaxConcurrency }}
+  HIBOU_SECRET_SCAN_BULK_MAX_CONCURRENCY: {{ .Values.hibou.secretScan.bulkMaxConcurrency | quote }}
+  {{- end }}
+  {{- if .Values.hibou.secretScan.interactiveMaxConcurrency }}
+  HIBOU_SECRET_SCAN_INTERACTIVE_MAX_CONCURRENCY: {{ .Values.hibou.secretScan.interactiveMaxConcurrency | quote }}
+  {{- end }}
   {{- if .Values.hibou.secretScan.maxRepoMB }}
   HIBOU_SECRET_SCAN_MAX_REPO_MB: {{ .Values.hibou.secretScan.maxRepoMB | quote }}
   {{- end }}
@@ -90,9 +102,9 @@ data:
   {{- end }}
   HIBOU_CVE_FEED_INTERVAL: {{ .Values.hibou.cveFeed.interval | quote }}
   HIBOU_SECRET_SCAN_TEMP_DIR: {{ .Values.hibou.scratch.mountPath | quote }}
-  {{- /* The rootfs is read-only, so /tmp is not writable. git, gitleaks and trufflehog
-         all honor TMPDIR, and Go's os.TempDir does too. Always set: the CVE feed sweep
-         is not optional, so a pod with nowhere to write would fail every sweep. */}}
+  {{- /* The rootfs is read-only, so /tmp is not writable. git and kingfisher
+         both honor TMPDIR, and Go's os.TempDir does too. Always set: the CVE
+         feed sweep is not optional, so a pod with nowhere to write would fail. */}}
   TMPDIR: {{ .Values.hibou.scratch.mountPath | quote }}
   HIBOU_AUTO_PROVISION_ORGS: {{ if hasKey .Values.hibou "autoProvisionOrgs" }}{{ .Values.hibou.autoProvisionOrgs | quote }}{{ else }}"false"{{ end }}
   {{- with .Values.hibou.auth }}

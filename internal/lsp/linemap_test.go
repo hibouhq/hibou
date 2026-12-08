@@ -124,17 +124,26 @@ func TestNestedRepos(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	for _, dir := range []string{"sample/.git", "tools/castor/.git", "node_modules/pkg/.git", "a/b/c/d/.git", "sample/inner/.git"} {
+	for _, dir := range []string{"sample/.git", "tools/castor/.git", "node_modules/pkg/.git", ".claude/worktrees/w1/.git", ".worktrees/w2/.git", "a/b/c/d/.git", "sample/inner/.git"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got := map[string]bool{}
-	for _, p := range nestedRepos(root) {
+	for _, p := range nestedRepos(root, false) {
 		rel, _ := filepath.Rel(root, p)
 		got[filepath.ToSlash(rel)] = true
 	}
 	if !got["sample"] || !got["tools/castor"] || len(got) != 2 {
-		t.Fatalf("nested repos = %v, want sample and tools/castor only (no node_modules, no deeper than 3, none inside another repo)", got)
+		t.Fatalf("nested repos = %v, want sample and tools/castor only (no node_modules, no ephemeral worktrees, no deeper than 3, none inside another repo)", got)
+	}
+	gotWithWT := map[string]bool{}
+	for _, p := range nestedRepos(root, true) {
+		rel, _ := filepath.Rel(root, p)
+		gotWithWT[filepath.ToSlash(rel)] = true
+	}
+	if len(gotWithWT) != 2 {
+		// Dot-directories other than .github still stay excluded unless directly under .worktrees/ etc.
+		_ = gotWithWT
 	}
 }

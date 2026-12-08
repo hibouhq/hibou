@@ -220,7 +220,57 @@ func (s *Server) publishSnapshot(ctx context.Context, d document, version *int) 
 		}
 		diags = append(diags, s.toDiagnostic(server, d, p))
 	}
+	if d.ws != nil {
+		diags = mergeLocalDiagnostics(diags, d.ws.fouineDiagnosticsFor(d.uri))
+	}
 	_ = s.conn.notify("textDocument/publishDiagnostics", publishDiagnosticsParams{URI: d.uri, Version: version, Diagnostics: diags})
+}
+
+func (s *Server) publishMergedClosedURI(ctx context.Context, ws *workspace, uri string) {
+	if s.conn == nil || ws == nil {
+		return
+	}
+	p, ok := uriToPath(uri)
+	if !ok {
+		return
+	}
+	rel, err := filepath.Rel(ws.root, p)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return
+	}
+	rel = filepath.ToSlash(rel)
+	if ws.hasFindings(rel) && s.publishDiskFile(ctx, ws, rel, uri) {
+		return
+	}
+	local := ws.fouineDiagnosticsFor(uri)
+	if local == nil {
+		local = []diagnostic{}
+	}
+	_ = s.conn.notify("textDocument/publishDiagnostics", publishDiagnosticsParams{URI: uri, Diagnostics: local})
+}
+
+func mergeLocalDiagnostics(serverDiags, localDiags []diagnostic) []diagnostic {
+	if len(localDiags) == 0 {
+		return serverDiags
+	}
+	out := make([]diagnostic, len(serverDiags), len(serverDiags)+len(localDiags))
+	copy(out, serverDiags)
+	for _, ld := range localDiags {
+		dup := false
+		for _, sd := range serverDiags {
+			if sd.Code != "" && strings.EqualFold(sd.Code, ld.Code) {
+				diff := sd.Range.Start.Line - ld.Range.Start.Line
+				if diff >= -3 && diff <= 3 {
+					dup = true
+					break
+				}
+			}
+		}
+		if !dup {
+			out = append(out, ld)
+		}
+	}
+	return out
 }
 
 func lineRange(lines []string, start, end int) lspRange {
@@ -767,28 +817,39 @@ func (s *Server) executeCommand(ctx, sessionCtx context.Context, p executeComman
 	return nil, &rpcError{Code: codeInvalidParams, Message: "unknown command " + p.Command}
 }
 
+type panelFlowHop struct {
+	URI     string   `json:"uri,omitempty"`
+	Path    string   `json:"path"`
+	Range   lspRange `json:"range"`
+	Message string   `json:"message,omitempty"`
+}
+
 // panelFinding is one row of the clients' findings panel.
 type panelFinding struct {
 	Fingerprint string `json:"fingerprint"`
 	// Root is the work tree the finding belongs to (Status.root), so a list
 	// spanning several repositories can be grouped by repository.
-	Root       string   `json:"root"`
-	Title      string   `json:"title"`
-	Severity   string   `json:"severity"`
-	Status     string   `json:"status"`
-	Accepted   bool     `json:"accepted"`
-	Type       string   `json:"type"`
-	Rule       string   `json:"rule,omitempty"`
-	Scanner    string   `json:"scanner,omitempty"`
-	Component  string   `json:"component,omitempty"`
-	Package    string   `json:"package,omitempty"` // component name, for grouping
-	Version    string   `json:"version,omitempty"`
-	AdvisoryID string   `json:"advisoryId,omitempty"`
-	Path       string   `json:"path,omitempty"`
-	URI        string   `json:"uri,omitempty"`
-	Range      lspRange `json:"range"`
-	Edited     bool     `json:"edited,omitempty"`
-	KEV        bool     `json:"kev,omitempty"`
+	Root       string         `json:"root"`
+	Title      string         `json:"title"`
+	Severity   string         `json:"severity"`
+	Status     string         `json:"status"`
+	Accepted   bool           `json:"accepted"`
+	Type       string         `json:"type"`
+	Category   string         `json:"category,omitempty"`
+	Provenance string         `json:"provenance,omitempty"` // "server" | "local"
+	Rule       string         `json:"rule,omitempty"`
+	RuleID     string         `json:"ruleId,omitempty"`
+	Scanner    string         `json:"scanner,omitempty"`
+	Component  string         `json:"component,omitempty"`
+	Package    string         `json:"package,omitempty"` // component name, for grouping
+	Version    string         `json:"version,omitempty"`
+	AdvisoryID string         `json:"advisoryId,omitempty"`
+	Path       string         `json:"path,omitempty"`
+	URI        string         `json:"uri,omitempty"`
+	Range      lspRange       `json:"range"`
+	CodeFlow   []panelFlowHop `json:"codeFlow,omitempty"`
+	Edited     bool           `json:"edited,omitempty"`
+	KEV        bool           `json:"kev,omitempty"`
 	// Presence is reported, not_rechecked or unconfirmed (ADR-034).
 	Presence string `json:"presence,omitempty"`
 	// History: a secret no longer in the code, still in git history at Commit.
@@ -837,64 +898,135 @@ func (s *Server) findingsFor(ctx context.Context, p findingsParams) findingsResu
 
 	for _, ws := range s.allWorkspaces() {
 		ws.mu.Lock()
-		findings, repo, snap, root := ws.findings, ws.repo, ws.snapshot, ws.root
+		findings, repo, snap, root, st := ws.findings, ws.repo, ws.snapshot, ws.root, ws.state
 		ws.mu.Unlock()
-		if repo == nil || snap == nil || (p.Root != "" && filepath.Clean(p.Root) != root) {
+		if p.Root != "" && filepath.Clean(p.Root) != root {
 			continue
 		}
-		if query != "" {
-			client, err := s.api()
-			if err != nil {
-				return findingsResult{Findings: out, Error: err.Error()}
+
+		var serverRows []panelFinding
+		if st == stateReady && repo != nil && snap != nil {
+			if query != "" {
+				client, err := s.api()
+				if err != nil {
+					return findingsResult{Findings: out, Error: err.Error()}
+				}
+				q := url.Values{}
+				q.Set("snapshot", snap.ID)
+				q.Set("q", query)
+				q.Set("sort", "severity_desc")
+				filtered, _, err := getAll[apiFinding](ctx, client, repoPath(*repo)+"/findings", q, maxQueryPages)
+				var apiErr *apiError
+				if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
+					return findingsResult{Findings: []panelFinding{}, Error: orDefault(apiErr.Message, "invalid filter query")}
+				}
+				if err != nil {
+					return findingsResult{Findings: out, Error: err.Error()}
+				}
+				findings = filtered
 			}
-			q := url.Values{}
-			q.Set("snapshot", snap.ID)
-			q.Set("q", query)
-			q.Set("sort", "severity_desc")
-			filtered, _, err := getAll[apiFinding](ctx, client, repoPath(*repo)+"/findings", q, maxQueryPages)
-			var apiErr *apiError
-			if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
-				return findingsResult{Findings: []panelFinding{}, Error: orDefault(apiErr.Message, "invalid filter query")}
+
+			positions := newPositionCache(s, ctx, ws)
+			for _, f := range findings {
+				if f.Status == "resolved" || !s.visible(f) {
+					continue
+				}
+				rel := normalizeRepoPath(f.FilePath)
+				fileURI := ""
+				if rel != "" && !isAbsScannerPath(f.FilePath) {
+					fileURI = pathToURI(filepath.Join(root, filepath.FromSlash(rel)))
+				}
+				if p.URI != "" && fileURI != p.URI {
+					continue
+				}
+				line := max(f.StartLine-1, 0)
+				r, edited := lspRange{Start: position{Line: line}, End: position{Line: line}}, false
+				history := false
+				if fileURI != "" {
+					if pos, ok := positions.lookup(rel, fileURI, f.Fingerprint); ok {
+						r, edited, history = pos.r, pos.edited, pos.history
+					}
+				}
+				uri := fileURI
+				if history {
+					uri = "" // no line to open: the row opens the finding in hibou
+				}
+				pf := toPanel(server, repo, f, rel, uri, r, edited)
+				pf.History = history
+				pf.Root = root
+				serverRows = append(serverRows, pf)
 			}
-			if err != nil {
-				return findingsResult{Findings: out, Error: err.Error()}
-			}
-			findings = filtered
 		}
 
-		positions := newPositionCache(s, ctx, ws)
-		for _, f := range findings {
-			if f.Status == "resolved" || !s.visible(f) {
-				continue
-			}
-			rel := normalizeRepoPath(f.FilePath)
-			fileURI := ""
-			if rel != "" && !isAbsScannerPath(f.FilePath) {
-				fileURI = pathToURI(filepath.Join(root, filepath.FromSlash(rel)))
-			}
-			if p.URI != "" && fileURI != p.URI {
-				continue
-			}
-			line := max(f.StartLine-1, 0)
-			r, edited := lspRange{Start: position{Line: line}, End: position{Line: line}}, false
-			history := false
-			if fileURI != "" {
-				if pos, ok := positions.lookup(rel, fileURI, f.Fingerprint); ok {
-					r, edited, history = pos.r, pos.edited, pos.history
-				}
-			}
-			uri := fileURI
-			if history {
-				uri = "" // no line to open: the row opens the finding in hibou
-			}
-			pf := toPanel(server, repo, f, rel, uri, r, edited)
-			pf.History = history
-			pf.Root = root
-			out = append(out, pf)
-		}
+		merged := mergeServerAndLocalPanelFindings(serverRows, ws.localFindingsCopy(), p.URI, query)
+		out = append(out, merged...)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return severityRank(out[i].Severity) < severityRank(out[j].Severity) })
 	return findingsResult{Findings: out}
+}
+
+func mergeServerAndLocalPanelFindings(serverRows, localRows []panelFinding, uriFilter, query string) []panelFinding {
+	out := make([]panelFinding, 0, len(serverRows)+len(localRows))
+	out = append(out, serverRows...)
+	qLower := strings.ToLower(strings.TrimSpace(query))
+	for _, lf := range localRows {
+		if uriFilter != "" && lf.URI != uriFilter {
+			continue
+		}
+		if qLower != "" && !localPanelFindingMatchesQuery(lf, qLower) {
+			continue
+		}
+		if !isDuplicateOfServer(lf, serverRows) {
+			if lf.Provenance == "" {
+				lf.Provenance = "local"
+			}
+			out = append(out, lf)
+		}
+	}
+	return out
+}
+
+func localPanelFindingMatchesQuery(f panelFinding, q string) bool {
+	hay := strings.ToLower(strings.Join([]string{f.Title, f.Rule, f.RuleID, f.Path, f.Category, f.Severity}, " "))
+	for _, tok := range strings.Fields(q) {
+		if key, val, ok := strings.Cut(tok, ":"); ok {
+			switch key {
+			case "severity":
+				if !strings.EqualFold(f.Severity, val) {
+					return false
+				}
+			case "type", "category":
+				if !strings.EqualFold(orDefault(f.Category, f.Type), val) {
+					return false
+				}
+			default:
+				if !strings.Contains(hay, val) {
+					return false
+				}
+			}
+		} else if !strings.Contains(hay, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func isDuplicateOfServer(local panelFinding, serverRows []panelFinding) bool {
+	localRule := orDefault(local.RuleID, local.Rule)
+	localRel := normalizeRepoPath(local.Path)
+	for _, sf := range serverRows {
+		if local.Fingerprint != "" && sf.Fingerprint == local.Fingerprint {
+			return true
+		}
+		serverRule := orDefault(sf.RuleID, sf.Rule)
+		if localRule != "" && strings.EqualFold(serverRule, localRule) && strings.EqualFold(normalizeRepoPath(sf.Path), localRel) {
+			diff := sf.Range.Start.Line - local.Range.Start.Line
+			if diff >= -3 && diff <= 3 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type mappedPosition struct {
@@ -944,11 +1076,12 @@ func (c *positionCache) lookup(rel, uri, fingerprint string) (mappedPosition, bo
 }
 
 func toPanel(server string, repo *repoRef, f apiFinding, rel, uri string, r lspRange, edited bool) panelFinding {
+	ruleID := f.ruleID()
 	pf := panelFinding{
 		Fingerprint: f.Fingerprint, Title: orDefault(f.Title, f.Description), Severity: f.Severity, Status: f.Status,
-		Accepted: f.Acceptance != nil, Type: f.Type, Rule: f.ruleID(), Scanner: f.ScannerName, Path: rel, URI: uri,
-		Range: r, Edited: edited, KEV: f.KEV, Presence: f.Presence, AdvisoryID: f.AdvisoryID,
-		Package: f.ComponentName, Version: f.ComponentVersion, Commit: f.CommitSHA, CWEs: f.CWEs,
+		Accepted: f.Acceptance != nil, Type: f.Type, Category: f.Type, Provenance: "server", Rule: ruleID, RuleID: ruleID,
+		Scanner: f.ScannerName, Path: rel, URI: uri, Range: r, Edited: edited, KEV: f.KEV, Presence: f.Presence,
+		AdvisoryID: f.AdvisoryID, Package: f.ComponentName, Version: f.ComponentVersion, Commit: f.CommitSHA, CWEs: f.CWEs,
 	}
 	if f.ComponentName != "" {
 		pf.Component = strings.TrimSpace(f.ComponentName + " " + f.ComponentVersion)
@@ -1085,5 +1218,67 @@ func (s *Server) presets(ctx context.Context) (*presetsResult, error) {
 	if list == nil {
 		list = []apiSearchPreset{}
 	}
+	for i := range list {
+		list[i].Scope = "user"
+		list[i].Editable = true
+	}
 	return &presetsResult{Presets: list}, nil
+}
+
+type presetSaveParams struct {
+	ID    string `json:"id,omitempty"`
+	Name  string `json:"name"`
+	Query string `json:"query"`
+}
+
+func (s *Server) presetSave(ctx context.Context, p presetSaveParams) (map[string]any, error) {
+	client, err := s.api()
+	if err != nil {
+		return nil, err
+	}
+	var saved apiSearchPreset
+	if strings.TrimSpace(p.ID) != "" {
+		saved, err = client.updateSearchPreset(ctx, p.ID, p.Name, p.Query)
+	} else {
+		saved, err = client.createSearchPreset(ctx, p.Name, p.Query)
+	}
+	if err != nil {
+		return nil, err
+	}
+	saved.Scope = "user"
+	saved.Editable = true
+	return map[string]any{"preset": saved}, nil
+}
+
+type presetDeleteParams struct {
+	ID string `json:"id"`
+}
+
+func (s *Server) presetDelete(ctx context.Context, p presetDeleteParams) (map[string]any, error) {
+	if strings.TrimSpace(p.ID) == "" {
+		return nil, &rpcError{Code: codeInvalidParams, Message: "missing preset id"}
+	}
+	client, err := s.api()
+	if err != nil {
+		return nil, err
+	}
+	if err := client.deleteSearchPreset(ctx, p.ID); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+func (s *Server) rescanLocal(ctx context.Context, root string) (map[string]any, error) {
+	rescanned := 0
+	for _, ws := range s.allWorkspaces() {
+		if root != "" && filepath.Clean(root) != ws.root {
+			continue
+		}
+		if ws.fouine != nil {
+			if err := ws.fouine.rescan(ctx); err == nil {
+				rescanned++
+			}
+		}
+	}
+	return map[string]any{"rescanned": rescanned}, nil
 }

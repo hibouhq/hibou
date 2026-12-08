@@ -2075,6 +2075,27 @@ export interface SecretScanJob {
   finished_at?: string
 }
 
+export interface SecretValidationResult {
+  valid: boolean
+  status: string
+  outcome: string
+  response?: string
+}
+
+export interface SecretBlastRadiusResult {
+  provider?: string
+  identity?: string
+  permissions?: string[]
+  risk?: string
+  details?: Record<string, unknown>
+}
+
+export interface SecretRevocationResult {
+  revoked: boolean
+  status: string
+  message?: string
+}
+
 export interface CoverageSource {
   path: string
   commit_sha: string
@@ -3761,6 +3782,42 @@ class ApiClient {
   listSecretScanJobs(provider: string, slug: string, repoSlug: string) {
     return this.request<ApiResponse<SecretScanJob[]>>(
       `/orgs/${provider}/${slug}/repos/${repoSlug}/secrets/jobs`,
+    )
+  }
+
+  validateSecret(provider: string, slug: string, repoSlug: string, vulnId: string, body?: { secret?: string }) {
+    return this.request<ApiResponse<SecretValidationResult>>(
+      `/orgs/${provider}/${slug}/repos/${repoSlug}/secrets/${vulnId}/validate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      },
+    )
+  }
+
+  blastRadiusSecret(provider: string, slug: string, repoSlug: string, vulnId: string, body?: { secret?: string }) {
+    return this.request<ApiResponse<SecretBlastRadiusResult>>(
+      `/orgs/${provider}/${slug}/repos/${repoSlug}/secrets/${vulnId}/blast-radius`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      },
+    )
+  }
+
+  revokeSecretWithKingfisher(
+    provider: string,
+    slug: string,
+    repoSlug: string,
+    vulnId: string,
+    body: { confirm: boolean; secret?: string },
+  ) {
+    return this.request<ApiResponse<SecretRevocationResult>>(
+      `/orgs/${provider}/${slug}/repos/${repoSlug}/secrets/${vulnId}/revoke`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
     )
   }
 

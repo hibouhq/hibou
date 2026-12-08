@@ -41,9 +41,8 @@ func (p *HibouTokenProvider) Capabilities() ProviderCapabilities {
 }
 
 // ScanRepo and ScanDiff are intentionally unimplemented: repository scans
-// already run gitleaks/betterleaks over a clone, and this provider's regex adds
-// nothing there without git-history walking of its own. Its value is the
-// synchronous push-check path, which uses ScanFilesystem.
+// already run Kingfisher over a mirror, and this provider's checksum check
+// adds targeted Hibou PAT validation on ScanFilesystem (push-check path).
 func (p *HibouTokenProvider) ScanRepo(context.Context, ScanRepoOptions) ([]SecretFinding, error) {
 	return nil, errors.New("hibou-token provider only scans filesystems")
 }

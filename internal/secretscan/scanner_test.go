@@ -60,10 +60,10 @@ func TestRunFullScanPersistsFindings(t *testing.T) {
 	storeStub := &scannerStoreStub{}
 	bus := &busStub{}
 	provider := &providerStub{
-		name:         "gitleaks",
+		name:         "kingfisher",
 		capabilities: ProviderCapabilities{FullScan: true},
 		repoFindings: []SecretFinding{{
-			Tool:        "gitleaks",
+			Tool:        "kingfisher",
 			RuleID:      "aws-access-key",
 			Severity:    "critical",
 			FilePath:    "app.env",
@@ -103,10 +103,10 @@ func TestRunFullScanPersistsFindings(t *testing.T) {
 func TestRunIncrementalScanPersistsFindings(t *testing.T) {
 	storeStub := &scannerStoreStub{}
 	provider := &providerStub{
-		name:         "gitleaks",
+		name:         "kingfisher",
 		capabilities: ProviderCapabilities{FullScan: true, IncrementalScan: true},
 		diffFindings: []SecretFinding{{
-			Tool:        "gitleaks",
+			Tool:        "kingfisher",
 			RuleID:      "slack-token",
 			Severity:    "high",
 			FilePath:    "config.yml",
@@ -143,10 +143,10 @@ func TestRunIncrementalScanPersistsFindings(t *testing.T) {
 func TestCheckPushDoesNotPersist(t *testing.T) {
 	storeStub := &scannerStoreStub{}
 	provider := &providerStub{
-		name:         "gitleaks",
+		name:         "kingfisher",
 		capabilities: ProviderCapabilities{IncrementalScan: true},
 		diffFindings: []SecretFinding{{
-			Tool:        "gitleaks",
+			Tool:        "kingfisher",
 			RuleID:      "github-pat",
 			Severity:    "critical",
 			FilePath:    ".env",
@@ -183,7 +183,7 @@ func TestRunFullScanPublishesFailureOnProviderError(t *testing.T) {
 	storeStub := &scannerStoreStub{}
 	bus := &busStub{}
 	provider := &providerStub{
-		name:         "gitleaks",
+		name:         "kingfisher",
 		capabilities: ProviderCapabilities{FullScan: true},
 		repoErr:      errors.New("boom"),
 	}
@@ -230,7 +230,7 @@ func TestRunIncrementalScanFallsBackToFullScanProvider(t *testing.T) {
 }
 
 func TestAppendUniqueSecretFindingsDeduplicatesByFingerprint(t *testing.T) {
-	first := SecretFinding{Tool: "gitleaks", RuleID: "rule", FilePath: "a", StartLine: 1, SecretHash: HashSecret("x")}
+	first := SecretFinding{Tool: "kingfisher", RuleID: "rule", FilePath: "a", StartLine: 1, SecretHash: HashSecret("x")}
 	first.Fingerprint = ComputeFingerprint(first.FilePath, first.StartLine, first.SecretHash)
 	second := first
 	second.Metadata = map[string]any{"source": "duplicate"}
@@ -248,7 +248,7 @@ func TestMultiProviderSameSecretKeepsBoth(t *testing.T) {
 
 	findings := make([]SecretFinding, 0)
 	appendUniqueSecretFindings(&findings, map[string]struct{}{}, []SecretFinding{
-		{Tool: "gitleaks", RuleID: "aws-access-key", FilePath: "app.env", StartLine: 4, SecretHash: secretHash, Fingerprint: fingerprint},
+		{Tool: "kingfisher", RuleID: "aws-access-key", FilePath: "app.env", StartLine: 4, SecretHash: secretHash, Fingerprint: fingerprint},
 		{Tool: "github", RuleID: "aws-access-key", FilePath: "app.env", StartLine: 4, SecretHash: secretHash, Fingerprint: fingerprint},
 	})
 
@@ -263,8 +263,8 @@ func TestAppendUniqueSecretFindingsLineZeroKeepsDistinctSecrets(t *testing.T) {
 
 	findings := make([]SecretFinding, 0)
 	appendUniqueSecretFindings(&findings, map[string]struct{}{}, []SecretFinding{
-		{Tool: "gitleaks", RuleID: "rule-a", FilePath: "app.env", SecretHash: firstHash, Fingerprint: ComputeFingerprint("app.env", 0, firstHash)},
-		{Tool: "gitleaks", RuleID: "rule-b", FilePath: "app.env", SecretHash: secondHash, Fingerprint: ComputeFingerprint("app.env", 0, secondHash)},
+		{Tool: "kingfisher", RuleID: "rule-a", FilePath: "app.env", SecretHash: firstHash, Fingerprint: ComputeFingerprint("app.env", 0, firstHash)},
+		{Tool: "kingfisher", RuleID: "rule-b", FilePath: "app.env", SecretHash: secondHash, Fingerprint: ComputeFingerprint("app.env", 0, secondHash)},
 	})
 
 	if len(findings) != 2 {

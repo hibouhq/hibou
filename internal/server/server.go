@@ -97,10 +97,12 @@ type Server struct {
 	advisoryProviders []string
 	// advisoryScanSlots bounds all advisory scans running at once on this
 	// replica (ADR-049 §4); nil means unbounded, as in tests.
-	advisoryScanSlots  chan struct{}
-	secretScanner      *secretscan.Scanner
-	secretScanSlots    chan struct{}
-	depExtractionSlots chan struct{}
+	advisoryScanSlots          chan struct{}
+	secretScanner              *secretscan.Scanner
+	secretScanSlots            chan struct{}
+	secretScanInteractiveSlots chan struct{}
+	secretScanBulkSlots        chan struct{}
+	depExtractionSlots         chan struct{}
 	// confinement holds this replica's latest forge confinement check
 	// (ADR-052).
 	confinement confinementState
@@ -403,7 +405,9 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 		secretProviders := buildSecretScanProviders(cfg, log)
 		if len(secretProviders) > 0 {
 			s.secretScanner = secretscan.NewScanner(secretProviders, s.queries, s.bus, log, cfg.SecretScan.TempDir)
-			s.secretScanSlots = make(chan struct{}, cfg.SecretScan.MaxConcurrency)
+			s.secretScanInteractiveSlots = make(chan struct{}, max(cfg.SecretScan.InteractiveMaxConcurrency, 1))
+			s.secretScanBulkSlots = make(chan struct{}, max(cfg.SecretScan.BulkMaxConcurrency, 1))
+			s.secretScanSlots = make(chan struct{}, max(cfg.SecretScan.MaxConcurrency, max(cfg.SecretScan.BulkMaxConcurrency, cfg.SecretScan.InteractiveMaxConcurrency)))
 			// The synchronous push-check path blocks a caller's push, so it gets
 			// its own small limiter rather than competing for worker slots.
 			s.secretCheckSlots = make(chan struct{}, 2)
@@ -647,6 +651,7 @@ func (s *Server) routes(siteFS fs.FS) {
 			r.Use(rateLimitMiddleware(s.rateLimiters.anonymous, ipRateKey))
 			r.Get("/bin/version", s.handleBinVersion)
 			r.Get("/bin/{os}/{arch}", s.handleBinDownload)
+			r.Get("/bin/fouine/{os}/{arch}", s.handleFouineBinDownload)
 			r.Get("/version", s.handleVersion)
 			r.Get("/schemas/hibou-config.schema.json", s.handleGetConfigSchema)
 			r.Get("/ws", s.wsHub.HTTPHandler(s.authMgr, s.queries))
@@ -1009,6 +1014,10 @@ func (s *Server) routes(siteFS fs.FS) {
 						r.Get("/{repoSlug}/components", s.handleGetRefComponents)
 						r.With(limitScans).Post("/{repoSlug}/components/scan", s.handleTriggerComponentScan)
 						r.With(limitScans).Post("/{repoSlug}/secrets/scan", s.handleTriggerSecretScan)
+						r.Get("/{repoSlug}/secrets/jobs", s.handleListSecretScanJobs)
+						r.Post("/{repoSlug}/secrets/{vulnID}/validate", s.handleSecretValidate)
+						r.Post("/{repoSlug}/secrets/{vulnID}/blast-radius", s.handleSecretBlastRadius)
+						r.Post("/{repoSlug}/secrets/{vulnID}/revoke", s.handleSecretRevoke)
 						r.With(limitScans).Post("/{repoSlug}/dependencies/extract", s.handleTriggerDepExtraction)
 						r.Get("/{repoSlug}/dependencies/extraction", s.handleGetDepExtractionStatus)
 						// Shipped attribute and the repository not-shipped list (ADR-045 §6).
@@ -1022,7 +1031,6 @@ func (s *Server) routes(siteFS fs.FS) {
 						r.Post("/{repoSlug}/releases/{releaseID}/sources", s.handleRecordReleaseSource)
 						r.Post("/{repoSlug}/releases/{releaseID}/sources/{sourceID}/revoke", s.handleRevokeReleaseSource)
 						r.Post("/{repoSlug}/releases/{releaseID}/sources/{sourceID}/restore", s.handleRestoreReleaseSource)
-						r.Get("/{repoSlug}/secrets/jobs", s.handleListSecretScanJobs)
 						r.Get("/{repoSlug}/components/graph", s.handleGetRefComponentGraph)
 						r.Get("/{repoSlug}/summary", s.handleGetRefSummary)
 						r.Get("/{repoSlug}/coverage", s.handleGetCoverage)

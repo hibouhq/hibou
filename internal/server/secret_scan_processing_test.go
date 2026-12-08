@@ -138,7 +138,7 @@ func TestProcessClaimedSecretScanJobTimeoutIsNotRetried(t *testing.T) {
 
 	withSecretScanHook(t, func(ctx context.Context, _ *Server, _ *store.SecretScanJob) error {
 		<-ctx.Done()
-		return errors.New("provider gitleaks full scan: run gitleaks git: signal: killed")
+		return errors.New("provider kingfisher full scan: signal: killed")
 	})
 	srv.processClaimedSecretScanJob(context.Background(), job)
 

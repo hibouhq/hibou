@@ -70,8 +70,15 @@ func (q *Queries) EnqueueSecretScanJob(ctx context.Context, params EnqueueSecret
 
 // ClaimNextSecretScanJob returns nil when the queue is empty.
 func (q *Queries) ClaimNextSecretScanJob(ctx context.Context, workerID string, claimExpiresAt time.Time, maxAttempts int32) (*SecretScanJob, error) {
+	return q.ClaimNextSecretScanJobForMode(ctx, workerID, claimExpiresAt, maxAttempts, "")
+}
+
+// ClaimNextSecretScanJobForMode claims the next eligible secret scan job,
+// optionally restricted to a specific mode ("incremental" or "full").
+func (q *Queries) ClaimNextSecretScanJobForMode(ctx context.Context, workerID string, claimExpiresAt time.Time, maxAttempts int32, modeFilter string) (*SecretScanJob, error) {
 	row, err := q.db.ClaimNextSecretScanJob(ctx, dbgen.ClaimNextSecretScanJobParams{
 		MaxAttempts: maxAttempts,
+		ModeFilter:  modeFilter,
 		WorkerID:    sql.NullString{String: workerID, Valid: workerID != ""},
 		ClaimExpiresAt: sql.NullTime{
 			Time:  claimExpiresAt,

@@ -31,7 +31,8 @@ var hibouRequests = []string{
 	"hibou/status", "hibou/findings", "hibou/refresh",
 	"hibou/login/start", "hibou/login/wait", "hibou/login/cancel", "hibou/logout", "hibou/setToken",
 	"hibou/suppressionEdit", "hibou/triage", "hibou/coverage", "hibou/secretCheck",
-	"hibou/presets", "hibou/cweSets", "hibou/cweSearch",
+	"hibou/rescanLocal",
+	"hibou/presets", "hibou/presetSave", "hibou/presetDelete", "hibou/cweSets", "hibou/cweSearch",
 	"hibou/remediationApply",
 	"hibou/remediationPrepare", "hibou/remediationGenerate", "hibou/remediationRevise",
 	"hibou/remediationManagedGenerate", "hibou/remediationManagedPublish", "hibou/remediationCancel",
@@ -73,6 +74,15 @@ type Options struct {
 	// SecretCheck enables hibou/secretCheck, which sends the staged diff to
 	// the server (ADR-042 phase 3). Off unless the user turned it on.
 	SecretCheck bool `json:"secretCheck"`
+	// Mode is "connected" or "local" (defaults to "connected").
+	Mode string `json:"mode"`
+	// LocalAnalysis keeps local Fouine analysis running alongside server snapshots
+	// (default true in Connected Mode, ADR-062 §3).
+	LocalAnalysis *bool `json:"localAnalysis"`
+	// FouinePath overrides local fouine binary discovery when set.
+	FouinePath string `json:"fouinePath"`
+	// IncludeWorktrees controls whether linked/ephemeral git worktrees are shown.
+	IncludeWorktrees bool `json:"includeWorktrees"`
 }
 
 const (
@@ -108,6 +118,7 @@ type Server struct {
 	workspaces  map[string]*workspace // by git root
 	rootOfDir   map[string]string     // dir -> git root ("" = not in a repo)
 	docs        map[string]*document  // by URI
+	sessionCtx  context.Context
 	cancelLoops context.CancelFunc
 
 	login                     *pendingLogin
@@ -152,6 +163,11 @@ func Run(ctx context.Context, cfg Config) error {
 		s.cancelLoops()
 	}
 	s.mu.Unlock()
+	for _, ws := range s.allWorkspaces() {
+		if ws.fouine != nil {
+			ws.fouine.stop()
+		}
+	}
 	if errors.Is(err, context.Canceled) && clean {
 		return nil
 	}
@@ -246,6 +262,24 @@ func (s *Server) handle(ctx, sessionCtx context.Context, stop context.CancelFunc
 		return nil, nil
 	case "hibou/presets":
 		return s.presets(ctx)
+	case "hibou/presetSave":
+		var p presetSaveParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return s.presetSave(ctx, p)
+	case "hibou/presetDelete":
+		var p presetDeleteParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return s.presetDelete(ctx, p)
+	case "hibou/rescanLocal":
+		var p struct {
+			Root string `json:"root"`
+		}
+		_ = decode(params, &p)
+		return s.rescanLocal(ctx, p.Root)
 	case "hibou/cweSets":
 		return s.cweSets(ctx)
 	case "hibou/cweSearch":
@@ -492,6 +526,15 @@ func (s *Server) showSuppressed() bool {
 	return s.opts.ShowSuppressed != nil && *s.opts.ShowSuppressed
 }
 
+func (s *Server) localAnalysisEnabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.opts.LocalAnalysis == nil {
+		return true
+	}
+	return *s.opts.LocalAnalysis
+}
+
 // startLoops discovers the workspace folders' repositories and starts the
 // refresh loop: a cheap local HEAD check every few seconds and a server poll
 // at the configured interval. /api/v1/ws only accepts browser sessions, so
@@ -499,18 +542,24 @@ func (s *Server) showSuppressed() bool {
 func (s *Server) startLoops(ctx context.Context) {
 	loopCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
+	s.sessionCtx = loopCtx
 	s.cancelLoops = cancel
 	roots := append([]string(nil), s.roots...)
+	includeWorktrees := s.opts.IncludeWorktrees
 	s.mu.Unlock()
 
 	go func() {
 		for _, root := range roots {
-			s.workspaceFor(loopCtx, root)
+			if ws := s.workspaceFor(loopCtx, root); ws != nil && ws.fouine != nil {
+				ws.fouine.start(loopCtx)
+			}
 			// Nested checkouts (a sample project, a separate repository kept
 			// inside the folder) are tracked from the start, not only once one
 			// of their files is opened, so the panel can list every repository.
-			for _, nested := range nestedRepos(root) {
-				s.workspaceFor(loopCtx, nested)
+			for _, nested := range nestedRepos(root, includeWorktrees) {
+				if ws := s.workspaceFor(loopCtx, nested); ws != nil && ws.fouine != nil {
+					ws.fouine.start(loopCtx)
+				}
 			}
 		}
 		s.refreshAll(loopCtx, true)
@@ -579,12 +628,36 @@ func (s *Server) workspaceFor(ctx context.Context, path string) *workspace {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if ws := s.workspaces[root]; ws != nil {
+		s.mu.Unlock()
 		return ws
 	}
 	ws := newWorkspace(s, root)
+	for _, r := range s.roots {
+		cleanR := filepath.Clean(r)
+		if cleanR == root {
+			ws.isPrimary = true
+			break
+		}
+		if rel, err := filepath.Rel(cleanR, root); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			ws.relPath = filepath.ToSlash(rel)
+		}
+	}
+	ws.isWorktree = isEphemeralWorktreePath(root)
+	ws.fouine = newFouineBridge(s, ws)
+	sessionCtx := s.sessionCtx
+	localEnabled := s.opts.LocalAnalysis == nil || *s.opts.LocalAnalysis
 	s.workspaces[root] = ws
+	s.mu.Unlock()
+
+	if !ws.isWorktree && ws.git.isLinkedWorktree(ctx) {
+		ws.mu.Lock()
+		ws.isWorktree = true
+		ws.mu.Unlock()
+	}
+	if sessionCtx != nil && localEnabled {
+		ws.fouine.start(sessionCtx)
+	}
 	return ws
 }
 
@@ -612,7 +685,11 @@ func (s *Server) didOpen(ctx context.Context, p didOpenParams) {
 		}
 		s.mu.Lock()
 		doc.ws, doc.rel = ws, filepath.ToSlash(rel)
+		fouine := ws.fouine
 		s.mu.Unlock()
+		if fouine != nil {
+			fouine.didOpen(doc.uri, doc.version, doc.text)
+		}
 		if ws.isNew() {
 			s.refreshWorkspace(ctx, ws, true)
 			return
@@ -625,13 +702,23 @@ func (s *Server) didChange(p didChangeParams) {
 	if len(p.ContentChanges) == 0 {
 		return
 	}
+	var fouine *fouineBridge
+	var docURI, docText string
+	var docVer int
 	s.mu.Lock()
 	doc := s.docs[p.TextDocument.URI]
 	if doc != nil {
 		doc.version = p.TextDocument.Version
 		doc.setText(p.ContentChanges[len(p.ContentChanges)-1].Text)
+		if doc.ws != nil {
+			fouine = doc.ws.fouine
+		}
+		docURI, docVer, docText = doc.uri, doc.version, doc.text
 	}
 	s.mu.Unlock()
+	if fouine != nil {
+		fouine.didChange(docURI, docVer, docText)
+	}
 	if doc != nil {
 		s.schedulePublish(doc)
 	}
@@ -643,10 +730,17 @@ func (s *Server) didClose(p didCloseParams) {
 	delete(s.docs, p.TextDocument.URI)
 	var ws *workspace
 	var rel string
+	var fouine *fouineBridge
 	if doc != nil {
 		ws, rel = doc.ws, doc.rel
+		if ws != nil {
+			fouine = ws.fouine
+		}
 	}
 	s.mu.Unlock()
+	if fouine != nil {
+		fouine.didClose(p.TextDocument.URI)
+	}
 	// A closed file keeps its findings in the problems panel, now from the
 	// saved file on disk.
 	if ws != nil && ws.hasFindings(rel) && s.publishDiskFile(context.Background(), ws, rel, p.TextDocument.URI) {

@@ -7,25 +7,10 @@ contents:
     - ca-certificates-bundle
     - tzdata
     - wolfi-baselayout
-    # Secret scanning: gitleaks scans, git clones. betterleaks comes from the
-    # Dockerfile (not packaged in wolfi).
-    #
-    # NO SHELL IN THIS IMAGE — deliberate. Verified with strace: gitleaks execs
-    # only `git`, betterleaks execs nothing (pure go-git), and our own
-    # `git clone https://…` uses the remote transport (git-remote-https). None
-    # need /bin/sh. TruffleHog is the sole exception: it re-clones the checkout
-    # we hand it via a file:// URI, and git's LOCAL transport execs
-    # "git-upload-pack '<path>'" through a shell. Rather than add busybox to a
-    # security scanner's image for one engine, trufflehog stays disabled
-    # (internal/server/secret_scan_processing.go) and is not shipped here.
-    #
-    # Scanner pins use =~ (apk fuzzy match): renovate tracks the upstream
-    # release, while the wolfi -rX rebuild suffix floats — no renovate
-    # datasource can see it. A bump wolfi hasn't packaged yet fails `apko
-    # lock`/build loudly on the renovate PR instead of drifting silently.
+    # Secret scanning: git manages bare mirrors and clones; kingfisher is a pure
+    # static Rust binary installed in Dockerfile with zero runtime dependencies
+    # or shell required (`NO SHELL IN THIS IMAGE` remains intact, ADR-063).
     - git
-    # renovate: datasource=github-releases depName=gitleaks/gitleaks extractVersion=^v(?<version>.+)$
-    - gitleaks=~8.30.1
 
 accounts:
   groups:

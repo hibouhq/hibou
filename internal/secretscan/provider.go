@@ -2,7 +2,7 @@ package secretscan
 
 import "context"
 
-// SecretScanProvider is the interface all secret scanning tools must implement.
+// SecretScanProvider is the interface secret scanning providers implement.
 type SecretScanProvider interface {
 	Name() string
 	ScanRepo(ctx context.Context, opts ScanRepoOptions) ([]SecretFinding, error)
@@ -11,24 +11,27 @@ type SecretScanProvider interface {
 }
 
 type ScanRepoOptions struct {
-	CloneURL  string
-	Branch    string
-	AuthToken string
-	TempDir   string
-	// AllBranches clones every ref so history-walking scanners (both gitleaks
-	// and trufflehog walk --all) cover branch-only commits. Baseline scans set
-	// it on the default branch; other branch rescans and new-branch pushes
-	// stay scoped to their branch.
+	RepoKey       string
+	CloneURL      string
+	Branch        string
+	DefaultBranch string
+	AuthToken     string
+	TempDir       string
+	// AllBranches scans every ref when true (baseline/enrolment scans);
+	// single-branch and new-branch pushes stay scoped to opts.Branch (or delta
+	// from merge-base with DefaultBranch).
 	AllBranches bool
 }
 
 type ScanDiffOptions struct {
-	CloneURL   string
-	Branch     string
-	FromCommit string
-	ToCommit   string
-	AuthToken  string
-	TempDir    string
+	RepoKey       string
+	CloneURL      string
+	Branch        string
+	DefaultBranch string
+	FromCommit    string
+	ToCommit      string
+	AuthToken     string
+	TempDir       string
 }
 
 type ProviderCapabilities struct {

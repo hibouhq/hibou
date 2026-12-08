@@ -50,43 +50,26 @@ func buildSecretScanProviders(cfg config.Config, log zerolog.Logger) []secretsca
 	providers := make([]secretscan.SecretScanProvider, 0, len(cfg.SecretScan.Providers))
 	for _, name := range cfg.SecretScan.Providers {
 		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "gitleaks":
-			provider, err := secretscan.NewGitleaksProvider(log)
+		case "kingfisher":
+			provider, err := secretscan.NewKingfisherProvider(log, secretscan.KingfisherOptions{
+				Jobs:         cfg.SecretScan.KingfisherJobs,
+				RuleCacheDir: cfg.SecretScan.RuleCacheDir,
+				Validate:     cfg.SecretScan.ValidateOnScan,
+			})
 			if err != nil {
 				// Missing binary must not fail startup: an API-only pod without
-				// gitleaks still serves; the worker image carries the binary.
-				log.Warn().Err(err).Msg("secret scan provider gitleaks unavailable, skipping")
+				// kingfisher still serves; the worker image carries the binary.
+				log.Warn().Err(err).Msg("secret scan provider kingfisher unavailable, skipping")
 				continue
 			}
 			providers = append(providers, provider)
-		case "trufflehog":
-			// DISABLED ON PURPOSE (2026-07-28), code kept for when it can be
-			// re-enabled. TruffleHog re-clones the checkout we already made via a
-			// file:// URI, and git's local transport needs /bin/sh for that.
-			// Shipping a shell in a security scanner's image to satisfy one
-			// engine is a worse trade than losing the engine: gitleaks and
-			// betterleaks need no shell (strace-verified), so the runtime image
-			// stays shell-free.
-			//
-			// To re-enable, one of: teach the provider to scan in place without a
-			// second clone, hand trufflehog the remote URL instead of the local
-			// path, or accept busybox in apko.yaml.
-			log.Warn().Msg("secret scan provider trufflehog is disabled in this build (needs a shell in the runtime image); ignoring it")
+		case "gitleaks", "betterleaks", "trufflehog":
+			log.Warn().Str("provider", name).Msg("legacy secret scan provider was removed in ADR-063; configure \"kingfisher\" instead")
 			continue
-		case "betterleaks":
-			provider, err := secretscan.NewBetterleaksProvider(log)
-			if err != nil {
-				log.Warn().Err(err).Msg("secret scan provider betterleaks unavailable, skipping")
-				continue
-			}
-			providers = append(providers, provider)
 		default:
 			log.Warn().Str("provider", name).Msg("unknown secret scan provider, skipping")
 		}
 	}
-	// Hibou detecting its own hibou_pat_ tokens on the push-check path is never
-	// a configuration choice — but only augment a working setup: alone it would
-	// make baseline repo scans "complete" without having scanned anything.
 	if len(providers) > 0 {
 		providers = append(providers, secretscan.NewHibouTokenProvider(log))
 	}
@@ -130,25 +113,76 @@ func (s *Server) startNextSecretScanJob(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
+	// Acquire an overall worker slot before hitting PostgreSQL, then acquire a
+	// lane slot BEFORE claiming from SQL so we never claim a job only to find
+	// its lane full (and never risk releasing claims owned by sibling workers).
 	select {
 	case s.secretScanSlots <- struct{}{}:
 	default:
 		return false, nil
 	}
-	release := func() { <-s.secretScanSlots }
+	releaseOverall := func() { <-s.secretScanSlots }
 
 	maxAttempts := int32(s.cfg.SecretScan.MaxAttempts) // #nosec G115 -- validated 1..100 at config load
-	job, err := s.queries.ClaimNextSecretScanJob(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts)
-	if err != nil || job == nil {
-		release()
-		return false, err
+	if s.secretScanInteractiveSlots == nil && s.secretScanBulkSlots == nil {
+		job, err := s.queries.ClaimNextSecretScanJob(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts)
+		if err != nil || job == nil {
+			releaseOverall()
+			return false, err
+		}
+		go func() {
+			defer releaseOverall()
+			s.processClaimedSecretScanJob(ctx, job)
+		}()
+		return true, nil
 	}
 
-	go func() {
-		defer release()
-		s.processClaimedSecretScanJob(ctx, job)
-	}()
-	return true, nil
+	if s.secretScanInteractiveSlots != nil {
+		select {
+		case s.secretScanInteractiveSlots <- struct{}{}:
+			job, err := s.queries.ClaimNextSecretScanJobForMode(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts, store.SecretScanModeIncremental)
+			if err != nil {
+				<-s.secretScanInteractiveSlots
+				releaseOverall()
+				return false, err
+			}
+			if job != nil {
+				go func() {
+					defer releaseOverall()
+					defer func() { <-s.secretScanInteractiveSlots }()
+					s.processClaimedSecretScanJob(ctx, job)
+				}()
+				return true, nil
+			}
+			<-s.secretScanInteractiveSlots
+		default:
+		}
+	}
+
+	if s.secretScanBulkSlots != nil {
+		select {
+		case s.secretScanBulkSlots <- struct{}{}:
+			job, err := s.queries.ClaimNextSecretScanJobForMode(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts, store.SecretScanModeFull)
+			if err != nil {
+				<-s.secretScanBulkSlots
+				releaseOverall()
+				return false, err
+			}
+			if job != nil {
+				go func() {
+					defer releaseOverall()
+					defer func() { <-s.secretScanBulkSlots }()
+					s.processClaimedSecretScanJob(ctx, job)
+				}()
+				return true, nil
+			}
+			<-s.secretScanBulkSlots
+		default:
+		}
+	}
+
+	releaseOverall()
+	return false, nil
 }
 
 func (s *Server) processClaimedSecretScanJob(ctx context.Context, job *store.SecretScanJob) {
@@ -256,7 +290,7 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 		// new-branch push, stay scoped to that branch: re-walking every branch
 		// for one branch's retry repeats the baseline's work.
 		allBranches := secretScanAllBranches(job, repo.DefaultBranch)
-		created, err = s.secretScanner.RunFullScan(ctx, repo.ID, snapshot.ID, target.cloneURL, branch, token, allBranches)
+		created, err = s.secretScanner.RunFullScanWithDefaultBranch(ctx, repo.ID, snapshot.ID, target.cloneURL, branch, repo.DefaultBranch, token, allBranches)
 	}
 	s.recordSecretScanRun(ctx, snapshot.ID, job, incremental, created, err)
 	s.reconcileFindingPresenceLate(ctx, snapshot.ID)
@@ -555,7 +589,7 @@ func (s *Server) completeScanOnlySnapshot(ctx context.Context, repoID uuid.UUID,
 
 // maybeEnqueueSecretScan records a job for a push; the clone happens on
 // whichever worker claims it, never on the webhook path. Enqueue is gated on
-// config alone — the API pod may lack the gitleaks binary, the worker has it.
+// config alone — the API pod may lack the kingfisher binary, the worker has it.
 func (s *Server) maybeEnqueueSecretScan(ctx context.Context, repo *store.Repository, refType store.RefType, refName string, event forge.PushEvent) error {
 	if !s.cfg.SecretScan.Enabled || !s.cfg.SecretScan.OnPush {
 		return nil

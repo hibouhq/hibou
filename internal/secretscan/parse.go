@@ -8,79 +8,35 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
 
-type trufflehogRow struct {
-	DetectorName string `json:"DetectorName"`
-	DetectorType string `json:"DetectorType"`
-	Raw          string `json:"Raw"`
-	Line         int32  `json:"Line"`
-	StartLine    int32  `json:"StartLine"`
-	EndLine      int32  `json:"EndLine"`
-	Verified     bool   `json:"Verified"`
-	SourceMeta   struct {
-		Data struct {
-			Git struct {
-				File      string `json:"file"`
-				Commit    string `json:"commit"`
-				Email     string `json:"email"`
-				Line      int32  `json:"line"`
-				StartLine int32  `json:"start_line"`
-				EndLine   int32  `json:"end_line"`
-			} `json:"git"`
-			Filesystem struct {
-				File      string `json:"file"`
-				Line      int32  `json:"line"`
-				StartLine int32  `json:"start_line"`
-				EndLine   int32  `json:"end_line"`
-			} `json:"filesystem"`
-		} `json:"Data"`
-	} `json:"SourceMetadata"`
-	File string         `json:"file"`
-	Meta map[string]any `json:"-"`
-}
-
 // HashSecret is the dedup digest stored as secret_hash: HMAC-SHA256 under an
 // instance pepper, so a leaked hash cannot be brute-forced offline against
-// candidate secrets (an unsalted SHA-256 of a low-entropy password or a
-// known-format token can). Every provider must hash the same bare bytes for
-// cross-tool dedup to work.
+// candidate secrets.
 func HashSecret(value string) string {
 	mac := hmac.New(sha256.New, hashPepper())
 	_, _ = mac.Write([]byte(value))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// secretHashPepperLabel domain-separates the pepper from every other use of
-// the instance secret it is derived from.
 const secretHashPepperLabel = "hibou/secret-hash/v1"
-
-// defaultPepperSource keys development instances that set no secret.
 const defaultPepperSource = "hibou-development-secret-hash-pepper"
 
-// SecretHashKeyEnv names the dedicated secret-hash key. When set it is the
-// pepper source; otherwise the session secret is (SetHashPepperSource).
-const SecretHashKeyEnv = "HIBOU_SECRET_HASH_KEY" // #nosec G101 -- an environment variable name, not a credential
+// SecretHashKeyEnv names the dedicated secret-hash key.
+const SecretHashKeyEnv = "HIBOU_SECRET_HASH_KEY" // #nosec G101 -- env var name
 
 var (
-	pepperMu sync.RWMutex
-	// pepperValue caches the derived pepper; nil means "derive on next use".
-	pepperValue []byte
-	// hashKey is the dedicated key set by SetHashKey; hashKeySet records
-	// that the caller decided (an empty key then means "use the fallback").
-	hashKey    string
-	hashKeySet bool
-	// sessionSecret is the fallback source set by SetHashPepperSource.
+	pepperMu         sync.RWMutex
+	pepperValue      []byte
+	hashKey          string
+	hashKeySet       bool
 	sessionSecret    string
 	sessionSecretSet bool
 )
 
-// SetHashKey installs the dedicated secret-hash key (config secret_hash.key /
-// HIBOU_SECRET_HASH_KEY). A non-empty key takes precedence over the session
-// secret, so the session secret can be rotated without changing secret_hash
-// values. Call it at startup.
 func SetHashKey(key string) {
 	pepperMu.Lock()
 	hashKey, hashKeySet = strings.TrimSpace(key), true
@@ -88,14 +44,6 @@ func SetHashKey(key string) {
 	pepperMu.Unlock()
 }
 
-// SetHashPepperSource sets the fallback pepper source: an instance secret
-// (the session secret: present and shared by every replica in production),
-// used when no dedicated key is configured. Call it at startup; without a
-// call the fallback is HIBOU_SESSION_SECRET.
-//
-// Whichever source is in effect, changing it changes every new secret_hash,
-// and with it the fingerprint of findings that have no line number: those
-// reappear as new findings once, and the old ones resolve.
 func SetHashPepperSource(secret string) {
 	pepperMu.Lock()
 	sessionSecret, sessionSecretSet = secret, true
@@ -118,9 +66,6 @@ func hashPepper() []byte {
 	return pepperValue
 }
 
-// pepperSourceLocked picks the dedicated key (SetHashKey, else the
-// environment), then the session secret (SetHashPepperSource, else the
-// environment).
 func pepperSourceLocked() string {
 	key := hashKey
 	if !hashKeySet {
@@ -145,42 +90,30 @@ func derivePepper(secret string) []byte {
 	return mac.Sum(nil)
 }
 
-// safeMetadataKeys is the closed set of scanner report fields persisted into
-// a secret finding's metadata (ADR-010). Anything else — raw values (Raw,
-// RawV2, Match, Secret), structured secret material (SecretParts,
-// StructuredData, ExtraData), surrounding content (Line, Fragment,
-// MatchContext), commit messages, and every field a future scanner version
-// adds — is dropped: an allowlist cannot be outrun by a new field name.
+// safeMetadataKeys is the closed allowlist of scanner metadata persisted in PG
+// (ADR-010 / ADR-063). Raw values (`snippet`, `validate_command`,
+// `blast_radius_command`, `validation.response`, `git_command`) are NEVER
+// allowed into database rows.
 var safeMetadataKeys = map[string]bool{
-	// gitleaks / betterleaks
-	"RuleID":           true,
-	"Description":      true,
-	"File":             true,
-	"SymlinkFile":      true,
-	"StartLine":        true,
-	"EndLine":          true,
-	"StartColumn":      true,
-	"EndColumn":        true,
-	"Commit":           true,
-	"Date":             true,
-	"Entropy":          true,
-	"Tags":             true,
-	"Fingerprint":      true,
-	"Link":             true,
-	"ValidationStatus": true,
-	// trufflehog
-	"DetectorName":   true,
-	"DetectorType":   true,
-	"DecoderName":    true,
-	"Verified":       true,
-	"Redacted":       true,
-	"SourceMetadata": true,
-	"SourceID":       true,
-	"SourceType":     true,
-	"SourceName":     true,
+	"rule_id":            true,
+	"rule_name":          true,
+	"confidence":         true,
+	"entropy":            true,
+	"language":           true,
+	"validation_outcome": true,
+	"validation_status":  true,
+	"commit":             true,
+	"date":               true,
+	"fingerprint":        true,
+	"line":               true,
+	"column_start":       true,
+	"column_end":         true,
+	"file":               true,
+	"blast_radius":       true,
+	"revocation_status":  true,
 }
 
-// SafeMetadata keeps only the allowlisted report fields of a scanner row.
+// SafeMetadata keeps only allowlisted report fields.
 func SafeMetadata(raw map[string]any) map[string]any {
 	safe := make(map[string]any, len(raw))
 	for key, value := range raw {
@@ -216,221 +149,161 @@ func NormalizeSeverity(value string) string {
 	}
 }
 
-func ParseGitleaksReport(content []byte) ([]SecretFinding, error) {
-	type gitleaksRow struct {
-		RuleID      string         `json:"RuleID"`
-		Description string         `json:"Description"`
-		File        string         `json:"File"`
-		StartLine   int32          `json:"StartLine"`
-		EndLine     int32          `json:"EndLine"`
-		Commit      string         `json:"Commit"`
-		Author      string         `json:"Author"`
-		Email       string         `json:"Email"`
-		Match       string         `json:"Match"`
-		Secret      string         `json:"Secret"`
-		Tags        []string       `json:"Tags"`
-		Entropy     float64        `json:"Entropy"`
-		Metadata    map[string]any `json:"-"`
-	}
-
-	var rows []map[string]any
-	if err := json.Unmarshal(content, &rows); err != nil {
-		return nil, fmt.Errorf("decode gitleaks report: %w", err)
-	}
-
-	findings := make([]SecretFinding, 0, len(rows))
-	for _, raw := range rows {
-		encoded, err := json.Marshal(raw)
-		if err != nil {
-			return nil, fmt.Errorf("marshal gitleaks finding: %w", err)
-		}
-		var row gitleaksRow
-		if err := json.Unmarshal(encoded, &row); err != nil {
-			return nil, fmt.Errorf("decode gitleaks finding: %w", err)
-		}
-		// Hash the bare secret, not the surrounding match text: every provider
-		// must hash the same bytes or cross-tool fingerprint dedup can't work.
-		match := strings.TrimSpace(row.Secret)
-		if match == "" {
-			match = strings.TrimSpace(row.Match)
-		}
-		if match == "" {
-			continue
-		}
-		secretType := strings.TrimSpace(row.RuleID)
-		if len(row.Tags) > 0 && strings.TrimSpace(row.Tags[0]) != "" {
-			secretType = strings.TrimSpace(row.Tags[0])
-		}
-		severity := severityFromTags(row.Tags)
-		secretHash := HashSecret(match)
-		// ADR-010: never store the raw secret. The row carries it twice —
-		// Match (the matched text) and Secret (the extracted value) — and
-		// Metadata is persisted verbatim into the finding.
-		delete(raw, "Match")
-		delete(raw, "Secret")
-		finding := SecretFinding{
-			Tool:        "gitleaks",
-			RuleID:      strings.TrimSpace(row.RuleID),
-			Description: strings.TrimSpace(row.Description),
-			Severity:    severity,
-			FilePath:    strings.TrimSpace(row.File),
-			StartLine:   row.StartLine,
-			EndLine:     row.EndLine,
-			SecretType:  secretType,
-			SecretHash:  secretHash,
-			CommitSHA:   strings.TrimSpace(row.Commit),
-			AuthorEmail: strings.TrimSpace(row.Email),
-			Verified:    false,
-			Metadata:    SafeMetadata(raw),
-		}
-		finding.Fingerprint = ComputeFingerprint(finding.FilePath, finding.StartLine, finding.SecretHash)
-		findings = append(findings, finding)
-	}
-	if len(findings) == 0 {
-		return nil, nil
-	}
-
-	return findings, nil
+type kingfisherReport struct {
+	Findings []kingfisherEntry `json:"findings"`
 }
 
-func ParseTruffleHogReport(content []byte) ([]SecretFinding, error) {
+type kingfisherEntry struct {
+	Rule struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+	} `json:"rule"`
+	Finding struct {
+		Snippet     string `json:"snippet"`
+		Fingerprint string `json:"fingerprint"`
+		Confidence  string `json:"confidence"`
+		Entropy     string `json:"entropy"`
+		Validation  struct {
+			Outcome string `json:"outcome"`
+			Status  string `json:"status"`
+		} `json:"validation"`
+		Language    string `json:"language"`
+		Line        int32  `json:"line"`
+		ColumnStart int32  `json:"column_start"`
+		ColumnEnd   int32  `json:"column_end"`
+		Path        string `json:"path"`
+		GitMetadata *struct {
+			Commit struct {
+				ID     string `json:"id"`
+				Date   string `json:"date"`
+				Author struct {
+					Email string `json:"email"`
+				} `json:"author"`
+			} `json:"commit"`
+			File struct {
+				Path string `json:"path"`
+			} `json:"file"`
+		} `json:"git_metadata"`
+	} `json:"finding"`
+}
+
+// ParseKingfisherReport parses Kingfisher's `--format json` output, hashes
+// matched secrets in-memory, and discards raw secret snippets so zero plaintext
+// credentials reach PostgreSQL or event logs.
+func ParseKingfisherReport(content []byte, stripPrefix string) ([]SecretFinding, error) {
 	trimmed := bytes.TrimSpace(content)
 	if len(trimmed) == 0 {
 		return nil, nil
 	}
-	if trimmed[0] == '[' {
-		return parseTruffleHogJSONArray(trimmed)
+	var report kingfisherReport
+	if err := json.Unmarshal(trimmed, &report); err != nil {
+		return nil, fmt.Errorf("decode kingfisher report: %w", err)
 	}
-	return parseTruffleHogJSONL(trimmed)
-}
 
-func parseTruffleHogJSONArray(content []byte) ([]SecretFinding, error) {
-	var rows []map[string]any
-	if err := json.Unmarshal(content, &rows); err != nil {
-		return nil, fmt.Errorf("decode trufflehog report: %w", err)
-	}
-	return collectTruffleHogFindings(rows)
-}
-
-func parseTruffleHogJSONL(content []byte) ([]SecretFinding, error) {
-	rows := make([]map[string]any, 0)
-	for _, line := range bytes.Split(content, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		// trufflehog interleaves human-readable log lines on stdout; only
-		// object lines are findings.
-		if len(line) == 0 || line[0] != '{' {
+	findings := make([]SecretFinding, 0, len(report.Findings))
+	for _, entry := range report.Findings {
+		match := strings.TrimSpace(entry.Finding.Snippet)
+		if match == "" {
 			continue
 		}
-		var raw map[string]any
-		if err := json.Unmarshal(line, &raw); err != nil {
-			return nil, fmt.Errorf("decode trufflehog jsonl row: %w", err)
+		ruleID := strings.TrimSpace(entry.Rule.ID)
+		if ruleID == "" {
+			ruleID = strings.TrimSpace(entry.Rule.Name)
 		}
-		rows = append(rows, raw)
-	}
-	return collectTruffleHogFindings(rows)
-}
+		filePath := ""
+		commitSHA := ""
+		commitDate := ""
+		authorEmail := ""
+		if entry.Finding.GitMetadata != nil {
+			filePath = strings.TrimSpace(entry.Finding.GitMetadata.File.Path)
+			commitSHA = strings.TrimSpace(entry.Finding.GitMetadata.Commit.ID)
+			commitDate = strings.TrimSpace(entry.Finding.GitMetadata.Commit.Date)
+			authorEmail = strings.TrimSpace(entry.Finding.GitMetadata.Commit.Author.Email)
+		}
+		if filePath == "" {
+			filePath = strings.TrimSpace(entry.Finding.Path)
+		}
+		if stripPrefix != "" {
+			filePath = strings.TrimPrefix(filePath, stripPrefix)
+		}
+		filePath = filepath.ToSlash(filePath)
 
-func collectTruffleHogFindings(rows []map[string]any) ([]SecretFinding, error) {
-	findings := make([]SecretFinding, 0, len(rows))
-	for _, raw := range rows {
-		finding, ok, err := decodeTruffleHogRow(raw)
-		if err != nil {
-			return nil, err
+		secretHash := HashSecret(match)
+		outcome := strings.ToLower(strings.TrimSpace(entry.Finding.Validation.Outcome))
+		verified := outcome == "active" || outcome == "valid"
+
+		severity := mapKingfisherSeverity(outcome, entry.Finding.Confidence)
+		startLine := entry.Finding.Line
+		desc := strings.TrimSpace(entry.Rule.Description)
+		if desc == "" {
+			desc = strings.TrimSpace(entry.Rule.Title)
 		}
-		if ok {
-			findings = append(findings, finding)
+		if desc == "" {
+			desc = ruleID
 		}
+		secretType := strings.TrimSpace(entry.Rule.Name)
+		if secretType == "" {
+			secretType = ruleID
+		}
+
+		rawMeta := map[string]any{
+			"rule_id":            ruleID,
+			"rule_name":          entry.Rule.Name,
+			"confidence":         entry.Finding.Confidence,
+			"entropy":            entry.Finding.Entropy,
+			"language":           entry.Finding.Language,
+			"validation_outcome": entry.Finding.Validation.Outcome,
+			"validation_status":  entry.Finding.Validation.Status,
+			"commit":             commitSHA,
+			"date":               commitDate,
+			"fingerprint":        entry.Finding.Fingerprint,
+			"line":               startLine,
+			"column_start":       entry.Finding.ColumnStart,
+			"column_end":         entry.Finding.ColumnEnd,
+			"file":               filePath,
+		}
+
+		f := SecretFinding{
+			Tool:        "kingfisher",
+			RuleID:      ruleID,
+			Description: desc,
+			Severity:    severity,
+			FilePath:    filePath,
+			StartLine:   startLine,
+			EndLine:     startLine,
+			SecretType:  secretType,
+			SecretHash:  secretHash,
+			CommitSHA:   commitSHA,
+			AuthorEmail: authorEmail,
+			Verified:    verified,
+			Metadata:    SafeMetadata(rawMeta),
+		}
+		f.Fingerprint = ComputeFingerprint(f.FilePath, f.StartLine, f.SecretHash)
+		findings = append(findings, f)
+	}
+	if len(findings) == 0 {
+		return nil, nil
 	}
 	return findings, nil
 }
 
-func decodeTruffleHogRow(raw map[string]any) (SecretFinding, bool, error) {
-	encoded, err := json.Marshal(raw)
-	if err != nil {
-		return SecretFinding{}, false, fmt.Errorf("marshal trufflehog finding: %w", err)
-	}
-	var row trufflehogRow
-	if err := json.Unmarshal(encoded, &row); err != nil {
-		return SecretFinding{}, false, fmt.Errorf("decode trufflehog finding: %w", err)
-	}
-	match := strings.TrimSpace(row.Raw)
-	if match == "" {
-		return SecretFinding{}, false, nil
-	}
-	ruleID := trufflehogRuleID(row)
-	startLine := trufflehogStartLine(row)
-	secretHash := HashSecret(match)
-	// ADR-010: never store the raw secret. The row carries it in Raw/RawV2 and
-	// Metadata is persisted verbatim into the finding.
-	delete(raw, "Raw")
-	delete(raw, "RawV2")
-	finding := SecretFinding{
-		Tool:        "trufflehog",
-		RuleID:      ruleID,
-		Description: ruleID,
-		Severity:    mapVerifiedSeverity(row.Verified),
-		FilePath:    trufflehogFilePath(row),
-		StartLine:   startLine,
-		EndLine:     trufflehogEndLine(row, startLine),
-		SecretType:  ruleID,
-		SecretHash:  secretHash,
-		CommitSHA:   strings.TrimSpace(row.SourceMeta.Data.Git.Commit),
-		AuthorEmail: strings.TrimSpace(row.SourceMeta.Data.Git.Email),
-		Verified:    row.Verified,
-		Metadata:    SafeMetadata(raw),
-	}
-	finding.Fingerprint = ComputeFingerprint(finding.FilePath, finding.StartLine, finding.SecretHash)
-	return finding, true, nil
-}
-
-func trufflehogFilePath(row trufflehogRow) string {
-	for _, candidate := range []string{row.File, row.SourceMeta.Data.Git.File, row.SourceMeta.Data.Filesystem.File} {
-		if value := strings.TrimSpace(candidate); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func trufflehogRuleID(row trufflehogRow) string {
-	ruleID := strings.TrimSpace(row.DetectorName)
-	if ruleID == "" {
-		ruleID = strings.TrimSpace(row.DetectorType)
-	}
-	return ruleID
-}
-
-func trufflehogStartLine(row trufflehogRow) int32 {
-	for _, candidate := range []int32{row.StartLine, row.Line, row.SourceMeta.Data.Git.StartLine, row.SourceMeta.Data.Git.Line, row.SourceMeta.Data.Filesystem.StartLine, row.SourceMeta.Data.Filesystem.Line} {
-		if candidate != 0 {
-			return candidate
-		}
-	}
-	return 0
-}
-
-func trufflehogEndLine(row trufflehogRow, startLine int32) int32 {
-	for _, candidate := range []int32{row.EndLine, row.SourceMeta.Data.Git.EndLine, row.SourceMeta.Data.Filesystem.EndLine} {
-		if candidate != 0 {
-			return candidate
-		}
-	}
-	return startLine
-}
-
-func severityFromTags(tags []string) string {
-	for _, tag := range tags {
-		normalized := NormalizeSeverity(tag)
-		if normalized != "high" || strings.EqualFold(strings.TrimSpace(tag), "high") {
-			return normalized
-		}
-	}
-	return "high"
-}
-
-func mapVerifiedSeverity(verified bool) string {
-	if verified {
+func mapKingfisherSeverity(outcome, confidence string) string {
+	switch outcome {
+	case "active", "valid":
 		return "critical"
+	case "inactive", "invalid", "revoked":
+		return "low"
 	}
-	return "high"
+	switch strings.ToLower(strings.TrimSpace(confidence)) {
+	case "high":
+		return "high"
+	case "medium":
+		return "medium"
+	case "low":
+		return "low"
+	default:
+		return "high"
+	}
 }

@@ -72,6 +72,13 @@ func directiveFor(f apiFinding, reason string) (directive, bool) {
 		}
 		// Bandit stops reading test IDs at the next "#".
 		return directive{text: "nosec " + rule + " # " + reason, placement: placeTrailing, leaders: []string{"#"}}, true
+	case strings.Contains(tool, "fouine"):
+		if rule == "" {
+			return directive{}, false
+		}
+		return directive{text: "fouine:ignore " + rule + " -- " + reason, placement: placeAbove}, true
+	case strings.Contains(tool, "kingfisher"):
+		return directive{text: "kingfisher:ignore -- " + reason, placement: placeTrailing}, true
 	case strings.Contains(tool, "gitleaks"):
 		// gitleaks matches the literal "gitleaks:allow" anywhere on the line.
 		return directive{text: "gitleaks:allow -- " + reason, placement: placeTrailing}, true
@@ -180,12 +187,14 @@ func utf16Len(s string) int {
 // Directive patterns, matched case-insensitively on the finding's lines. The
 // optional capture lists the rule IDs a directive is limited to.
 var (
-	gosecDirective   = regexp.MustCompile(`(?i)#nosec\b([^-#\n]*)`)
-	banditDirective  = regexp.MustCompile(`(?i)#\s*nosec\b:?([^#\n]*)`)
-	semgrepDirective = regexp.MustCompile(`(?i)\bnosemgrep\b(?::\s*([^\n]*))?`)
-	eslintSameLine   = regexp.MustCompile(`(?i)eslint-disable-line\b([^\n]*)`)
-	eslintNextLine   = regexp.MustCompile(`(?i)eslint-disable-next-line\b([^\n]*)`)
-	gitleaksAllow    = regexp.MustCompile(`(?i)gitleaks:allow\b`)
+	gosecDirective      = regexp.MustCompile(`(?i)#nosec\b([^-#\n]*)`)
+	banditDirective     = regexp.MustCompile(`(?i)#\s*nosec\b:?([^#\n]*)`)
+	semgrepDirective    = regexp.MustCompile(`(?i)\bnosemgrep\b(?::\s*([^\n]*))?`)
+	eslintSameLine      = regexp.MustCompile(`(?i)eslint-disable-line\b([^\n]*)`)
+	eslintNextLine      = regexp.MustCompile(`(?i)eslint-disable-next-line\b([^\n]*)`)
+	fouineDirective     = regexp.MustCompile(`(?i)\bfouine:ignore\b([^-\n]*)`)
+	kingfisherDirective = regexp.MustCompile(`(?i)kingfisher:ignore\b`)
+	gitleaksAllow       = regexp.MustCompile(`(?i)gitleaks:allow\b`)
 )
 
 // suppressedInSource reports whether the current buffer already carries the
@@ -219,6 +228,10 @@ func suppressedInSource(f apiFinding, lines []string, start, end int) bool {
 		return on(eslintSameLine, start, end) || on(eslintNextLine, start-1, start-1)
 	case strings.Contains(tool, "bandit"):
 		return on(banditDirective, start, end)
+	case strings.Contains(tool, "fouine"):
+		return on(fouineDirective, start-1, end)
+	case strings.Contains(tool, "kingfisher"):
+		return on(kingfisherDirective, start-1, end)
 	case strings.Contains(tool, "gitleaks"):
 		return on(gitleaksAllow, start, end)
 	}

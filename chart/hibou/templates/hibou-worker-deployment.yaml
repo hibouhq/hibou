@@ -99,7 +99,7 @@ spec:
             - name: HIBOU_SECRET_SCAN_TEMP_DIR
               value: {{ if .Values.hibou.worker.scratch.enabled }}{{ .Values.hibou.worker.scratch.mountPath | quote }}{{ else }}""{{ end }}
             {{- if .Values.hibou.worker.scratch.enabled }}
-            {{- /* Read-only rootfs: /tmp is not writable; git, gitleaks and trufflehog all honor TMPDIR. */}}
+            {{- /* Read-only rootfs: /tmp is not writable; git and kingfisher both honor TMPDIR. */}}
             - name: TMPDIR
               value: {{ .Values.hibou.worker.scratch.mountPath | quote }}
             {{- end }}

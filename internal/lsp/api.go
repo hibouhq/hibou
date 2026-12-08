@@ -426,16 +426,34 @@ func webURL(server string, r repoRef, query url.Values) string {
 }
 
 type apiSearchPreset struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Query string `json:"query"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Query    string `json:"query"`
+	Scope    string `json:"scope,omitempty"`
+	Editable bool   `json:"editable,omitempty"`
 }
 
 // searchPresets lists the token owner's findings presets, the same ones the
-// web UI's filter bar offers (ADR-033; readable by token since ADR-042).
+// web UI's filter bar offers (ADR-033; readable/writable by token since ADR-062).
 func (c *apiClient) searchPresets(ctx context.Context) ([]apiSearchPreset, error) {
 	var out []apiSearchPreset
 	q := url.Values{}
 	q.Set("surface", "findings")
 	return out, c.get(ctx, "/users/me/search-presets", q, &out)
+}
+
+func (c *apiClient) createSearchPreset(ctx context.Context, name, query string) (apiSearchPreset, error) {
+	var out apiSearchPreset
+	body := map[string]string{"surface": "findings", "name": name, "query": query}
+	return out, c.do(ctx, http.MethodPost, "/users/me/search-presets", nil, body, &out, nil)
+}
+
+func (c *apiClient) updateSearchPreset(ctx context.Context, id, name, query string) (apiSearchPreset, error) {
+	var out apiSearchPreset
+	body := map[string]string{"name": name, "query": query}
+	return out, c.do(ctx, http.MethodPut, "/users/me/search-presets/"+url.PathEscape(id), nil, body, &out, nil)
+}
+
+func (c *apiClient) deleteSearchPreset(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/users/me/search-presets/"+url.PathEscape(id), nil, nil, nil, nil)
 }

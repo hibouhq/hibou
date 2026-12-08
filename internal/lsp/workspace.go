@@ -38,28 +38,35 @@ type workspace struct {
 	refreshMu     sync.Mutex // serialises refreshes
 	remediationMu sync.Mutex // serialises per-workspace remediation mutations
 
-	mu        sync.Mutex
-	started   bool
-	lastHead  string
-	branch    string
-	repo      *repoRef
-	repoInfo  apiRepo
-	state     string
-	message   string
-	snapshot  *pickedSnapshot
-	findings  []apiFinding
-	byPath    map[string][]int // repo-relative path -> indexes into findings
-	byAbsPath map[string][]int // absolute scanner paths (CI checkout) -> indexes
-	truncated bool
-	pr        string
-	gate      *apiGate
-	ancestors map[string]bool // "sha head" -> isAncestor
-	scanned   map[string]*scannedFile
-	coverage  map[string]*apiCoverageSource
-	refs      []apiRef
-	diskKey   string          // snapshot@HEAD#digest the closed files were last published for
-	digest    string          // findingsDigest of the current findings
-	diskURIs  map[string]bool // closed files currently carrying diagnostics
+	mu            sync.Mutex
+	started       bool
+	isPrimary     bool
+	isWorktree    bool
+	relPath       string
+	lastHead      string
+	branch        string
+	repo          *repoRef
+	repoInfo      apiRepo
+	state         string
+	message       string
+	snapshot      *pickedSnapshot
+	findings      []apiFinding
+	byPath        map[string][]int // repo-relative path -> indexes into findings
+	byAbsPath     map[string][]int // absolute scanner paths (CI checkout) -> indexes
+	truncated     bool
+	pr            string
+	gate          *apiGate
+	ancestors     map[string]bool // "sha head" -> isAncestor
+	scanned       map[string]*scannedFile
+	coverage      map[string]*apiCoverageSource
+	refs          []apiRef
+	diskKey       string                  // snapshot@HEAD#digest the closed files were last published for
+	digest        string                  // findingsDigest of the current findings
+	diskURIs      map[string]bool         // closed files currently carrying diagnostics
+	fouine        *fouineBridge           // supervised local analyzer (Connected Mode fallback)
+	localStatus   *localEngineStatus      // latest Fouine local engine state
+	localFindings []panelFinding          // latest Fouine local findings
+	fouineDiags   map[string][]diagnostic // URI -> latest local Fouine diagnostics
 }
 
 type pickedSnapshot struct {
@@ -77,7 +84,16 @@ type scannedFile struct {
 }
 
 func newWorkspace(s *Server, root string) *workspace {
-	return &workspace{s: s, root: root, git: git{root: root}, state: stateNoSnapshot, ancestors: map[string]bool{}, scanned: map[string]*scannedFile{}, coverage: map[string]*apiCoverageSource{}}
+	return &workspace{
+		s:           s,
+		root:        root,
+		git:         git{root: root},
+		state:       stateNoSnapshot,
+		ancestors:   map[string]bool{},
+		scanned:     map[string]*scannedFile{},
+		coverage:    map[string]*apiCoverageSource{},
+		fouineDiags: map[string][]diagnostic{},
+	}
 }
 
 func (w *workspace) isNew() bool {
@@ -99,18 +115,23 @@ func (w *workspace) headMoved(ctx context.Context) bool {
 
 // status is the hibou/status payload for one workspace.
 type status struct {
-	Root      string          `json:"root"`
-	State     string          `json:"state"`
-	Message   string          `json:"message,omitempty"`
-	Server    string          `json:"server,omitempty"`
-	User      string          `json:"user,omitempty"`
-	Repo      *repoRef        `json:"repo,omitempty"`
-	WebURL    string          `json:"webUrl,omitempty"`
-	Branch    string          `json:"branch,omitempty"`
-	Snapshot  *pickedSnapshot `json:"snapshot,omitempty"`
-	Counts    map[string]int  `json:"counts,omitempty"`
-	Truncated bool            `json:"truncated,omitempty"`
-	Gate      *gateStatus     `json:"gate,omitempty"`
+	Root       string             `json:"root"`
+	Mode       string             `json:"mode,omitempty"`
+	IsPrimary  bool               `json:"isPrimary,omitempty"`
+	IsWorktree bool               `json:"isWorktree,omitempty"`
+	RelPath    string             `json:"relPath,omitempty"`
+	State      string             `json:"state"`
+	Message    string             `json:"message,omitempty"`
+	Server     string             `json:"server,omitempty"`
+	User       string             `json:"user,omitempty"`
+	Repo       *repoRef           `json:"repo,omitempty"`
+	WebURL     string             `json:"webUrl,omitempty"`
+	Branch     string             `json:"branch,omitempty"`
+	Snapshot   *pickedSnapshot    `json:"snapshot,omitempty"`
+	Counts     map[string]int     `json:"counts,omitempty"`
+	Truncated  bool               `json:"truncated,omitempty"`
+	Gate       *gateStatus        `json:"gate,omitempty"`
+	Local      *localEngineStatus `json:"local,omitempty"`
 }
 
 type gateStatus struct {
@@ -123,11 +144,37 @@ type gateStatus struct {
 
 func (w *workspace) status() status {
 	w.s.mu.Lock()
-	server, user := w.s.server, w.s.user
+	server, user, mode := w.s.server, w.s.user, w.s.opts.Mode
 	w.s.mu.Unlock()
+	if mode == "" {
+		mode = "connected"
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	st := status{Root: w.root, State: w.state, Message: w.message, Server: server, User: user, Branch: w.branch, Snapshot: w.snapshot, Truncated: w.truncated}
+	st := status{
+		Root:       w.root,
+		Mode:       mode,
+		IsPrimary:  w.isPrimary,
+		IsWorktree: w.isWorktree,
+		RelPath:    w.relPath,
+		State:      w.state,
+		Message:    w.message,
+		Server:     server,
+		User:       user,
+		Branch:     w.branch,
+		Snapshot:   w.snapshot,
+		Truncated:  w.truncated,
+	}
+	if w.localStatus != nil {
+		cp := *w.localStatus
+		if w.localStatus.Counts != nil {
+			cp.Counts = make(map[string]int, len(w.localStatus.Counts))
+			for k, v := range w.localStatus.Counts {
+				cp.Counts[k] = v
+			}
+		}
+		st.Local = &cp
+	}
 	if w.repo != nil {
 		r := *w.repo
 		st.Repo = &r
@@ -144,11 +191,77 @@ func (w *workspace) status() status {
 				st.Counts[f.Severity]++
 			}
 		}
+	} else if st.Local != nil && len(st.Local.Counts) > 0 {
+		st.Counts = st.Local.Counts
 	}
 	if w.gate != nil {
 		st.Gate = &gateStatus{PR: w.pr, State: w.gate.State, Passed: w.gate.Passed, Reasons: w.gate.Reasons, URL: w.gate.TargetURL}
 	}
 	return st
+}
+
+func (w *workspace) setLocalStatus(ls *localEngineStatus) {
+	w.mu.Lock()
+	w.localStatus = ls
+	w.mu.Unlock()
+}
+
+func (w *workspace) setLocalFindings(list []panelFinding) {
+	cp := make([]panelFinding, len(list))
+	copy(cp, list)
+	w.mu.Lock()
+	w.localFindings = cp
+	w.mu.Unlock()
+}
+
+func (w *workspace) localFindingsCopy() []panelFinding {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.localFindings) == 0 {
+		return nil
+	}
+	cp := make([]panelFinding, len(w.localFindings))
+	copy(cp, w.localFindings)
+	return cp
+}
+
+func (w *workspace) setFouineDiagnostics(uri string, diags []diagnostic) {
+	cp := make([]diagnostic, len(diags))
+	copy(cp, diags)
+	for i := range cp {
+		if cp[i].Source == "" {
+			cp[i].Source = "fouine"
+		}
+	}
+	w.mu.Lock()
+	if w.fouineDiags == nil {
+		w.fouineDiags = map[string][]diagnostic{}
+	}
+	if len(cp) == 0 {
+		delete(w.fouineDiags, uri)
+	} else {
+		w.fouineDiags[uri] = cp
+	}
+	w.mu.Unlock()
+}
+
+func (w *workspace) fouineDiagnosticsFor(uri string) []diagnostic {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	list := w.fouineDiags[uri]
+	if len(list) == 0 {
+		return nil
+	}
+	cp := make([]diagnostic, len(list))
+	copy(cp, list)
+	return cp
+}
+
+func (s *Server) notifyWorkspaceStatus(ws *workspace) {
+	if s == nil || s.conn == nil || ws == nil {
+		return
+	}
+	_ = s.conn.notify("hibou/statusChanged", ws.status())
 }
 
 func (s *Server) statuses() []status {
@@ -213,8 +326,15 @@ func sameStatus(a, b status) bool {
 		}
 		return s.Gate.PR + s.Gate.State + strconv.FormatBool(s.Gate.Passed)
 	}
+	localStr := func(s status) string {
+		if s.Local == nil {
+			return ""
+		}
+		return fmt.Sprintf("%s|%d|%t|%v", s.Local.State, s.Local.RuleCount, s.Local.Scanning, s.Local.Counts)
+	}
 	return a.State == b.State && a.Message == b.Message && a.Branch == b.Branch && a.User == b.User &&
-		snap(a) == snap(b) && gate(a) == gate(b) && fmt.Sprint(a.Counts) == fmt.Sprint(b.Counts)
+		snap(a) == snap(b) && gate(a) == gate(b) && fmt.Sprint(a.Counts) == fmt.Sprint(b.Counts) &&
+		localStr(a) == localStr(b)
 }
 
 func (w *workspace) refresh(ctx context.Context, remote bool) {

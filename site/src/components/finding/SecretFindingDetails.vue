@@ -71,6 +71,187 @@
     </FindingSection>
 
     <FindingSection
+      v-if="hasRepoContext"
+      title="Live credential actions"
+      boxed
+    >
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="rounded-md border border-surface-border bg-surface-overlay px-3 py-1.5 text-xs font-medium text-gray-200 transition hover:border-accent/60 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="lifecycle.busy !== null"
+          @click="handleValidate"
+        >
+          {{ lifecycle.busy === 'validate' ? 'Validating…' : 'Validate live' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-md border border-surface-border bg-surface-overlay px-3 py-1.5 text-xs font-medium text-gray-200 transition hover:border-accent/60 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="lifecycle.busy !== null"
+          @click="handleBlastRadius"
+        >
+          {{ lifecycle.busy === 'blast_radius' ? 'Inspecting…' : 'Inspect blast radius' }}
+        </button>
+        <button
+          v-if="!resolved"
+          type="button"
+          class="rounded-md border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs font-medium text-red-200 transition hover:border-danger/70 hover:bg-danger/20 disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="lifecycle.busy !== null"
+          @click="requestRevokeConfirmation(lifecycle)"
+        >
+          Revoke at provider
+        </button>
+        <button
+          type="button"
+          class="ml-auto text-[11px] text-gray-400 underline decoration-surface-border underline-offset-2 transition hover:text-gray-200"
+          @click="lifecycle.showManualSecret = !lifecycle.showManualSecret"
+        >
+          {{ lifecycle.showManualSecret ? 'Hide manual secret' : 'Supply secret manually' }}
+        </button>
+      </div>
+
+      <p class="mt-2 text-[11px] text-gray-500">
+        Hibou ephemerally re-extracts the credential from the repository mirror only if needed and never stores raw credential bytes.
+      </p>
+
+      <div
+        v-if="lifecycle.showManualSecret"
+        class="mt-3 rounded-lg border border-surface-border-subtle bg-surface-overlay p-3"
+      >
+        <label class="block">
+          <span class="text-[11px] uppercase tracking-wide text-gray-500">Credential value (optional override)</span>
+          <input
+            v-model="lifecycle.manualSecret"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Leave blank to extract ephemerally from the bare mirror"
+            class="mt-1 w-full rounded-md border border-surface-border bg-surface-raised px-3 py-1.5 font-mono text-xs text-gray-100 placeholder:text-gray-600 focus:border-accent/60 focus:outline-none"
+          >
+        </label>
+        <p class="mt-1 text-[11px] text-gray-500">
+          Cleared from browser memory immediately after the request completes.
+        </p>
+      </div>
+
+      <div
+        v-if="lifecycle.confirmingRevoke"
+        class="mt-3 rounded-lg border border-danger/50 bg-danger/10 p-3 text-xs text-red-100"
+      >
+        <p class="font-medium">
+          Confirm immediate revocation at the credential issuer
+        </p>
+        <p class="mt-1 text-red-200/80">
+          This calls Kingfisher&apos;s provider revocation endpoint directly. Dependent services using this credential will stop authenticating immediately.
+        </p>
+        <div class="mt-2.5 flex items-center gap-2">
+          <button
+            type="button"
+            class="rounded-md bg-danger px-3 py-1 text-xs font-medium text-white transition hover:bg-danger/90 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="lifecycle.busy !== null"
+            @click="handleConfirmRevoke"
+          >
+            {{ lifecycle.busy === 'revoke' ? 'Revoking…' : 'Confirm revocation' }}
+          </button>
+          <button
+            type="button"
+            class="rounded-md border border-surface-border px-2.5 py-1 text-xs text-gray-300 transition hover:text-white"
+            :disabled="lifecycle.busy !== null"
+            @click="cancelRevokeConfirmation(lifecycle)"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+
+      <p
+        v-if="lifecycle.actionError"
+        class="mt-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-red-200"
+      >
+        {{ lifecycle.actionError }}
+      </p>
+
+      <div
+        v-if="lifecycle.validationResult"
+        class="mt-3 rounded-lg border border-surface-border-subtle bg-surface-overlay p-3 text-xs"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            class="rounded-full border px-2 py-0.5 text-[11px] font-medium"
+            :class="lifecycle.validationResult.valid ? 'border-danger/50 bg-danger/15 text-red-200' : 'border-ok/40 bg-ok/10 text-ok'"
+          >
+            {{ lifecycle.validationResult.valid ? 'Active' : 'Inactive' }}
+          </span>
+          <span
+            v-if="lifecycle.validationResult.outcome"
+            class="font-mono text-gray-300"
+          >{{ lifecycle.validationResult.outcome }}</span>
+          <span
+            v-if="lifecycle.validationResult.status"
+            class="text-gray-400"
+          >{{ lifecycle.validationResult.status }}</span>
+        </div>
+        <p
+          v-if="lifecycle.validationResult.response"
+          class="mt-1.5 whitespace-pre-wrap text-gray-400"
+        >
+          {{ lifecycle.validationResult.response }}
+        </p>
+      </div>
+
+      <div
+        v-if="lifecycle.blastRadiusResult"
+        class="mt-3 rounded-lg border border-surface-border-subtle bg-surface-overlay p-3 text-xs"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            v-if="lifecycle.blastRadiusResult.provider"
+            class="font-medium text-white"
+          >{{ lifecycle.blastRadiusResult.provider }}</span>
+          <span
+            v-if="lifecycle.blastRadiusResult.identity"
+            class="font-mono text-gray-300"
+          >{{ lifecycle.blastRadiusResult.identity }}</span>
+          <span
+            v-if="lifecycle.blastRadiusResult.risk"
+            class="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200"
+          >risk: {{ lifecycle.blastRadiusResult.risk }}</span>
+        </div>
+        <div
+          v-if="lifecycle.blastRadiusResult.permissions?.length"
+          class="mt-2 flex flex-wrap gap-1.5"
+        >
+          <span
+            v-for="perm in lifecycle.blastRadiusResult.permissions"
+            :key="perm"
+            class="rounded-full border border-surface-border bg-surface-raised px-2 py-0.5 font-mono text-[11px] text-gray-300"
+          >{{ perm }}</span>
+        </div>
+      </div>
+
+      <div
+        v-if="lifecycle.revocationResult"
+        class="mt-3 rounded-lg border border-ok/30 bg-ok/10 p-3 text-xs text-gray-200"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-medium text-white">
+            {{ lifecycle.revocationResult.revoked ? 'Revoked' : 'Revocation response' }}
+          </span>
+          <span
+            v-if="lifecycle.revocationResult.status"
+            class="rounded-full bg-surface-overlay px-2 py-0.5 text-[11px] text-gray-300"
+          >{{ lifecycle.revocationResult.status }}</span>
+        </div>
+        <p
+          v-if="lifecycle.revocationResult.message"
+          class="mt-1 text-gray-300"
+        >
+          {{ lifecycle.revocationResult.message }}
+        </p>
+      </div>
+    </FindingSection>
+
+    <FindingSection
       v-if="finding.description && finding.description !== finding.title"
       title="Scanner notes"
     >
@@ -82,13 +263,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, reactive } from 'vue'
 
-import type { FindingDetail } from '@/api/client'
+import { api, type FindingDetail } from '@/api/client'
 import type { Fact } from '@/components/finding/facts'
 import FindingFacts from '@/components/finding/FindingFacts.vue'
 import FindingSection from '@/components/finding/FindingSection.vue'
 import { forgeBlobAtCommitUrl, forgeCommitUrl } from '@/lib/forgeLinks'
+import {
+  cancelRevokeConfirmation,
+  createSecretLifecycleState,
+  requestRevokeConfirmation,
+  runBlastRadiusSecret,
+  runConfirmRevokeSecret,
+  runValidateSecret,
+} from '@/lib/secretLifecycle'
 
 const props = defineProps<{
   detail: FindingDetail
@@ -110,6 +299,32 @@ const steps = [
 const finding = computed(() => props.detail.finding)
 const resolved = computed(() => finding.value.status === 'resolved')
 const commitSha = computed(() => finding.value.commit_sha || props.detail.occurrences[0]?.commit_sha || '')
+const hasRepoContext = computed(() => Boolean(props.provider && props.slug && props.repoSlug))
+const lifecycle = reactive(createSecretLifecycleState())
+
+function repoParams() {
+  return {
+    provider: props.provider ?? '',
+    slug: props.slug ?? '',
+    repoSlug: props.repoSlug ?? '',
+    vulnId: finding.value.id,
+  }
+}
+
+function handleValidate() {
+  if (!hasRepoContext.value) return
+  void runValidateSecret(lifecycle, api, repoParams())
+}
+
+function handleBlastRadius() {
+  if (!hasRepoContext.value) return
+  void runBlastRadiusSecret(lifecycle, api, repoParams())
+}
+
+function handleConfirmRevoke() {
+  if (!hasRepoContext.value) return
+  void runConfirmRevokeSecret(lifecycle, api, repoParams())
+}
 
 const leakFacts = computed<Fact[]>(() => [
   // File and commit link straight into the forge when its URL is known.

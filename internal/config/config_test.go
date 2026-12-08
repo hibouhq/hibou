@@ -123,7 +123,7 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("HIBOU_WORKER_LEASE_DURATION", "9m")
 	t.Setenv("HIBOU_WORKER_HEARTBEAT_INTERVAL", "3m")
 	t.Setenv("HIBOU_SECRET_SCAN_ENABLED", "true")
-	t.Setenv("HIBOU_SECRET_SCAN_PROVIDERS", "gitleaks,github")
+	t.Setenv("HIBOU_SECRET_SCAN_PROVIDERS", "kingfisher,github")
 	t.Setenv("HIBOU_SECRET_SCAN_TEMP_DIR", "/tmp/hibou-secrets")
 	t.Setenv("HIBOU_SECRET_SCAN_ON_PUSH", "true")
 	t.Setenv("HIBOU_SECRET_SCAN_MAX_CONCURRENCY", "2")

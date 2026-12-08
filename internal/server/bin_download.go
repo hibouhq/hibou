@@ -29,22 +29,33 @@ var (
 // so they are no defence against that server itself.
 func (s *Server) handleBinVersion(w http.ResponseWriter, r *http.Request) {
 	checksums := map[string]string{}
+	fouineChecksums := map[string]string{}
 	if dir, err := binDir(); err == nil {
 		for _, osName := range binOSes {
 			for _, arch := range binArches {
 				if sum, ok := binChecksum(filepath.Join(dir, binFilename(osName, arch))); ok {
 					checksums[osName+"/"+arch] = sum
 				}
+				if sum, ok := binChecksum(filepath.Join(dir, fouineBinFilename(osName, arch))); ok {
+					fouineChecksums[osName+"/"+arch] = sum
+				}
 			}
 		}
 	}
-	api.JSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"version": version.Version,
 		"commit":  version.Commit,
 		"os":      runtime.GOOS,
 		"arch":    runtime.GOARCH,
 		"sha256":  checksums,
-	})
+	}
+	if len(fouineChecksums) > 0 {
+		resp["fouine"] = map[string]any{
+			"version": version.Version,
+			"sha256":  fouineChecksums,
+		}
+	}
+	api.JSON(w, http.StatusOK, resp)
 }
 
 // binChecksums caches each binary's sha256 by path, size and mtime, so the
@@ -92,6 +103,14 @@ func binFilename(osName, arch string) string {
 	return fmt.Sprintf("hibou-%s-%s%s", osName, arch, ext)
 }
 
+func fouineBinFilename(osName, arch string) string {
+	ext := ""
+	if osName == "windows" {
+		ext = ".exe"
+	}
+	return fmt.Sprintf("fouine-%s-%s%s", osName, arch, ext)
+}
+
 // binDir is the directory of the resolved server executable; the CLI
 // binaries live next to it.
 func binDir() (string, error) {
@@ -121,6 +140,14 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBinDownload(w http.ResponseWriter, r *http.Request) {
+	s.servePlatformBinary(w, r, binFilename, "binary")
+}
+
+func (s *Server) handleFouineBinDownload(w http.ResponseWriter, r *http.Request) {
+	s.servePlatformBinary(w, r, fouineBinFilename, "fouine binary")
+}
+
+func (s *Server) servePlatformBinary(w http.ResponseWriter, r *http.Request, nameFn func(osName, arch string) string, label string) {
 	reqOS := chi.URLParam(r, "os")
 	reqArch := chi.URLParam(r, "arch")
 
@@ -131,14 +158,14 @@ func (s *Server) handleBinDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filename := binFilename(reqOS, reqArch)
+	filename := nameFn(reqOS, reqArch)
 	exeDir, err := binDir()
 	if err != nil {
 		api.JSONError(w, http.StatusInternalServerError, "cannot locate server binary")
 		return
 	}
 
-	// All binaries live next to the resolved executable
+	// All binaries live next to the resolved executable.
 	binPath := filepath.Join(exeDir, filename)
 	if sum, ok := binChecksum(binPath); ok {
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -149,5 +176,5 @@ func (s *Server) handleBinDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	api.JSONError(w, http.StatusNotFound, fmt.Sprintf("binary not available for %s/%s", reqOS, reqArch))
+	api.JSONError(w, http.StatusNotFound, fmt.Sprintf("%s not available for %s/%s", label, reqOS, reqArch))
 }

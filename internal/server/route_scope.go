@@ -136,14 +136,13 @@ var routeScopes = map[string]routeScope{
 	"DELETE /api/v1/users/me/api-keys/{keyID}":      sessionOnlyRoute(),
 	"POST /api/v1/users/me/api-keys/{keyID}/rotate": sessionOnlyRoute(),
 
-	// Personal search presets. Reading them is the token owner's own UI state
-	// (like GET /users/me): the IDE extensions offer the same presets as the
-	// web UI (ADR-042, amending ADR-033). Writes stay browser-only. The handler
-	// refuses tokens without a user (service principals).
+	// Personal search presets. Reading and managing personal UI presets via
+	// the user-owned IDE token is allowed since ADR-062 (amending ADR-033 /
+	// ADR-042). Handlers refuse tokens without a user (service principals).
 	"GET /api/v1/users/me/search-presets/":              selfRoute(),
-	"POST /api/v1/users/me/search-presets/":             sessionOnlyRoute(),
-	"PUT /api/v1/users/me/search-presets/{presetID}":    sessionOnlyRoute(),
-	"DELETE /api/v1/users/me/search-presets/{presetID}": sessionOnlyRoute(),
+	"POST /api/v1/users/me/search-presets/":             selfRoute(),
+	"PUT /api/v1/users/me/search-presets/{presetID}":    selfRoute(),
+	"DELETE /api/v1/users/me/search-presets/{presetID}": selfRoute(),
 
 	"GET /api/v1/orgs/onboardable": sessionOnlyRoute(),
 	"POST /api/v1/orgs/":           sessionOnlyRoute(),
@@ -395,8 +394,11 @@ var routeScopes = map[string]routeScope{
 	"POST " + repoRoute + "/components/scan": needs(apitoken.CapComponents, apitoken.AccessWrite),
 	"POST " + repoRoute + "/sbom/compare":    needs(apitoken.CapComponents, apitoken.AccessRead),
 
-	"GET " + repoRoute + "/secrets/jobs":  needs(apitoken.CapSecrets, apitoken.AccessRead),
-	"POST " + repoRoute + "/secrets/scan": needs(apitoken.CapSecrets, apitoken.AccessWrite),
+	"GET " + repoRoute + "/secrets/jobs":                   needs(apitoken.CapSecrets, apitoken.AccessRead),
+	"POST " + repoRoute + "/secrets/scan":                  needs(apitoken.CapSecrets, apitoken.AccessWrite),
+	"POST " + repoRoute + "/secrets/{vulnID}/validate":     needs(apitoken.CapSecrets, apitoken.AccessWrite),
+	"POST " + repoRoute + "/secrets/{vulnID}/blast-radius": needs(apitoken.CapSecrets, apitoken.AccessRead),
+	"POST " + repoRoute + "/secrets/{vulnID}/revoke":       needs(apitoken.CapSecrets, apitoken.AccessWrite),
 	// Dependency extraction (ADR-045) writes components, like a component scan.
 	"POST " + repoRoute + "/dependencies/extract":                            needs(apitoken.CapComponents, apitoken.AccessWrite),
 	"GET " + repoRoute + "/dependencies/extraction":                          needs(apitoken.CapComponents, apitoken.AccessRead),

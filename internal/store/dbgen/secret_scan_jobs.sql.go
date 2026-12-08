@@ -48,12 +48,13 @@ candidate AS (
 				)
 			)
 		)
-		AND j.attempts < $3
+		AND ($3::text = '' OR j.mode = $3::text)
+		AND j.attempts < $4
 		AND (
 			j.claim_expires_at IS NULL
 			OR j.claim_expires_at < NOW()
 		)
-	ORDER BY ols.last_started_at ASC NULLS FIRST, j.created_at ASC, j.id ASC
+	ORDER BY CASE WHEN j.mode = 'incremental' THEN 0 ELSE 1 END ASC, ols.last_started_at ASC NULLS FIRST, j.created_at ASC, j.id ASC
 	FOR UPDATE OF j SKIP LOCKED
 	LIMIT 1
 )
@@ -72,6 +73,7 @@ RETURNING j.id, j.repo_id, j.ref_name, j.mode, j.from_commit, j.to_commit, j.sna
 type ClaimNextSecretScanJobParams struct {
 	WorkerID       sql.NullString `json:"worker_id"`
 	ClaimExpiresAt sql.NullTime   `json:"claim_expires_at"`
+	ModeFilter     string         `json:"mode_filter"`
 	MaxAttempts    int32          `json:"max_attempts"`
 }
 
@@ -84,7 +86,12 @@ type ClaimNextSecretScanJobParams struct {
 // Candidates are ordered by when their org was last served (round-robin;
 // never-served orgs first), then by age within the org.
 func (q *Queries) ClaimNextSecretScanJob(ctx context.Context, arg ClaimNextSecretScanJobParams) (SecretScanJob, error) {
-	row := q.db.QueryRowContext(ctx, claimNextSecretScanJob, arg.WorkerID, arg.ClaimExpiresAt, arg.MaxAttempts)
+	row := q.db.QueryRowContext(ctx, claimNextSecretScanJob,
+		arg.WorkerID,
+		arg.ClaimExpiresAt,
+		arg.ModeFilter,
+		arg.MaxAttempts,
+	)
 	var i SecretScanJob
 	err := row.Scan(
 		&i.ID,

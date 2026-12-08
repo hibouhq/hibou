@@ -10,14 +10,12 @@ ARG SOURCE_DATE_EPOCH=0
 ARG TARGETARCH
 ARG BASE_IMAGE=hibou-base:latest
 ARG INCLUDE_EXTRA_CLI_BINARIES=false
-# renovate: datasource=github-releases depName=betterleaks/betterleaks extractVersion=^v(?<version>.+)$
-ARG BETTERLEAKS_VERSION=1.7.1
-# SHA-256 of the linux release archives for BETTERLEAKS_VERSION, from the
-# release's checksums.txt (cross-checked against the GitHub asset digests).
-# A version bump without updating both fails the build instead of trusting a
-# checksum fetched next to the archive.
-ARG BETTERLEAKS_SHA256_AMD64=48d9ae267b46677c9943cf9291bed682ed7b37b5b2c6ffbdea47a155495e5dcc
-ARG BETTERLEAKS_SHA256_ARM64=c350f1c94c7187f81a8900aa17b50ee868fdc72e89dac849d68d757754665721
+# renovate: datasource=github-releases depName=mongodb/kingfisher extractVersion=^v(?<version>.+)$
+ARG KINGFISHER_VERSION=2.22.0
+# SHA-256 of the linux release archives for KINGFISHER_VERSION, verified against
+# GitHub release asset digests.
+ARG KINGFISHER_SHA256_AMD64=a2cbdddbff5d5e779ede609af477ddc517632f7cbc8dd9269b4bb4475f60e0f0
+ARG KINGFISHER_SHA256_ARM64=a1f9fc8adeac15dfda9925f92335eba1844a74b7cf4200c07c4d758fd1284d66
 
 # --- Runtime (Wolfi-based, reproducible, 0 CVE) ---
 # Built from apko.yaml. CI publishes a multi-arch base image and passes BASE_IMAGE.
@@ -25,30 +23,31 @@ ARG BETTERLEAKS_SHA256_ARM64=c350f1c94c7187f81a8900aa17b50ee868fdc72e89dac849d68
 # To update: apko lock apko.yaml.
 FROM ${BASE_IMAGE} AS runtime
 
-# betterleaks is not packaged in wolfi (unlike gitleaks, which comes from
-# apko.yaml), so it ships from its GitHub release, verified against the
-# per-arch SHA-256 pinned above. It needs no shell at runtime (pure go-git),
-# which is why it — and not trufflehog — is the verification engine we ship.
-# Checksum-verified content keeps the layer stable across rebuilds despite the
-# network fetch.
-# Pinned to the multi-arch index digest; Renovate keeps the tag and digest current.
-FROM alpine:3@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS betterleaks
+# Kingfisher ships as a static Apache-2.0 binary with zero external runtime
+# dependencies (`readelf -l` / `PATH=""` verified, ADR-063). Pre-baking its
+# Vectorscan rule database at image build time eliminates the ~11 s cold
+# rule-compile hit on worker pods.
+FROM alpine:3@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS kingfisher
 ARG TARGETARCH
-ARG BETTERLEAKS_VERSION
-ARG BETTERLEAKS_SHA256_AMD64
-ARG BETTERLEAKS_SHA256_ARM64
+ARG KINGFISHER_VERSION
+ARG KINGFISHER_SHA256_AMD64
+ARG KINGFISHER_SHA256_ARM64
 RUN set -eux; \
 	apk add --no-cache curl; \
 	case "${TARGETARCH}" in \
-		amd64) arch=x64; sum="${BETTERLEAKS_SHA256_AMD64}" ;; \
-		arm64) arch=arm64; sum="${BETTERLEAKS_SHA256_ARM64}" ;; \
+		amd64) arch=x64; sum="${KINGFISHER_SHA256_AMD64}" ;; \
+		arm64) arch=arm64; sum="${KINGFISHER_SHA256_ARM64}" ;; \
 		*) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
 	esac; \
-	asset="betterleaks_${BETTERLEAKS_VERSION}_linux_${arch}.tar.gz"; \
-	curl -fsSLO "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/${asset}"; \
+	asset="kingfisher-linux-${arch}.tgz"; \
+	curl -fsSLO "https://github.com/mongodb/kingfisher/releases/download/v${KINGFISHER_VERSION}/${asset}"; \
 	echo "${sum}  ${asset}" | sha256sum -c -; \
-	tar -xzf "${asset}" -C /usr/local/bin betterleaks; \
-	/usr/local/bin/betterleaks version
+	tar -xzf "${asset}" -C /usr/local/bin kingfisher; \
+	chmod 0555 /usr/local/bin/kingfisher; \
+	/usr/local/bin/kingfisher --version; \
+	mkdir -p /tmp/empty /var/cache/kingfisher; \
+	KF_RULE_CACHE_DIR=/var/cache/kingfisher /usr/local/bin/kingfisher scan /tmp/empty --git-history none --no-validate --no-update-check || true; \
+	chmod -R a+rX /var/cache/kingfisher
 
 # Pinned to the multi-arch index digest; Renovate keeps the tag and digest current.
 FROM busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 AS prep
@@ -78,7 +77,9 @@ FROM runtime
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 
 COPY --from=prep /out/ /usr/local/bin/
-COPY --from=betterleaks /usr/local/bin/betterleaks /usr/local/bin/betterleaks
+COPY --from=kingfisher /usr/local/bin/kingfisher /usr/local/bin/kingfisher
+COPY --from=kingfisher /var/cache/kingfisher /var/cache/kingfisher
+ENV KF_RULE_CACHE_DIR=/var/cache/kingfisher
 
 USER nonroot:nonroot
 EXPOSE 8080
