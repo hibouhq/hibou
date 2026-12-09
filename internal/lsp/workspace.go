@@ -225,7 +225,7 @@ func (w *workspace) localFindingsCopy() []panelFinding {
 	return cp
 }
 
-func (w *workspace) setFouineDiagnostics(uri string, diags []diagnostic) {
+func (w *workspace) setFouineDiagnostics(uri string, diags []diagnostic) bool {
 	cp := make([]diagnostic, len(diags))
 	copy(cp, diags)
 	for i := range cp {
@@ -234,15 +234,20 @@ func (w *workspace) setFouineDiagnostics(uri string, diags []diagnostic) {
 		}
 	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.fouineDiags == nil {
 		w.fouineDiags = map[string][]diagnostic{}
 	}
+	_, had := w.fouineDiags[uri]
 	if len(cp) == 0 {
+		if !had {
+			return false
+		}
 		delete(w.fouineDiags, uri)
-	} else {
-		w.fouineDiags[uri] = cp
+		return true
 	}
-	w.mu.Unlock()
+	w.fouineDiags[uri] = cp
+	return true
 }
 
 func (w *workspace) fouineDiagnosticsFor(uri string) []diagnostic {

@@ -228,7 +228,9 @@ func (b *fouineBridge) handleNotification(ctx context.Context, method string, pa
 		if json.Unmarshal(params, &p) != nil {
 			return
 		}
-		b.ws.setFouineDiagnostics(p.URI, p.Diagnostics)
+		if !b.ws.setFouineDiagnostics(p.URI, p.Diagnostics) {
+			return
+		}
 		if doc := b.s.doc(p.URI); doc != nil {
 			b.s.publish(ctx, doc)
 		} else {
@@ -243,7 +245,7 @@ func (b *fouineBridge) handleNotification(ctx context.Context, method string, pa
 		b.mu.Lock()
 		c := b.conn
 		b.mu.Unlock()
-		if c != nil {
+		if c != nil && st.State == "ready" {
 			go b.fetchChildFindings(ctx, c)
 		}
 	}
@@ -345,6 +347,18 @@ func (b *fouineBridge) didClose(uri string) {
 		return
 	}
 	_ = c.notify("textDocument/didClose", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+	})
+}
+
+func (b *fouineBridge) didSave(uri string) {
+	b.mu.Lock()
+	c, ready := b.conn, b.ready
+	b.mu.Unlock()
+	if !ready || c == nil {
+		return
+	}
+	_ = c.notify("textDocument/didSave", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 	})
 }

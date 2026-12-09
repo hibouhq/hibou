@@ -223,7 +223,14 @@ func (s *Server) handle(ctx, sessionCtx context.Context, stop context.CancelFunc
 		}
 		s.didClose(p)
 		return nil, nil
-	case "textDocument/didSave", "workspace/didChangeConfiguration", "workspace/didChangeWatchedFiles", "$/setTrace":
+	case "textDocument/didSave":
+		var p didCloseParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		s.didSave(p)
+		return nil, nil
+	case "workspace/didChangeConfiguration", "workspace/didChangeWatchedFiles", "$/setTrace":
 		return nil, nil
 	case "textDocument/hover":
 		var p textDocumentPositionParams
@@ -433,6 +440,7 @@ func (s *Server) initialize(params json.RawMessage) (any, error) {
 			"textDocumentSync": map[string]any{
 				"openClose": true,
 				"change":    1, // full
+				"save":      true,
 			},
 			"hoverProvider": true,
 			"codeActionProvider": map[string]any{
@@ -554,12 +562,10 @@ func (s *Server) startLoops(ctx context.Context) {
 				ws.fouine.start(loopCtx)
 			}
 			// Nested checkouts (a sample project, a separate repository kept
-			// inside the folder) are tracked from the start, not only once one
-			// of their files is opened, so the panel can list every repository.
+			// inside the folder) are registered for repo switching, while their
+			// Fouine child process starts lazily when a file inside them is opened.
 			for _, nested := range nestedRepos(root, includeWorktrees) {
-				if ws := s.workspaceFor(loopCtx, nested); ws != nil && ws.fouine != nil {
-					ws.fouine.start(loopCtx)
-				}
+				s.workspaceFor(loopCtx, nested)
 			}
 		}
 		s.refreshAll(loopCtx, true)
@@ -655,7 +661,7 @@ func (s *Server) workspaceFor(ctx context.Context, path string) *workspace {
 		ws.isWorktree = true
 		ws.mu.Unlock()
 	}
-	if sessionCtx != nil && localEnabled {
+	if sessionCtx != nil && localEnabled && ws.isPrimary {
 		ws.fouine.start(sessionCtx)
 	}
 	return ws
@@ -686,8 +692,13 @@ func (s *Server) didOpen(ctx context.Context, p didOpenParams) {
 		s.mu.Lock()
 		doc.ws, doc.rel = ws, filepath.ToSlash(rel)
 		fouine := ws.fouine
+		sessionCtx := s.sessionCtx
+		localEnabled := s.opts.LocalAnalysis == nil || *s.opts.LocalAnalysis
 		s.mu.Unlock()
 		if fouine != nil {
+			if sessionCtx != nil && localEnabled {
+				fouine.start(sessionCtx)
+			}
 			fouine.didOpen(doc.uri, doc.version, doc.text)
 		}
 		if ws.isNew() {
@@ -721,6 +732,18 @@ func (s *Server) didChange(p didChangeParams) {
 	}
 	if doc != nil {
 		s.schedulePublish(doc)
+	}
+}
+
+func (s *Server) didSave(p didCloseParams) {
+	var fouine *fouineBridge
+	s.mu.Lock()
+	if doc := s.docs[p.TextDocument.URI]; doc != nil && doc.ws != nil {
+		fouine = doc.ws.fouine
+	}
+	s.mu.Unlock()
+	if fouine != nil {
+		fouine.didSave(p.TextDocument.URI)
 	}
 }
 
