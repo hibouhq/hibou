@@ -76,7 +76,7 @@ func directiveFor(f apiFinding, reason string) (directive, bool) {
 		if rule == "" {
 			return directive{}, false
 		}
-		return directive{text: "fouine:ignore " + rule + " -- " + reason, placement: placeAbove}, true
+		return directive{text: "fouine:disable " + rule + " -- " + reason, placement: placeAbove}, true
 	case strings.Contains(tool, "kingfisher"):
 		return directive{text: "kingfisher:ignore -- " + reason, placement: placeTrailing}, true
 	case strings.Contains(tool, "gitleaks"):
@@ -192,7 +192,7 @@ var (
 	semgrepDirective    = regexp.MustCompile(`(?i)\bnosemgrep\b(?::\s*([^\n]*))?`)
 	eslintSameLine      = regexp.MustCompile(`(?i)eslint-disable-line\b([^\n]*)`)
 	eslintNextLine      = regexp.MustCompile(`(?i)eslint-disable-next-line\b([^\n]*)`)
-	fouineDirective     = regexp.MustCompile(`(?i)\bfouine:ignore\b([^-\n]*)`)
+	fouineDirective     = regexp.MustCompile(`(?i)(?:\bfouine:(?:disable|ignore)\b|#\s*nosec\b)(.*?)(?:\s+--(?:\s|$)|\s*\*\/|\s*-->|$)`)
 	kingfisherDirective = regexp.MustCompile(`(?i)kingfisher:ignore\b`)
 	gitleaksAllow       = regexp.MustCompile(`(?i)gitleaks:allow\b`)
 )

@@ -22,7 +22,7 @@ func TestDirectiveEdits(t *testing.T) {
 		{"semgrep in python", finding("semgrep oss", "python.flask.xss"), "app.py", "    return render(x)", "    # reviewed\n    # nosemgrep: python.flask.xss\n", 0, 0},
 		{"eslint", finding("eslint", "no-eval"), "a.ts", "eval(x)", "// eslint-disable-next-line no-eval -- reviewed\n", 0, 0},
 		{"bandit", finding("bandit", "B602"), "a.py", "subprocess.call(x, shell=True)", " # nosec B602 # reviewed", 0, 30},
-		{"fouine", finding("fouine", "kingfisher.aws.1"), "a.go", "\tk := \"x\"", "\t// fouine:ignore kingfisher.aws.1 -- reviewed\n", 0, 0},
+		{"fouine", finding("fouine", "H-SEC-001"), "a.go", "\tk := \"x\"", "\t// fouine:disable H-SEC-001 -- reviewed\n", 0, 0},
 		{"kingfisher", apiFinding{ScannerName: "kingfisher", Type: "secret", PrimaryIdentifierKind: "rule", PrimaryIdentifierValue: "kingfisher.aws.1"}, "config.yaml", "key: abc", " # kingfisher:ignore -- reviewed", 0, 8},
 		{"gitleaks", apiFinding{ScannerName: "gitleaks", Type: "secret", PrimaryIdentifierKind: "rule", PrimaryIdentifierValue: "generic-api-key"}, "config.yaml", "key: abc", " # gitleaks:allow -- reviewed", 0, 8},
 	}
@@ -87,8 +87,10 @@ func TestSuppressedInSource(t *testing.T) {
 	}{
 		{"gitleaks allow", finding("gitleaks", "generic-api-key"), []string{`const k = "x" // gitleaks:allow -- test`}, 0, true},
 		{"kingfisher ignore", finding("kingfisher", "kingfisher.aws.1"), []string{`const k = "x" // kingfisher:ignore -- test`}, 0, true},
-		{"fouine ignore above", finding("fouine", "kingfisher.aws.1"), []string{"// fouine:ignore kingfisher.aws.1 -- test", `const k = "x"`}, 1, true},
-		{"fouine ignore other rule", finding("fouine", "kingfisher.aws.1"), []string{"// fouine:ignore kingfisher.stripe.1 -- test", `const k = "x"`}, 1, false},
+		{"fouine disable above", finding("fouine", "H-SEC-001"), []string{"// fouine:disable H-SEC-001 -- test", `const k = "x"`}, 1, true},
+		{"fouine ignore alias above", finding("fouine", "H-SEC-001"), []string{"// fouine:ignore H-SEC-001 -- test", `const k = "x"`}, 1, true},
+		{"fouine nosec above", finding("fouine", "H-GO-001"), []string{"// #nosec H-GO-001 -- test", `db.Query(q)`}, 1, true},
+		{"fouine disable other rule", finding("fouine", "H-SEC-001"), []string{"// fouine:disable H-SEC-002 -- test", `const k = "x"`}, 1, false},
 		{"gosec named rule", finding("gosec", "G304"), []string{`f, _ := os.Open(p) // #nosec G304 -- reviewed`}, 0, true},
 		{"gosec other rule", finding("gosec", "G304"), []string{`f, _ := os.Open(p) // #nosec G101 -- reviewed`}, 0, false},
 		{"gosec blanket", finding("gosec", "G304"), []string{`f, _ := os.Open(p) // #nosec`}, 0, true},
