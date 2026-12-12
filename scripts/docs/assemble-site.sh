@@ -3,7 +3,7 @@
 # version under /<version> (plus /stable for releases), versions.json, the
 # .hibou.yaml schema and the custom-domain CNAME. _site may already hold the
 # previous run's site, which this extends.
-# Inputs (env): VERSION, IS_LATEST. Run from the repository root.
+# Inputs (env): VERSION, IS_LATEST, DOCS_RELEASE (optional). Run from the repository root.
 set -euo pipefail
 
 mkdir -p _site
@@ -22,9 +22,23 @@ echo "hibouhq.com" > _site/CNAME
 rm -rf "_site/$VERSION"
 cp -r docs/dist "_site/$VERSION"
 
-# If this is a tag release, also deploy as "stable"
+# If this is a release deploy, refresh /stable from its dedicated /stable build.
 if [[ "$IS_LATEST" == "false" ]]; then
   rm -rf _site/stable
+  if [[ -d docs/dist-stable ]]; then
+    cp -r docs/dist-stable _site/stable
+  else
+    cp -r docs/dist _site/stable
+  fi
+elif [[ ! -d _site/stable ]]; then
+  # Self-heal /stable on a fresh or expired Pages artifact so landing links never 404.
+  (
+    cd docs
+    DOCS_BASE="/stable" \
+    PUBLIC_DOCS_VERSION="stable" \
+    DOCS_RELEASE="${DOCS_RELEASE:-latest}" \
+    npm run build
+  )
   cp -r docs/dist _site/stable
 fi
 

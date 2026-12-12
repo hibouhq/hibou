@@ -1,14 +1,7 @@
 ---
 title: "Fouine vs. OpenGrep: Sub-Second Deterministic Static Analysis from 210k LOC to the 38M-LOC Linux Kernel"
 description: "Why we built a deterministic, cache-warmed Rust SAST, IaC & Secrets engine that runs OpenGrep YAML rules 2x–6x faster cold and 146x–609x faster warm — plus benchmarks across five open-source codebases."
-date: 2026-12-12
-status: draft
-topics:
-  - fouine
-  - sast
-  - benchmark
-  - opengrep
-  - hibou
+lastUpdated: 2026-12-12
 ---
 
 Modern teams are caught between two broken choices in static security analysis:

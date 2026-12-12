@@ -546,3 +546,20 @@ jobs:
           server: ${{ vars.HIBOU_SERVER_URL }}
           token: ${{ secrets.HIBOU_API_TOKEN }}
           file: image-sbom.cdx.json
+
+  # github-pages environment permits deployments only from refs/heads/main.
+  # Trigger docs.yml on main with the published release tag so /vX.Y and
+  # /stable update cleanly after every release.
+  deploy-release-docs:
+    needs: ci
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Trigger docs deployment for release tag on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          REPO: ${{ github.repository }}
+        run: gh workflow run docs.yml -R "${REPO}" --ref main -f version="${TAG_NAME}"

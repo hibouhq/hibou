@@ -40,6 +40,46 @@ export default defineConfig({
                 { tag: "link", attrs: { rel: "preconnect", href: "https://fonts.googleapis.com" } },
                 { tag: "link", attrs: { rel: "preconnect", href: "https://fonts.gstatic.com", crossorigin: "anonymous" } },
                 { tag: "link", attrs: { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" } },
+                {
+                    tag: "script",
+                    attrs: { type: "module" },
+                    content: `const pres = document.querySelectorAll('pre[data-language="mermaid"]');
+if (pres.length > 0) {
+  import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs').then(({ default: mermaid }) => {
+    const getTheme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default');
+    let seq = 0;
+    const renderAll = async () => {
+      mermaid.initialize({ startOnLoad: false, theme: getTheme(), securityLevel: 'strict' });
+      for (const pre of pres) {
+        const box = pre.closest('.expressive-code') || pre.parentElement;
+        if (!box) continue;
+        if (!pre.dataset.mermaidSrc) {
+          const lines = Array.from(pre.querySelectorAll('.ec-line .code'));
+          pre.dataset.mermaidSrc = lines.length ? lines.map((l) => l.textContent).join('\\n') : (pre.textContent || '');
+        }
+        try {
+          if (!box.dataset.mermaidId) box.dataset.mermaidId = 'mmd-' + (++seq);
+          const id = box.dataset.mermaidId;
+          let out = box.parentElement?.querySelector('.mermaid-rendered[data-for="' + id + '"]');
+          const { svg } = await mermaid.render('svg-' + id + '-' + getTheme() + '-' + (++seq), pre.dataset.mermaidSrc);
+          if (!out) {
+            out = document.createElement('div');
+            out.className = 'mermaid-rendered not-content';
+            out.dataset.for = id;
+            out.style.margin = '1.25rem 0';
+            out.style.overflowX = 'auto';
+            box.style.display = 'none';
+            box.after(out);
+          }
+          out.innerHTML = svg;
+        } catch {}
+      }
+    };
+    renderAll();
+    new MutationObserver(() => renderAll()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }).catch(() => {});
+}`,
+                },
             ],
             social: [
                 {
@@ -93,6 +133,13 @@ export default defineConfig({
                         { label: "Overview", slug: "fouine/overview" },
                         { label: "Rules & Suppressions", slug: "fouine/rules-and-suppressions" },
                         { label: "CI, Caching & IDE", slug: "fouine/ci-and-ide" },
+                    ],
+                },
+                {
+                    label: "Blog",
+                    items: [
+                        { label: "Overview", slug: "blog" },
+                        { label: "Fouine vs. OpenGrep Benchmark", slug: "blog/fouine-showcase-and-opengrep-benchmark" },
                     ],
                 },
                 {

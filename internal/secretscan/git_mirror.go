@@ -311,7 +311,7 @@ func prepareMirrorDiffCommits(ctx context.Context, mirrorDir, home string, opts 
 		return nil
 	}
 	if errors.Is(fetchErr, ErrBranchNotFound) {
-		return fmt.Errorf("%w: %v", ErrBaseCommitUnreachable, fetchErr)
+		return fmt.Errorf("%w: %s", ErrBaseCommitUnreachable, fetchErr.Error())
 	}
 	return fetchErr
 }

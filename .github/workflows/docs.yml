@@ -47,6 +47,12 @@ jobs:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: scripts/docs/version.sh
 
+      - name: Check out release tag docs and schema
+        if: steps.version.outputs.checkout_ref != ''
+        env:
+          CHECKOUT_REF: ${{ steps.version.outputs.checkout_ref }}
+        run: git checkout "${CHECKOUT_REF}" -- docs internal/repoconfig/hibou-config.schema.json
+
       - name: Read Node version
         id: node
         run: scripts/docs/node-version.sh
@@ -60,6 +66,8 @@ jobs:
       - name: Build docs
         env:
           DOCS_VERSION: ${{ steps.version.outputs.version }}
+          DOCS_RELEASE: ${{ steps.version.outputs.docs_release }}
+          IS_LATEST: ${{ steps.version.outputs.is_latest }}
         run: scripts/docs/build.sh
 
       - name: Find previous site
@@ -81,6 +89,7 @@ jobs:
       - name: Assemble versioned site
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          DOCS_RELEASE: ${{ steps.version.outputs.docs_release }}
           IS_LATEST: ${{ steps.version.outputs.is_latest }}
         run: scripts/docs/assemble-site.sh
 
