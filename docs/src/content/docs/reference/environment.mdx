@@ -23,6 +23,21 @@ All Hibou configuration is done via environment variables. Variables use the `HI
 | `HIBOU_CVE_FEED_INTERVAL` | `15m` | CVE feed polling interval |
 | `HIBOU_CACHE_TTL` | `6h` | Advisory cache TTL (`6h`, `24h`, `30m`, etc.) |
 
+## Secret Scanning & Supply-Chain Posture
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HIBOU_SECRET_SCAN_ENABLED` | `false` | Enable server-side secret scanning workers |
+| `HIBOU_SECRET_SCAN_PROVIDERS` | (empty) | Comma-separated secret providers (`kingfisher`, `github`) |
+| `HIBOU_SECRET_SCAN_KINGFISHER_JOBS` | `4` | Concurrent Kingfisher scan jobs |
+| `HIBOU_SECRET_SCAN_VALIDATE_ON_SCAN` | `false` | Validate credentials automatically during scans |
+| `HIBOU_SECRET_SCAN_ON_PUSH` | `false` | Trigger merge-base delta secret scans on push |
+| `HIBOU_SECRET_SCAN_RULE_CACHE_DIR` | (empty) | Path to pre-baked Kingfisher rule cache |
+| `HIBOU_SECRET_SCAN_TIMEOUT` | `5m` | Timeout per secret scan job |
+| `HIBOU_OPENSSF_SCORECARD_ENABLED` | `true` | Enable OpenSSF Scorecard supply-chain posture checks |
+| `HIBOU_OPENSSF_SCORECARD_URL` | (empty) | Custom OpenSSF Scorecard base URL |
+| `HIBOU_OPENSSF_SCORECARD_DAILY_BUDGET` | `5000` | Daily OpenSSF Scorecard request budget (`1`–`100000`) |
+
 ## Metrics and storage usage
 
 | Variable | Default | Description |

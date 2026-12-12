@@ -79,10 +79,10 @@ Availability and maturity vary by integration. The [documentation](docs/src/cont
 | Area | Included |
 | --- | --- |
 | **Scan ingestion** | CycloneDX JSON/XML, SPDX JSON, SARIF 2.1.0, secret findings, coverage reports, and test results. |
-| **Dependency intelligence** | OSV.dev, NVD, GitHub Advisory, Trivy, and Sonatype OSS Index integration; advisory alias merging; malware signals from OSV and OpenSSF Package Analysis. |
+| **Dependency intelligence** | Native dependency discovery (no uploaded SBOM required); OSV.dev, NVD, GitHub Advisory, Trivy (server mode), CVEListV5, and Sonatype OSS Index integration; advisory alias merging; malware signals from OSV and OpenSSF Package Analysis; OpenSSF Scorecard posture checks. |
 | **Triage and VEX** | OpenVEX, CSAF, and CycloneDX import/export; automatic statements for component upgrades/removals; supplier VEX propagation and re-evaluation. |
 | **Reachability** | Go call graphs (RTA/VTA), Java bytecode analysis, and Rust source analysis to help identify unreachable vulnerable code. |
-| **Code and secrets** | SARIF from Semgrep, CodeQL, and other producers; Gitleaks, TruffleHog, Betterleaks, and GitHub secret scanning integration. See [SAST scanners](docs/SAST-SCANNERS.md). |
+| **Code and secrets** | Native SAST cross-file taint, IaC graph, and 602 embedded secret detectors via [Fouine](fouine/README.md) (`H-<DOMAIN>-<NNN>` rules & unified `#nosec` / `fouine:disable` / `fouine:ignore` suppressions); server-side bare-mirror delta secret scanning, live credential validation, blast-radius inspection, and user-confirmed revocation via **Kingfisher** (without storing raw secrets); generic SARIF 2.1.0 ingestion from any producer (Fouine, Trivy, Grype, Semgrep, Opengrep, CodeQL, etc.); and GitHub secret scanning integration. See [Fouine docs](docs/src/content/docs/fouine/overview.mdx) and [SAST scanners](docs/SAST-SCANNERS.md). |
 | **Pull requests** | Delta analysis, branch-pattern quality gates, coverage thresholds, forge-native statuses, GitHub Check Runs in App mode, and annotations. |
 | **Release impact** | Releases, client deployments, rollback history, and CVE impact analysis across clients. |
 | **Organization controls** | Organization/team/repository hierarchy, RBAC, audit logging, ISO 27001 control mapping, and point-in-time compliance reports. |
@@ -96,8 +96,20 @@ Availability and maturity vary by integration. The [documentation](docs/src/cont
 | Backend | Go, Chi v5, zerolog, sqlc, golang-migrate |
 | Frontend | Vue 3, TypeScript, Pinia, Vue Router, Tailwind CSS |
 | Database | PostgreSQL 18 |
-| Scanner | Trivy (server mode) |
+| SAST / IaC / Secrets | [Fouine](fouine/README.md) (Rust `FlowIR` engine, CLI & `fouine lsp`) |
+| Secret Verification | Kingfisher (delta scan, live validation, blast-radius, revocation) |
+| Advisory Providers | OSV.dev, Trivy (server mode), CVEListV5, NVD, GitHub Advisory, OSS Index |
 | Deployment | Helm chart, Docker, single binary |
+
+## Fouine (Native SAST, IaC & Secrets)
+
+[Fouine](fouine/README.md) is Hibou's open-source Rust compositional static analysis engine—usable both standalone (`fouine scan`, `fouine lsp`) and natively inside Hibou CI and IDE extensions:
+
+- **Two-stage cross-file `FlowIR` engine:** Combines per-file ANF `FlowIR` + syntactic type facts (`UnitFacts`) with in-memory Tarjan SCC taint summaries and 9 framework `TaintModelPack`s—without launching external compilers or JVMs.
+- **762 embedded rules:** Tier-1 cross-file SAST across 9 languages (Java, Go, Rust, TS/JS, Python, C#, Kotlin, PHP, C/C++), Ruby AST checks, Kubernetes/Helm, Terraform/OpenTofu HCL2, Dockerfiles, 602 secret detectors (`H-SEC-001`–`H-SEC-602`), and suppression validation (`H-META-001`).
+- **Incremental & IDE-ready:** `blake3` Merkle packfile cache (~3.3 s cold / ~148 ms warm on `hibou`) and `fouine lsp` for offline Local Mode diagnostics and quick-fixes in VS Code and JetBrains.
+
+See the [Fouine README](fouine/README.md) and [Fouine documentation](docs/src/content/docs/fouine/overview.mdx) for details.
 
 ## Quick Start
 

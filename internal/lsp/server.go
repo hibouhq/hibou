@@ -243,7 +243,7 @@ func (s *Server) handle(ctx, sessionCtx context.Context, stop context.CancelFunc
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		return s.codeActions(p), nil
+		return s.codeActions(ctx, p), nil
 	case "workspace/executeCommand":
 		var p executeCommandParams
 		if err := decode(params, &p); err != nil {

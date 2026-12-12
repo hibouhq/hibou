@@ -177,6 +177,10 @@ func (b *fouineBridge) runOnce(ctx context.Context, bin string) error {
 	errCh := make(chan error, 1)
 	go func() { errCh <- c.run(ctx) }()
 
+	b.s.mu.Lock()
+	snippetSupport := b.s.caps.Workspace.WorkspaceEdit.SnippetEditSupport && b.s.caps.Workspace.WorkspaceEdit.DocumentChanges
+	b.s.mu.Unlock()
+
 	initParams := map[string]any{
 		"processId": nil,
 		"rootUri":   pathToURI(b.root),
@@ -188,7 +192,7 @@ func (b *fouineBridge) runOnce(ctx context.Context, bin string) error {
 			"workspace": map[string]any{
 				"workspaceEdit": map[string]any{
 					"documentChanges":    true,
-					"snippetEditSupport": false,
+					"snippetEditSupport": snippetSupport,
 				},
 			},
 		},
@@ -375,6 +379,69 @@ func (b *fouineBridge) rescan(ctx context.Context) error {
 	}
 	b.refreshFromChild(ctx, c)
 	return nil
+}
+
+func (b *fouineBridge) hover(ctx context.Context, p textDocumentPositionParams) *hover {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	c, ready := b.conn, b.ready
+	b.mu.Unlock()
+	if !ready || c == nil {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var raw json.RawMessage
+	if err := c.call(callCtx, "textDocument/hover", p, &raw); err != nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var h hover
+	if err := json.Unmarshal(raw, &h); err != nil || strings.TrimSpace(h.Contents.Value) == "" {
+		return nil
+	}
+	return &h
+}
+
+func (b *fouineBridge) codeActions(ctx context.Context, p codeActionParams) []codeAction {
+	if b == nil {
+		return nil
+	}
+	var fouineDiags []diagnostic
+	for _, diag := range p.Context.Diagnostics {
+		if diag.Source == "fouine" {
+			fouineDiags = append(fouineDiags, diag)
+		}
+	}
+	if len(fouineDiags) == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	c, ready := b.conn, b.ready
+	b.mu.Unlock()
+	if !ready || c == nil {
+		return nil
+	}
+	forwarded := codeActionParams{
+		TextDocument: p.TextDocument,
+		Range:        p.Range,
+	}
+	forwarded.Context.Diagnostics = fouineDiags
+
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var actions []codeAction
+	if err := c.call(callCtx, "textDocument/codeAction", forwarded, &actions); err != nil {
+		return nil
+	}
+	return actions
 }
 
 // resolveFouineBinary resolves `fouine` in Connected Mode without touching

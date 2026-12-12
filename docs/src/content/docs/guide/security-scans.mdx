@@ -3,7 +3,12 @@ title: Security Scans
 description: How security scanning works in Hibou
 ---
 
-Hibou performs security scans using [Trivy](https://trivy.dev) and accepts results in SBOM and SARIF formats.
+Hibou does **not** run Trivy as a code/SAST scanner directly. Instead, each surface uses a dedicated pipeline:
+
+- **Dependency & Advisory Scanning:** Hibou discovers dependencies natively (`hibou deps scan`) or ingests CycloneDX/SPDX SBOMs, then matches packages against configured advisory providers (`osv`, `trivy` in server mode, and `cvelistv5` by default, plus NVD, GitHub Advisory, and Sonatype OSS Index).
+- **SAST, IaC & SARIF 2.1.0 Ingestion:** Hibou runs [Fouine](../../fouine/overview/) natively (`fouine scan` / `fouine lsp`) and parses **SARIF 2.1.0** uploads from any external producer (such as Trivy, Grype, Semgrep, Opengrep, or CodeQL).
+- **Secret Scanning, Validation & Blast Radius:** On the server, Hibou runs **Kingfisher** with bare-mirror delta scanning, live credential validation (`validate`), permission **blast-radius** inspection (`kingfisher blast-radius`), and user-confirmed revocation without storing raw secret bytes, alongside **Fouine**'s 602 embedded detectors locally in CI/IDE and optional GitHub secret-scanning alerts.
+- **Supply-Chain Posture:** Pulls **OpenSSF Scorecard** checks alongside dependency health and known-exploitation feeds (CISA KEV, ENISA EUVD).
 
 ## Scan Triggers
 

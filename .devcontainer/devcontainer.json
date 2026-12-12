@@ -97,6 +97,7 @@
         "google.google-antigravity",
         "HashiCorp.terraform",
         "hibouhq.hibou",
+        "ms-kubernetes-tools.vscode-kubernetes-tools",
         "ms-ossdata.vscode-pgsql",
         "redhat.vscode-yaml",
         "shd101wyy.markdown-preview-enhanced",

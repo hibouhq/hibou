@@ -1,0 +1,90 @@
+---
+title: Rules & Suppressions
+description: Unified H-<DOMAIN>-<NNN> rule identity, embedded rule verification, and cross-surface inline suppressions in Fouine and Hibou.
+---
+
+Fouine enforces a strict, unambiguous rule naming contract so developers, CI pipelines, IDE quick-fixes, and Hibou triage workflows reference identical identifiers across SAST, IaC, and Secrets.
+
+## Canonical Rule Identity (`H-<DOMAIN>-<NNN>`)
+
+Every rule defines:
+
+1. A stable canonical **ID** in the form `H-<DOMAIN>-<NNN>` (for example `H-JAVA-001`, `H-GO-002`, `H-K8S-001`, `H-SEC-001`, `H-META-001`).
+2. A domain-free kebab-case **`name`** slug shared across ecosystems where appropriate (for example `sql-injection`, `command-injection`, `privileged-container`, `hibou-pat`, `invalid-suppression`).
+
+Inspect any built-in rule from the CLI:
+
+```bash
+fouine rules show H-JAVA-001
+fouine rules show H-SEC-001
+```
+
+### Active Domain Codes
+
+| Domain | Scope |
+| :--- | :--- |
+| `JAVA`, `GO`, `RUST`, `TS`, `PY`, `CS`, `KT`, `PHP`, `CPP` | Tier-1 SAST cross-file taint & AST languages |
+| `RB` | Tier-2 AST / pattern language |
+| `K8S`, `TF`, `DOCKER` | Infrastructure-as-Code graph & container checks |
+| `SEC` | Embedded secret detectors (`H-SEC-001`–`H-SEC-602`) |
+| `META` | Engine diagnostics (`H-META-001`) |
+
+## Inline Suppressions Across All Surfaces
+
+Fouine uses one unified comment parser for **SAST**, **IaC**, and **Secrets** across `//`, `#`, `/* ... */`, `--`, and `<!-- ... -->` comments. Every inline suppression must specify at least one rule selector and an explicit `-- <reason>` explanation.
+
+```go
+// #nosec H-GO-002 -- Static administrative subcommand gated by allowlist
+// fouine:disable H-SEC-001 -- Synthetic documentation token in fixture
+```
+
+```yaml
+# fouine:ignore H-K8S-001 -- DaemonSet node agent requires host network access
+```
+
+```sql
+-- #nosec sql-injection -- Table name validated against static catalog
+```
+
+```html
+<!-- fouine:ignore H-SEC-042 -- Public client-side publishable key -->
+```
+
+Supported selector styles:
+
+- **Canonical rule ID:** `H-JAVA-001`, `H-SEC-001`
+- **Human slug (`name`):** `sql-injection`, `command-injection`
+
+### Directive Validation (`H-META-001`)
+
+Bare, malformed, missing-reason, or unknown `H-*` inline suppressions are treated as broken policy hygiene rather than silent bypasses: Fouine emits an `H-META-001` (`invalid-suppression`) finding pointing at the exact comment line so reviewers catch invalid suppressions in CI and IDE diagnostics.
+
+### Migration Aliases
+
+To let repositories adopt Fouine without rewriting every historical comment at once, Fouine recognizes existing migration annotations cleanly:
+
+- `noopengrep`, `nosemgrep`, `eslint-disable-next-line`
+- `kingfisher:ignore`, `gitleaks:allow`, `trivy:ignore`
+
+## Project Configuration & Rule Verification
+
+Control exclusions and disabled rules via `.fouine.yaml` at your repository root:
+
+```yaml
+exclude:
+  - "**/testdata/**"
+  - "vendor/**"
+
+rules:
+  disable:
+    - H-JAVA-012
+
+limits:
+  max_findings: 5000
+```
+
+Custom or modified rule directories can be verified against embedded positive/negative code assertions before packaging or rollout:
+
+```bash
+fouine rules verify ./rules --min-assertions 2
+```

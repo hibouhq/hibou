@@ -2,6 +2,10 @@
     "files.exclude": {
         "**/node_modules": true
     },
+    "files.associations": {
+        "**/templates/*.yaml": "helm",
+        "**/templates/*.yml": "helm"
+    },
     "sonarlint.connectedMode.project": {
         "connectionId": "hibouhq",
         "projectKey": "hibouhq_hibou"

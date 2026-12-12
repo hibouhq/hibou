@@ -62,6 +62,30 @@ An unavailable provider marks the scan failed and preserves existing findings.
 repository tag is not proof of the corresponding package artifact; explicit
 CVE package coordinates are preferred.
 
+## Secret Scanning (Kingfisher)
+
+Server-side secret scanning runs on **Kingfisher** (plus optional `github` alert
+ingestion). Legacy `gitleaks`, `betterleaks`, and `trufflehog` providers were
+removed in `ADR-063`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HIBOU_SECRET_SCAN_ENABLED` | `false` | Enable server-side secret scanning workers |
+| `HIBOU_SECRET_SCAN_PROVIDERS` | (empty) | Comma-separated providers (`kingfisher`, `github`) |
+| `HIBOU_SECRET_SCAN_KINGFISHER_JOBS` | `4` | Concurrent Kingfisher worker jobs |
+| `HIBOU_SECRET_SCAN_VALIDATE_ON_SCAN` | `false` | Validate discovered credentials during scans |
+| `HIBOU_SECRET_SCAN_ON_PUSH` | `false` | Enqueue delta secret scans on push events |
+| `HIBOU_SECRET_SCAN_RULE_CACHE_DIR` | (empty) | Directory containing pre-baked Kingfisher Vectorscan rules |
+| `HIBOU_SECRET_SCAN_TIMEOUT` | `5m` | Timeout per secret scan job |
+
+## OpenSSF Scorecard
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HIBOU_OPENSSF_SCORECARD_ENABLED` | `true` | Fetch OpenSSF Scorecard supply-chain posture signals |
+| `HIBOU_OPENSSF_SCORECARD_URL` | (empty) | Optional custom Scorecard API base URL |
+| `HIBOU_OPENSSF_SCORECARD_DAILY_BUDGET` | `5000` | Daily Scorecard request budget (`1`–`100000`) |
+
 ## Forge Configuration
 
 Forges use an indexed configuration pattern. Each forge is identified by its index number.

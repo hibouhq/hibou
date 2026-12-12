@@ -30,15 +30,13 @@ open source and runs as a single binary you host — it answers to you.
 
 - **SBOM & dependencies** — Ingest CycloneDX (JSON/XML) and SPDX (JSON) with
   async processing and dedup; track each component's risk over time.
-- **Vulnerability intelligence** — Pluggable advisory providers (OSV.dev, NVD,
-  GitHub Advisory, Trivy, Sonatype OSS Index) with canonical alias merging.
+- **Vulnerability intelligence & posture** — Pluggable advisory providers (OSV.dev, NVD,
+  GitHub Advisory, Trivy in server mode, CVEListV5, Sonatype OSS Index) with canonical alias
+  merging, plus **OpenSSF Scorecard** supply-chain posture checks.
 - **Reachability analysis** — Go call-graph (RTA/VTA), Java bytecode, and Rust
   source analysis to auto-VEX vulnerabilities that can't actually be reached.
-- **Secrets & malware** — Gitleaks, TruffleHog, betterleaks and the GitHub
-  secret-scanning API; typosquat, dependency-confusion, backdoor and cryptominer
-  detection.
-- **SARIF & code findings** — Ingest from Semgrep, CodeQL, or any SARIF 2.1.0
-  producer.
+- **SAST, IaC & secrets ([Fouine](../../fouine/overview/) + Kingfisher)** — Cross-file Rust `FlowIR` taint analysis across 9 Tier-1 languages plus Ruby AST checks, Terraform/OpenTofu, Kubernetes/Helm, Dockerfiles, and 602 embedded secret detectors (`H-SEC-001`–`H-SEC-602`) via Fouine; server-side bare-mirror delta secret scanning, live credential validation, permission blast-radius inspection, and user-confirmed revocation via **Kingfisher** (without storing raw secret bytes) plus GitHub secret-scanning API ingestion; typosquat, dependency-confusion, backdoor, and cryptominer detection.
+- **SARIF 2.1.0 & external code findings** — Ingest SARIF 2.1.0 from Fouine, Trivy, Grype, Semgrep, Opengrep, CodeQL, or any SARIF 2.1.0 producer.
 - **VEX & compliance** — OpenVEX, CSAF and CycloneDX VEX with automatic VEX on
   upgrade/removal, supplier propagation, and ISO 27001 control mapping.
 - **PR quality gates** — Delta analysis of new vs. resolved findings, coverage
@@ -59,7 +57,9 @@ chart for Kubernetes.
 | Backend API | Go (Chi router), zerolog, sqlc |
 | Frontend | Vue 3 + TypeScript + Pinia + Tailwind CSS |
 | Database | PostgreSQL 18 |
-| Scanner | Trivy (server mode) |
+| SAST / IaC / Local Secrets | [Fouine](../../fouine/overview/) (Rust `FlowIR` engine, also standalone) |
+| Secret Verification | Kingfisher (delta scan, live validation, blast-radius, revocation) |
+| Advisory Providers | OSV.dev, Trivy (server mode), CVEListV5, NVD, GitHub Advisory, OSS Index |
 | Auth | OAuth2 per forge provider |
 | RBAC | Casbin — organizations, teams, roles |
 
@@ -68,7 +68,7 @@ chart for Kubernetes.
 Hibou follows risk across the lifecycle so nothing slips through between tools:
 
 1. **Dependency** — SBOM ingestion, vulnerability matching, malware detection.
-2. **Code** — SARIF findings, secret scanning, reachability to cut false positives.
+2. **Code** — Cross-file SAST taint analysis, IaC checks, and secret scanning via [Fouine](../../fouine/overview/), SARIF ingestion, and call-graph reachability to cut false positives.
 3. **Pull request** — Delta gates, coverage thresholds, inline forge annotations.
 4. **Release** — Deployments, rollback history, CVE impact tracked across clients.
 

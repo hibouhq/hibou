@@ -1,0 +1,46 @@
+---
+title: CI, Caching & IDE
+description: Running Fouine in CI pipelines, incremental cache packfiles, offline .rpack bundles, and local vs. connected IDE integration.
+---
+
+Fouine is designed to deliver the same deterministic findings in a developer's editor, in CI pull-request checks, and inside Hibou's repository tracking.
+
+## Scanning in CI
+
+Run Fouine directly in CI to emit deterministic SARIF 2.1.0 results and upload them to Hibou (alongside or independent of SBOM and test uploads):
+
+```bash
+# Scan workspace cleanly in SARIF format
+fouine scan . --format sarif --output fouine.sarif
+
+# Upload SARIF to Hibou
+hibou upload --type sarif fouine.sarif
+```
+
+Key CI properties:
+
+- **Zero external tool setup:** No JDK/Gradle/Maven build or language-specific compiler instrumentation is needed to run cross-file SAST across supported languages.
+- **Deterministic output:** SARIF 2.1.0 ordering, rule metadata, CWE tags, and multi-file taint call stacks match between cold and cached runs.
+- **External SARIF remains supported:** Repositories that still generate SARIF from specialized domain tools can continue uploading SARIF alongside Fouine results.
+
+## Incremental Caching & Early Cutoff
+
+Fouine stores `UnitPack` and `SummaryPack` artifacts in a `blake3` Merkle packfile Content-Addressable Store (`fouine-cache`):
+
+- **Stage 1 caching:** Unchanged source files skip parsing and `FlowIR` lowering entirely.
+- **Early cutoff in Stage 2:** Editing a function body without changing its parameter-to-return/sink taint summary stops summary invalidation from cascading to callers.
+- **Compact footprint:** Both per-file `UnitFacts` and bounded (`k <= 4`) callable summaries compress cleanly, keeping single-commit cache snapshots compact even on multi-million-LOC repositories.
+
+## Signed `.rpack` Rule Bundles
+
+Fouine embeds its default rule packs (`160` SAST/IaC/Meta + `602` secret detectors + `9` `TaintModelPack`s) directly into the release binary, while supporting external Ed25519-signed `.rpack` rule bundles so organizations can update detectors without waiting for an engine release—or mirror signed packs into air-gapped environments.
+
+## IDE Extensions: Local & Connected Modes
+
+Hibou's IDE extensions (**VS Code / Cursor / Antigravity** and **JetBrains**) integrate `fouine lsp` directly:
+
+- **Local Mode (zero server needed):** Runs `fouine lsp --stdio` on the local workspace, providing instant AST/IaC/secret diagnostics as you type, cross-file taint data-flow paths on save, clickable source-to-sink breadcrumbs, and quick-fixes that insert properly formatted `#nosec H-... -- <reason>` comments.
+- **Connected Mode (Hibou server):** Combines live local Fouine diagnostics with repository triage state, accepted findings, and historical tracking from your Hibou instance.
+- **Auto-download & custom paths:** Configure `hibou.fouine.path` to point to a system binary or let `hibou.fouine.autoDownload` fetch the pinned Fouine release cleanly.
+
+See [IDE Extensions](../../guide/ide-extensions/) for installation and extension settings.

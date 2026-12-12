@@ -4,15 +4,9 @@ What each popular SAST scanner gives hibou when its SARIF is uploaded: what it
 analyses, how developers suppress findings in code, and whether those
 suppressions reach hibou.
 
-Hibou has no SAST engine of its own; it ingests SARIF 2.1.0 from any producer
-(see [COMPARISON.md](COMPARISON.md)). The columns below are the properties
-that decide how useful a scanner's SARIF is once ingested.
+Hibou ships [Fouine](../fouine/README.md) as its native Rust SAST, IaC, and local secret engine, while continuing to ingest SARIF 2.1.0 from any external producer (Trivy, Grype, Semgrep, Opengrep, CodeQL, etc.; see [COMPARISON.md](COMPARISON.md)) and running **Kingfisher** for server-side bare-mirror delta secret scanning, live credential validation, blast-radius analysis, and user-confirmed revocation. The columns below are the properties that decide how useful an external scanner's SARIF is once ingested.
 
-**Scope.** The first rows are the scanners GitLab wraps in its SAST feature,
-current and retired. More rows are expected; keep one row per scanner and add
-columns rather than prose. Secret scanners are out of scope: hibou runs its
-own secret scanning, and secret results arriving in SARIF (Trivy) are dropped
-on ingestion. IaC is included where GitLab ships it (KICS, Kubesec).
+**Scope.** The first rows are external scanners (such as those GitLab wraps in its SAST feature, current and retired) whose SARIF outputs Hibou can ingest alongside Fouine. More rows are expected; keep one row per scanner and add columns rather than prose. Secret scanners are tracked separately: Hibou runs **Kingfisher** on the server and **Fouine** locally, and secret results arriving in external SARIF (such as Trivy) are dropped on ingestion. IaC is included where GitLab ships it (KICS, Kubesec).
 
 **Evidence.** Every cell was checked against the scanner's official docs or
 source at the version listed (initial pass 2026-10-08; Sighthound and Nuclei

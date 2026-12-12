@@ -88,6 +88,14 @@ export default defineConfig({
                     ],
                 },
                 {
+                    label: "Fouine",
+                    items: [
+                        { label: "Overview", slug: "fouine/overview" },
+                        { label: "Rules & Suppressions", slug: "fouine/rules-and-suppressions" },
+                        { label: "CI, Caching & IDE", slug: "fouine/ci-and-ide" },
+                    ],
+                },
+                {
                     label: "Reference",
                     items: [
                         { label: "REST API", slug: "reference/api" },

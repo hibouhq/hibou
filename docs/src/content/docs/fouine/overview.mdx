@@ -1,0 +1,42 @@
+---
+title: Fouine Overview
+description: Hibou's open-source Rust compositional SAST, IaC, and secrets engine — built for standalone use and native Hibou integration.
+---
+
+**Fouine** (`fouinehq` / `hibouhq/fouine`) is an open-source static analysis engine written in Rust that powers Hibou's native code security, Infrastructure-as-Code, and secret scanning workflows—while remaining completely usable as a standalone CLI or LSP server (`MPL-2.0` engine crates, `Apache-2.0` rule packs).
+
+Rather than orchestrating heavyweight external compilers, JVM tools, or multiple separate scanners, Fouine runs one deterministic two-stage compositional pipeline across all three analysis surfaces in a single static binary.
+
+## Architecture at a Glance
+
+1. **Stage 1 — Per-File `UnitFacts` (`fouine-ir` + language frontends):**
+   Each `tree-sitter` language frontend lowers CST nodes into bottom-up A-Normal Form (ANF) `FlowIR` and extracts syntactic imports, struct/class/interface definitions, and method signatures. Every `UnitPack` is content-addressed with `blake3` and cached on disk.
+2. **Stage 2 — Cross-File `SymbolGraph` & Tarjan SCC Taint (`fouine-taint`):**
+   An in-memory graph joins types and structural interfaces across files, solves bounded (`k <= 4`) access-path summaries bottom-up with early cutoff, and applies declarative YAML `TaintModelPack` definitions for standard libraries and frameworks.
+
+On a real codebase such as `hibou` (~410k LOC), a full scan completes in roughly **3.3 s cold** and **~148 ms warm**, producing deterministic cross-file SARIF 2.1.0 output (`106` findings cold == warm).
+
+## Built-In Coverage
+
+Fouine ships **762 embedded rules** (`160` SAST/IaC/Meta + `602` secret detectors) and **9 framework `TaintModelPack`s** out of the box—with external `.rpack` bundle loading supported for custom or air-gapped rule updates.
+
+| Surface | Domain Code | Capabilities |
+| :--- | :--- | :--- |
+| **Java, Go, Rust, TS/JS, Python, C#, Kotlin, PHP, C/C++** | `JAVA`, `GO`, `RUST`, `TS`, `PY`, `CS`, `KT`, `PHP`, `CPP` | Tier-1 cross-file `FlowIR` taint analysis + structural AST matching + embedded `TaintModelPack` |
+| **Ruby** | `RB` | Tier-2 AST and structural pattern checks |
+| **Kubernetes & Helm** | `K8S` | YAML resource graph checks and Helm template provenance |
+| **Terraform / OpenTofu** | `TF` | HCL2 resource graph and variable reference analysis |
+| **Dockerfiles** | `DOCKER` | Stage, instruction, and privilege checks |
+| **Secrets** | `SEC` | 602 embedded detectors (`H-SEC-001` `hibou-pat`, `H-SEC-002`–`H-SEC-602`) with Aho-Corasick prefiltering, Shannon entropy checks, and path/fixture filters |
+| **Engine Meta** | `META` | Suppression hygiene and directive diagnostics (`H-META-001` `invalid-suppression`) |
+
+## Standalone vs. Connected to Hibou
+
+- **Standalone CLI (`fouine scan`):** Run in any local checkout or CI pipeline without a Hibou server to get cross-file SARIF 2.1.0, JSON, or terminal reports.
+- **Standalone IDE (`fouine lsp`):** Powers instant local diagnostics, multi-file taint call paths, and one-click suppression quick-fixes offline in VS Code / Cursor / Antigravity and JetBrains IDEs.
+- **Connected to Hibou:** Upload Fouine SARIF (or run `hibou` CLI / CI workers directly) so findings link to commits, presence proofs, SBOM context, PR gates, and centralized triage across repositories.
+
+## Next Steps
+
+- Learn rule naming and inline suppressions in [Rules & Suppressions](../rules-and-suppressions/).
+- Set up local caching, CI gates, `.rpack` updates, and IDE extensions in [CI, Caching & IDE](../ci-and-ide/).

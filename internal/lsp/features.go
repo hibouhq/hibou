@@ -398,8 +398,12 @@ func (s *Server) hover(ctx context.Context, p textDocumentPositionParams) *hover
 			hits = append(hits, pf)
 		}
 	}
+	var localHover *hover
+	if d.ws != nil && d.ws.fouine != nil {
+		localHover = d.ws.fouine.hover(ctx, p)
+	}
 	if len(hits) == 0 {
-		return nil
+		return localHover
 	}
 	s.mu.Lock()
 	server := s.server
@@ -408,6 +412,9 @@ func (s *Server) hover(ctx context.Context, p textDocumentPositionParams) *hover
 	var parts []string
 	for _, h := range hits {
 		parts = append(parts, hoverMarkdown(server, repo, h))
+	}
+	if localHover != nil && strings.TrimSpace(localHover.Contents.Value) != "" {
+		parts = append(parts, localHover.Contents.Value)
 	}
 	r := lineRange(d.lines, hits[0].start, hits[0].end)
 	return &hover{Contents: markupContent{Kind: "markdown", Value: strings.Join(parts, "\n\n---\n\n")}, Range: &r}
@@ -528,7 +535,7 @@ func mdCode(s string) string { return strings.ReplaceAll(s, "`", "'") }
 // for a snippet edit.
 const reasonPlaceholder = "\x00reason\x00"
 
-func (s *Server) codeActions(p codeActionParams) []codeAction {
+func (s *Server) codeActions(ctx context.Context, p codeActionParams) []codeAction {
 	live := s.doc(p.TextDocument.URI)
 	if live == nil || live.ws == nil {
 		return []codeAction{}
@@ -574,6 +581,9 @@ func (s *Server) codeActions(p codeActionParams) []codeAction {
 			}
 		}
 		actions = append(actions, triageActions(diags, d.uri, f, inSource, canTriage)...)
+	}
+	if d.ws.fouine != nil {
+		actions = append(actions, d.ws.fouine.codeActions(ctx, p)...)
 	}
 	if actions == nil {
 		return []codeAction{}
