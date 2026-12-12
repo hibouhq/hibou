@@ -62,14 +62,37 @@ func (s *Scanner) RunFullScan(ctx context.Context, repoID, snapshotID uuid.UUID,
 }
 
 func (s *Scanner) RunFullScanWithDefaultBranch(ctx context.Context, repoID, snapshotID uuid.UUID, cloneURL, branch, defaultBranch, authToken string, allBranches bool) (int, error) {
-	findings, err := s.collectRepoFindings(ctx, ScanRepoOptions{
-		RepoKey:       repoID.String(),
+	return s.RunFullScanWithOptions(ctx, repoID, snapshotID, FullScanOptions{
 		CloneURL:      cloneURL,
 		Branch:        branch,
 		DefaultBranch: defaultBranch,
 		AuthToken:     authToken,
-		TempDir:       s.tempDir,
 		AllBranches:   allBranches,
+	})
+}
+
+// FullScanOptions describes one full scan job.
+type FullScanOptions struct {
+	CloneURL      string
+	Branch        string
+	DefaultBranch string
+	AuthToken     string
+	AllBranches   bool
+	// LastKnownCommit is scanned in place of Branch when the branch was
+	// deleted before the scan ran (see ScanRepoOptions.LastKnownCommit).
+	LastKnownCommit string
+}
+
+func (s *Scanner) RunFullScanWithOptions(ctx context.Context, repoID, snapshotID uuid.UUID, opts FullScanOptions) (int, error) {
+	findings, err := s.collectRepoFindings(ctx, ScanRepoOptions{
+		RepoKey:         repoID.String(),
+		CloneURL:        opts.CloneURL,
+		Branch:          opts.Branch,
+		DefaultBranch:   opts.DefaultBranch,
+		AuthToken:       opts.AuthToken,
+		TempDir:         s.tempDir,
+		AllBranches:     opts.AllBranches,
+		LastKnownCommit: opts.LastKnownCommit,
 	})
 	if err != nil {
 		s.publishFailure(ctx, repoID, snapshotID, err)
@@ -88,32 +111,56 @@ func (s *Scanner) RunFullScanWithDefaultBranch(ctx context.Context, repoID, snap
 	return created, nil
 }
 
+// IncrementalScanOptions describes one incremental scan job.
+type IncrementalScanOptions struct {
+	CloneURL      string
+	Branch        string
+	DefaultBranch string
+	FromCommit    string
+	ToCommit      string
+	AuthToken     string
+}
+
 func (s *Scanner) RunIncrementalScan(ctx context.Context, repoID, snapshotID uuid.UUID, cloneURL, branch, fromCommit, toCommit, authToken string) (int, error) {
-	mode := "incremental"
-	source := "incremental_scan"
-	findings, err := s.collectDiffFindings(ctx, ScanDiffOptions{
-		RepoKey:    repoID.String(),
+	return s.RunIncrementalScanWithOptions(ctx, repoID, snapshotID, IncrementalScanOptions{
 		CloneURL:   cloneURL,
 		Branch:     branch,
 		FromCommit: fromCommit,
 		ToCommit:   toCommit,
 		AuthToken:  authToken,
-		TempDir:    s.tempDir,
+	})
+}
+
+func (s *Scanner) RunIncrementalScanWithOptions(ctx context.Context, repoID, snapshotID uuid.UUID, opts IncrementalScanOptions) (int, error) {
+	mode := "incremental"
+	source := "incremental_scan"
+	findings, err := s.collectDiffFindings(ctx, ScanDiffOptions{
+		RepoKey:       repoID.String(),
+		CloneURL:      opts.CloneURL,
+		Branch:        opts.Branch,
+		DefaultBranch: opts.DefaultBranch,
+		FromCommit:    opts.FromCommit,
+		ToCommit:      opts.ToCommit,
+		AuthToken:     opts.AuthToken,
+		TempDir:       s.tempDir,
 	})
 	if errors.Is(err, ErrBaseCommitUnreachable) {
 		s.log.Warn().
 			Str("repo_id", repoID.String()).
-			Str("from_commit", fromCommit).
-			Str("branch", branch).
-			Msg("incremental base unreachable (force-push?) — falling back to full-branch scan")
+			Str("from_commit", opts.FromCommit).
+			Str("to_commit", opts.ToCommit).
+			Str("branch", opts.Branch).
+			Msg("incremental base unreachable (force-push?) — falling back to branch scan")
 		mode = "incremental_fallback_full"
 		source = "full_scan"
 		findings, err = s.collectRepoFindings(ctx, ScanRepoOptions{
-			RepoKey:   repoID.String(),
-			CloneURL:  cloneURL,
-			Branch:    branch,
-			AuthToken: authToken,
-			TempDir:   s.tempDir,
+			RepoKey:         repoID.String(),
+			CloneURL:        opts.CloneURL,
+			Branch:          opts.Branch,
+			DefaultBranch:   opts.DefaultBranch,
+			AuthToken:       opts.AuthToken,
+			TempDir:         s.tempDir,
+			LastKnownCommit: opts.ToCommit,
 		})
 	}
 	if err != nil {

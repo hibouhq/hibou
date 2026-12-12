@@ -239,6 +239,63 @@ func (q *Queries) FailDepExtractionJob(ctx context.Context, arg FailDepExtractio
 	return i, err
 }
 
+const failExhaustedDepExtractionJobs = `-- name: FailExhaustedDepExtractionJobs :many
+UPDATE dep_extraction_jobs
+SET status = 'failed',
+	claimed_by = NULL,
+	claim_expires_at = NULL,
+	finished_at = NOW(),
+	last_error = CASE
+		WHEN last_error = '' THEN 'attempts exhausted: the last worker stopped (killed, evicted or restarted) before reporting a result'
+		ELSE last_error
+	END
+WHERE finished_at IS NULL
+	AND status IN ('pending', 'processing', 'failed')
+	AND attempts >= $1
+	AND (claim_expires_at IS NULL OR claim_expires_at < NOW())
+RETURNING id, repo_id, ref_name, commit_sha, reason, snapshot_id, status, claimed_by, claim_expires_at, attempts, last_error, created_at, started_at, finished_at
+`
+
+// Close unfinished dep extraction jobs that exhausted max_attempts without a
+// terminal write so they stop blocking queue depth and the jobs view.
+func (q *Queries) FailExhaustedDepExtractionJobs(ctx context.Context, maxAttempts int32) ([]DepExtractionJob, error) {
+	rows, err := q.db.QueryContext(ctx, failExhaustedDepExtractionJobs, maxAttempts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DepExtractionJob{}
+	for rows.Next() {
+		var i DepExtractionJob
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.RefName,
+			&i.CommitSha,
+			&i.Reason,
+			&i.SnapshotID,
+			&i.Status,
+			&i.ClaimedBy,
+			&i.ClaimExpiresAt,
+			&i.Attempts,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getDepExtractionJob = `-- name: GetDepExtractionJob :one
 SELECT id, repo_id, ref_name, commit_sha, reason, snapshot_id, status, claimed_by, claim_expires_at, attempts, last_error, created_at, started_at, finished_at FROM dep_extraction_jobs WHERE id = $1
 `
@@ -558,14 +615,35 @@ func (q *Queries) ListOutdatedDepExtractionRuns(ctx context.Context, arg ListOut
 }
 
 const releaseDepExtractionJobClaims = `-- name: ReleaseDepExtractionJobClaims :execrows
-UPDATE dep_extraction_jobs
-SET status = 'pending',
+WITH target AS (
+	SELECT j.id,
+		ROW_NUMBER() OVER (PARTITION BY j.repo_id, j.ref_name ORDER BY j.created_at DESC, j.id DESC) AS rn,
+		EXISTS (
+			SELECT 1 FROM dep_extraction_jobs p
+			WHERE p.repo_id = j.repo_id
+				AND p.ref_name = j.ref_name
+				AND p.status = 'pending'
+				AND p.id <> j.id
+		) AS has_pending
+	FROM dep_extraction_jobs j
+	WHERE j.claimed_by = $1
+		AND j.finished_at IS NULL
+)
+UPDATE dep_extraction_jobs j
+SET status = CASE
+		WHEN target.rn = 1 AND NOT target.has_pending THEN 'pending'
+		ELSE j.status
+	END,
 	claimed_by = NULL,
-	claim_expires_at = NULL
-WHERE claimed_by = $1
-	AND finished_at IS NULL
+	claim_expires_at = NULL,
+	attempts = GREATEST(j.attempts - 1, 0)
+FROM target
+WHERE j.id = target.id
 `
 
+// Graceful shutdown: hand back everything this worker holds, refunding the
+// interrupted attempt while avoiding 23505 collisions on
+// dep_extraction_jobs_pending_key ((repo_id, ref_name) WHERE status = 'pending').
 func (q *Queries) ReleaseDepExtractionJobClaims(ctx context.Context, workerID sql.NullString) (int64, error) {
 	result, err := q.db.ExecContext(ctx, releaseDepExtractionJobClaims, workerID)
 	if err != nil {

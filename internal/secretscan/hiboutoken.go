@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -54,11 +55,13 @@ func (p *HibouTokenProvider) ScanRepo(ctx context.Context, opts ScanRepoOptions)
 
 	revRange := "--all"
 	if !opts.AllBranches && strings.TrimSpace(opts.Branch) != "" {
-		branchRef := "refs/heads/" + strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
-		if base, ok := resolveMergeBase(ctx, mirrorDir, home, opts.DefaultBranch, opts.Branch); ok {
-			revRange = base + ".." + branchRef
-		} else {
-			revRange = branchRef
+		target, err := resolveBranchScanTarget(ctx, mirrorDir, home, opts)
+		if err != nil {
+			return nil, err
+		}
+		revRange = target.Rev
+		if target.Base != "" {
+			revRange = target.Base + ".." + target.Rev
 		}
 	}
 	return p.scanMirrorRevRange(ctx, mirrorDir, home, revRange, opts.AuthToken)
@@ -74,13 +77,20 @@ func (p *HibouTokenProvider) ScanDiff(ctx context.Context, opts ScanDiffOptions)
 	}
 	defer unlock()
 
-	if err := ensureMirrorCommitPresent(ctx, mirrorDir, home, opts.FromCommit); err != nil {
+	if err := prepareMirrorDiffCommits(ctx, mirrorDir, home, opts); err != nil {
 		return nil, err
 	}
 
 	target := strings.TrimSpace(opts.ToCommit)
 	if target == "" && strings.TrimSpace(opts.Branch) != "" {
-		target = "refs/heads/" + strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
+		branch := strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
+		if err := ensureMirrorBranchPresent(ctx, mirrorDir, home, branch); err != nil {
+			if errors.Is(err, errMirrorBranchAbsent) {
+				return nil, fmt.Errorf("%w: %s (no target commit recorded)", ErrBranchNotFound, truncateText(branch, 200))
+			}
+			return nil, err
+		}
+		target = "refs/heads/" + branch
 	}
 	if target == "" {
 		target = "HEAD"

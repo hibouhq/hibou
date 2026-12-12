@@ -61,3 +61,16 @@ After scanning a pull request, Hibou reports the result back to the forge as a c
 - **Pending** — Scan in progress
 
 This integrates with forge branch protection rules to block merging vulnerable code.
+
+## Deleted Branches, Queue Wait & Coverage Limits
+
+Deleting a branch on GitHub or another forge removes the branch name, not necessarily its commits (squash-merged PRs retain hidden PR refs; abandoned branches retain commits until forge garbage collection). When a queued branch is deleted before a worker runs it, Hibou fetches and scans the job's last known commit by SHA (pinning it locally for multi-provider scans and on-demand validation) and fails explicitly without retry only if the commit is unavailable.
+
+Keep the following boundaries in mind when relying on asynchronous server-side secret scanning:
+
+- **Force-pushed commits are not covered:** Commits overwritten by a force-push before scanning arrives are reachable from neither the branch nor its final commit; use synchronous pre-push checks (`hibou secret-scan`) or forge push protection to block them at push time.
+- **Unreferenced branches without a PR can be garbage-collected:** Once a forge collects an abandoned branch's commits (or a self-hosted Git server disables `uploadpack.allowAnySHA1InWant` / `allowReachableSHA1InWant`), queued scans end with `ErrBranchNotFound` indicating a real "not scanned" coverage gap.
+- **Polling can miss short-lived branches:** Under `eventMode: poll`, a branch created and deleted between poll cycles with no pull request is never observed.
+- **Queue wait directly affects coverage:** A multi-day backlog widens the window in which deleted-branch commits can be garbage-collected upstream; treat queue wait as both a performance and coverage metric.
+- **Manual/enrolment scans without a recorded commit:** If a branch is deleted before any head commit SHA is recorded on the job or ref row, there is no commit to fetch.
+- **Detection is not remediation:** Findings surfaced from a deleted or squash-merged branch still reached the forge and must be rotated.

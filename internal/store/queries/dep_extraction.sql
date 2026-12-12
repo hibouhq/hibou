@@ -90,13 +90,52 @@ WHERE id = sqlc.arg(job_id)
 	AND claimed_by = sqlc.arg(worker_id)
 RETURNING *;
 
--- name: ReleaseDepExtractionJobClaims :execrows
+-- name: FailExhaustedDepExtractionJobs :many
+-- Close unfinished dep extraction jobs that exhausted max_attempts without a
+-- terminal write so they stop blocking queue depth and the jobs view.
 UPDATE dep_extraction_jobs
-SET status = 'pending',
+SET status = 'failed',
 	claimed_by = NULL,
-	claim_expires_at = NULL
-WHERE claimed_by = sqlc.arg(worker_id)
-	AND finished_at IS NULL;
+	claim_expires_at = NULL,
+	finished_at = NOW(),
+	last_error = CASE
+		WHEN last_error = '' THEN 'attempts exhausted: the last worker stopped (killed, evicted or restarted) before reporting a result'
+		ELSE last_error
+	END
+WHERE finished_at IS NULL
+	AND status IN ('pending', 'processing', 'failed')
+	AND attempts >= sqlc.arg(max_attempts)
+	AND (claim_expires_at IS NULL OR claim_expires_at < NOW())
+RETURNING *;
+
+-- name: ReleaseDepExtractionJobClaims :execrows
+-- Graceful shutdown: hand back everything this worker holds, refunding the
+-- interrupted attempt while avoiding 23505 collisions on
+-- dep_extraction_jobs_pending_key ((repo_id, ref_name) WHERE status = 'pending').
+WITH target AS (
+	SELECT j.id,
+		ROW_NUMBER() OVER (PARTITION BY j.repo_id, j.ref_name ORDER BY j.created_at DESC, j.id DESC) AS rn,
+		EXISTS (
+			SELECT 1 FROM dep_extraction_jobs p
+			WHERE p.repo_id = j.repo_id
+				AND p.ref_name = j.ref_name
+				AND p.status = 'pending'
+				AND p.id <> j.id
+		) AS has_pending
+	FROM dep_extraction_jobs j
+	WHERE j.claimed_by = sqlc.arg(worker_id)
+		AND j.finished_at IS NULL
+)
+UPDATE dep_extraction_jobs j
+SET status = CASE
+		WHEN target.rn = 1 AND NOT target.has_pending THEN 'pending'
+		ELSE j.status
+	END,
+	claimed_by = NULL,
+	claim_expires_at = NULL,
+	attempts = GREATEST(j.attempts - 1, 0)
+FROM target
+WHERE j.id = target.id;
 
 -- name: GetDepExtractionJob :one
 SELECT * FROM dep_extraction_jobs WHERE id = $1;

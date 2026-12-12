@@ -161,13 +161,64 @@ starvation. Hibou fixes four scheduler behaviors alongside `KingfisherProvider`:
      starve smaller repositories.
    - **Per-repo concurrency cap:** Default `1` active `bulk` job and `2` active
      `fast` jobs per `repo_id`.
-   - **Pre-claim staleness pruning:** Cancel/supersede queued jobs for deleted
-     refs or commits already reachable from a newer queued job on the same branch.
+   - **Deleted-branch commit fallback & queue exhaustion reaping:** When a queued
+     branch is deleted before claim (for example after a squash-merged PR),
+     workers do **not** drop or skip the job; cancelling deleted branches hides
+     unscanned secrets left on forge-retained commits (`refs/pull/*/head` or
+     uncollected objects). Instead, `resolveBranchScanTarget` and `ScanDiff`
+     fall back to fetching `LastKnownCommit` (`to_commit` or the ref's last
+     recorded head) by SHA and pinning it under `refs/hibou/commits/<sha>`,
+     returning `ErrBranchNotFound` (terminal on first attempt, with a failed
+     producer run) only when no commit is recorded or the forge no longer serves
+     it. `ExtractSecretAtCommit` likewise fetches missing SHAs on demand so UI
+     `validate`, `revoke`, and `blast-radius` succeed across replicas. On the
+     queue itself, `FailExhaustedSecretScanJobs` (and sibling
+     `FailExhaustedDepExtractionJobs`) reaps unfinished rows whose attempts
+     exhausted without a live lease, while `ReleaseSecretScanJobClaims` (and
+     `ReleaseDepExtractionJobClaims`) refunds interrupted claims without
+     colliding with partial unique indexes on `status = 'pending'`.
 4. **OOM (`SIGKILL`) & Timeout Circuit Breaker:**
    - Classify `signal: killed` and `DeadlineExceeded` as `resource_limit`
      rather than transient errors. Never blindly retry a full scan 3× on the
      same memory ceiling; automatically step concurrency down (`-j 4 → -j 2`)
      or fail fast with an actionable `resource_limit` error.
+
+#### Coverage Limits & Operational Trade-offs
+
+Operators and security responders rely on the following documented boundaries
+for server-side secret scanning:
+
+1. **Force-pushed commits are not covered.** Commits overwritten by a force-push
+   before scan arrival are reachable from neither the branch tip nor its last
+   recorded commit; only per-push synchronous checks (`hibou secret-scan`) or
+   push-protection hooks block them before reaching the forge.
+2. **Branches without a pull request can be collected before scan.** Once a
+   forge garbage-collects an unreferenced branch commit, the queued job ends
+   terminally with `ErrBranchNotFound` ("not scanned") so the coverage gap
+   remains explicit rather than silently dropped.
+3. **Poll mode can miss short-lived branches.** With `eventMode: poll`, a branch
+   created and deleted between two poll ticks without an associated pull request
+   or webhook delivery produces no queued job.
+4. **By-SHA fetch depends on forge server policy.** GitHub serves unreferenced
+   commits by SHA, whereas some self-hosted forges disallow fetching
+   unadvertised OIDs unless `uploadpack.allowAnySHA1InWant` or
+   `uploadpack.allowReachableSHA1InWant` is enabled; refused fetches surface as
+   `ErrBranchNotFound`.
+5. **Queued jobs without a recorded commit cannot use the fallback.** Manual or
+   enrolment scans queued before any `refs` head or `to_commit` exists fail
+   with `ErrBranchNotFound` if the branch disappears beforehand.
+6. **Pinned fallback commits live in local worker mirror storage.** Fetched SHAs
+   are pinned locally under `refs/hibou/commits/<sha>` so multi-provider scans
+   and retries do not lose them to `fetch --prune`, and `ExtractSecretAtCommit`
+   fetches missing SHAs by OID during on-demand UI validation/revocation;
+   ephemeral worker pods without object-store mirror persistence still re-clone
+   the mirror on restart unless external storage is configured.
+7. **Queue backlog widens every deletion and GC window.** The longer jobs wait
+   in PostgreSQL, the more branches are deleted or garbage-collected upstream;
+   queue age is therefore a coverage signal as well as a latency metric.
+8. **Detection is not remediation.** A secret that reached the forge is exposed
+   even if the branch was deleted or squash-merged; findings reported against a
+   deleted branch's commit still require credential rotation.
 
 ---
 

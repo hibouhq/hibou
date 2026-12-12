@@ -77,6 +77,10 @@ removed in `ADR-063`.
 | `HIBOU_SECRET_SCAN_ON_PUSH` | `false` | Enqueue delta secret scans on push events |
 | `HIBOU_SECRET_SCAN_RULE_CACHE_DIR` | (empty) | Directory containing pre-baked Kingfisher Vectorscan rules |
 | `HIBOU_SECRET_SCAN_TIMEOUT` | `5m` | Timeout per secret scan job |
+| `HIBOU_SECRET_SCAN_MAX_ATTEMPTS` | `3` | Maximum attempts per queued job before terminal failure |
+| `HIBOU_SECRET_SCAN_POLL_INTERVAL` | `15s` | Worker poll interval for claiming secret scan jobs |
+
+When a queued branch is deleted before a worker claims its job, Hibou falls back to fetching and scanning the recorded `to_commit` (or last known branch head) by SHA so secrets committed prior to squash-merges or branch cleanups are still analyzed. If no commit was recorded or the forge refuses/collects the OID, the job terminates immediately with an explicit failure (`ErrBranchNotFound`) rather than retrying or silently completing. See [Security Scans — Deleted Branches & Coverage Limits](../../guide/security-scans/#deleted-branches-queue-wait--coverage-limits).
 
 ## OpenSSF Scorecard
 

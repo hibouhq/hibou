@@ -113,15 +113,65 @@ WHERE id = sqlc.arg(job_id)
 	AND claimed_by = sqlc.arg(worker_id)
 RETURNING *;
 
+-- name: FailExhaustedSecretScanJobs :many
+-- ClaimNextSecretScanJob only takes rows with attempts < max_attempts, and only
+-- a live worker writes a terminal status. A job whose last allowed attempt
+-- ended without one — the pod was OOM-killed or evicted mid-scan — therefore
+-- stayed 'processing' with an expired lease forever: never claimable, never
+-- finished, counted as queued by CountPendingSecretScanJobs and shown by the
+-- jobs view as waiting indefinitely. Close those rows and return them so the
+-- caller records failure metrics and producer runs.
+UPDATE secret_scan_jobs
+SET status = 'failed',
+	claimed_by = NULL,
+	claim_expires_at = NULL,
+	finished_at = NOW(),
+	last_error = CASE
+		WHEN last_error = '' THEN 'attempts exhausted: the last worker stopped (killed, evicted or restarted) before reporting a result'
+		ELSE last_error
+	END
+WHERE finished_at IS NULL
+	AND status IN ('pending', 'processing', 'failed')
+	AND attempts >= sqlc.arg(max_attempts)
+	AND (claim_expires_at IS NULL OR claim_expires_at < NOW())
+RETURNING *;
+
 -- name: ReleaseSecretScanJobClaims :execrows
 -- Graceful shutdown: hand back everything this worker holds so a rolling
--- restart does not wait out the lease.
-UPDATE secret_scan_jobs
-SET status = 'pending',
+-- restart does not wait out the lease. The interrupted claim is not a failed
+-- attempt, so it is refunded (otherwise a job released on its last attempt
+-- becomes unclaimable with attempts = max_attempts).
+--
+-- Avoids 23505 on secret_scan_jobs_pending_key ((repo_id, ref_name, mode)
+-- WHERE status = 'pending'): a newer push can insert a 'pending' row while an
+-- older job is 'processing'. Any colliding row keeps status = 'processing' with
+-- claim_expires_at = NULL so it stays immediately claimable without failing the
+-- bulk update.
+WITH target AS (
+	SELECT j.id,
+		ROW_NUMBER() OVER (PARTITION BY j.repo_id, j.ref_name, j.mode ORDER BY j.created_at DESC, j.id DESC) AS rn,
+		EXISTS (
+			SELECT 1 FROM secret_scan_jobs p
+			WHERE p.repo_id = j.repo_id
+				AND p.ref_name = j.ref_name
+				AND p.mode = j.mode
+				AND p.status = 'pending'
+				AND p.id <> j.id
+		) AS has_pending
+	FROM secret_scan_jobs j
+	WHERE j.claimed_by = sqlc.arg(worker_id)
+		AND j.finished_at IS NULL
+)
+UPDATE secret_scan_jobs j
+SET status = CASE
+		WHEN target.rn = 1 AND NOT target.has_pending THEN 'pending'
+		ELSE j.status
+	END,
 	claimed_by = NULL,
-	claim_expires_at = NULL
-WHERE claimed_by = sqlc.arg(worker_id)
-	AND finished_at IS NULL;
+	claim_expires_at = NULL,
+	attempts = GREATEST(j.attempts - 1, 0)
+FROM target
+WHERE j.id = target.id;
 
 -- name: GetSecretScanJob :one
 SELECT * FROM secret_scan_jobs WHERE id = $1;

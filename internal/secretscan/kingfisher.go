@@ -96,10 +96,13 @@ func (p *KingfisherProvider) ScanRepo(ctx context.Context, opts ScanRepoOptions)
 	args = append(args, "--git-history", "full", "--no-binary")
 
 	if !opts.AllBranches && strings.TrimSpace(opts.Branch) != "" {
-		branchRef := "refs/heads/" + strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
-		args = append(args, "--branch", branchRef)
-		if base, ok := resolveMergeBase(ctx, mirrorDir, home, opts.DefaultBranch, opts.Branch); ok {
-			args = append(args, "--since-commit", base)
+		target, err := resolveBranchScanTarget(ctx, mirrorDir, home, opts)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--branch", target.Rev)
+		if target.Base != "" {
+			args = append(args, "--since-commit", target.Base)
 		}
 	}
 
@@ -116,16 +119,23 @@ func (p *KingfisherProvider) ScanDiff(ctx context.Context, opts ScanDiffOptions)
 	}
 	defer unlock()
 
-	if err := ensureMirrorCommitPresent(ctx, mirrorDir, home, opts.FromCommit); err != nil {
+	if err := prepareMirrorDiffCommits(ctx, mirrorDir, home, opts); err != nil {
 		return nil, err
 	}
 
 	args := p.baseScanArgs(p.opts.Jobs)
 	args = append(args, "--git-history", "full", "--no-binary")
-	if strings.TrimSpace(opts.ToCommit) != "" {
-		args = append(args, "--branch", strings.TrimSpace(opts.ToCommit))
+	if toCommit := strings.TrimSpace(opts.ToCommit); toCommit != "" {
+		args = append(args, "--branch", toCommit)
 	} else if strings.TrimSpace(opts.Branch) != "" {
-		args = append(args, "--branch", "refs/heads/"+strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/"))
+		branch := strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
+		if err := ensureMirrorBranchPresent(ctx, mirrorDir, home, branch); err != nil {
+			if errors.Is(err, errMirrorBranchAbsent) {
+				return nil, fmt.Errorf("%w: %s (no target commit recorded)", ErrBranchNotFound, truncateText(branch, 200))
+			}
+			return nil, err
+		}
+		args = append(args, "--branch", "refs/heads/"+branch)
 	}
 	if strings.TrimSpace(opts.FromCommit) != "" {
 		args = append(args, "--since-commit", strings.TrimSpace(opts.FromCommit))
@@ -249,7 +259,14 @@ func (p *KingfisherProvider) ExtractSecretAtCommit(ctx context.Context, opts Ext
 	}
 	defer unlock()
 
-	blob, err := ExtractBlobAtCommit(ctx, mirrorDir, home, opts.CommitSHA, opts.FilePath)
+	commitSHA := strings.TrimSpace(opts.CommitSHA)
+	if validCommitSHA(commitSHA) && strings.TrimSpace(opts.CloneURL) != "" {
+		if err := fetchMirrorCommit(ctx, mirrorDir, home, opts.CloneURL, opts.AuthToken, commitSHA); err != nil {
+			return "", err
+		}
+	}
+
+	blob, err := ExtractBlobAtCommit(ctx, mirrorDir, home, commitSHA, opts.FilePath)
 	if err != nil {
 		return "", err
 	}

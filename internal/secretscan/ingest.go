@@ -219,6 +219,9 @@ func mergeSecretMetadata(base json.RawMessage, discoveryContext string, sourceMe
 	if len(base) > 0 {
 		_ = json.Unmarshal(base, &payload)
 	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
 	payload["discovery_context"] = discoveryContext
 	if len(sourceMetadata) > 0 {
 		var source any

@@ -17,6 +17,10 @@ type ScanRepoOptions struct {
 	DefaultBranch string
 	AuthToken     string
 	TempDir       string
+	// LastKnownCommit is the branch head recorded when the scan was queued.
+	// A branch-scoped scan whose branch has since been deleted scans this
+	// commit instead; empty disables the fallback (ErrBranchNotFound).
+	LastKnownCommit string
 	// AllBranches scans every ref when true (baseline/enrolment scans);
 	// single-branch and new-branch pushes stay scoped to opts.Branch (or delta
 	// from merge-base with DefaultBranch).

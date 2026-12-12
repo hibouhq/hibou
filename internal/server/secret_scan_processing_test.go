@@ -244,6 +244,94 @@ func TestProcessClaimedSecretScanJobTerminalAtMaxAttempts(t *testing.T) {
 	}
 }
 
+// A deleted branch whose last commit the forge no longer serves is a coverage
+// gap: it must show as a failure, but no retry can bring the commit back.
+func TestProcessClaimedSecretScanJobDeletedBranchFailsWithoutRetry(t *testing.T) {
+	srv, org := newSecretScanTestServer(t)
+	enqueueTestSecretScanJob(t, srv, org)
+	job := claimTestSecretScanJob(t, srv)
+	if job.Attempts != 1 {
+		t.Fatalf("attempts = %d, want the first attempt", job.Attempts)
+	}
+
+	withSecretScanHook(t, func(context.Context, *Server, *store.SecretScanJob) error {
+		return fmt.Errorf("provider kingfisher full scan: %w: feature/gone", secretscan.ErrBranchNotFound)
+	})
+	srv.processClaimedSecretScanJob(context.Background(), job)
+
+	after, err := srv.queries.GetSecretScanJob(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("GetSecretScanJob: %v", err)
+	}
+	if after.Status != store.SecretScanStatusFailed || after.FinishedAt == nil {
+		t.Fatalf("job = %s/finished=%v, want terminally failed on the first attempt", after.Status, after.FinishedAt)
+	}
+	if !strings.Contains(after.LastError, secretscan.ErrBranchNotFound.Error()) {
+		t.Fatalf("last_error = %q, want it to name the unavailable commit", after.LastError)
+	}
+}
+
+// Reaping an exhausted secret scan job with an attached snapshot must record a
+// failed producer run rather than leaving the snapshot without producer status.
+func TestFailExhaustedSecretScanJobsRecordsProducerRun(t *testing.T) {
+	srv, org := newSecretScanTestServer(t)
+	ctx := context.Background()
+	repo := createRepository(t, srv, org, repoSeed{
+		name:          uniqueName(t, "exhausted-repo"),
+		slug:          uniqueName(t, "exhausted-repo"),
+		provider:      "github",
+		providerID:    uniqueName(t, "exhausted-provider"),
+		defaultBranch: "main",
+	})
+	ref, err := srv.queries.CreateRef(ctx, repo.ID, "refs/heads/main", store.RefTypeBranch, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateRef: %v", err)
+	}
+	snap, err := srv.queries.CreatePlaceholderSnapshot(ctx, ref.ID, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatalf("CreatePlaceholderSnapshot: %v", err)
+	}
+	job, err := srv.queries.EnqueueSecretScanJob(ctx, store.EnqueueSecretScanJobParams{
+		RepoID:     repo.ID,
+		RefName:    "refs/heads/main",
+		Mode:       store.SecretScanModeFull,
+		ToCommit:   snap.CommitSHA,
+		SnapshotID: &snap.ID,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueSecretScanJob: %v", err)
+	}
+	if _, err := srv.db.ExecContext(ctx, `
+		UPDATE secret_scan_jobs
+		SET status = 'processing', claimed_by = 'dead-pod', claim_expires_at = NOW() - interval '1 hour', attempts = $2
+		WHERE id = $1`, job.ID, srv.cfg.SecretScan.MaxAttempts); err != nil {
+		t.Fatalf("stage exhausted job: %v", err)
+	}
+
+	srv.failExhaustedSecretScanJobs(ctx)
+
+	after, err := srv.queries.GetSecretScanJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetSecretScanJob: %v", err)
+	}
+	if after.Status != store.SecretScanStatusFailed || after.FinishedAt == nil {
+		t.Fatalf("job = %s/finished=%v, want failed with finished_at", after.Status, after.FinishedAt)
+	}
+	runs, err := srv.queries.ListProducerRunsBySnapshot(ctx, snap.ID)
+	if err != nil {
+		t.Fatalf("ListProducerRunsBySnapshot: %v", err)
+	}
+	foundFailed := false
+	for _, run := range runs {
+		if run.Producer == secretScanProducer && run.Outcome == store.ProducerOutcomeFailed {
+			foundFailed = true
+		}
+	}
+	if !foundFailed {
+		t.Fatalf("producer runs = %+v, want failed %q producer run", runs, secretScanProducer)
+	}
+}
+
 func TestProcessClaimedSecretScanJobSkipCompletesWithoutRetry(t *testing.T) {
 	srv, org := newSecretScanTestServer(t)
 	enqueueTestSecretScanJob(t, srv, org)

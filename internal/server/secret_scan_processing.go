@@ -96,6 +96,7 @@ func (s *Server) runSecretScanLoop(ctx context.Context) {
 // concurrency slot is busy. Scale-out is worker replicas, not goroutines: the
 // slots bound clone disk and CPU per pod.
 func (s *Server) runSecretScanPass(ctx context.Context) {
+	s.failExhaustedSecretScanJobs(ctx)
 	for {
 		started, err := s.startNextSecretScanJob(ctx)
 		if err != nil {
@@ -106,6 +107,34 @@ func (s *Server) runSecretScanPass(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// failExhaustedSecretScanJobs closes jobs that ran out of attempts without a
+// worker ever reporting a result and records terminal failure telemetry on any
+// attached placeholder snapshot. Best effort: a failure here must not stop the
+// pass from claiming work.
+func (s *Server) failExhaustedSecretScanJobs(ctx context.Context) {
+	if s.queries == nil || s.secretScanner == nil || s.isDraining() {
+		return
+	}
+	maxAttempts := int32(s.cfg.SecretScan.MaxAttempts) // #nosec G115 -- validated 1..100 at config load
+	closed, err := s.queries.FailExhaustedSecretScanJobs(ctx, maxAttempts)
+	if err != nil {
+		s.log.Warn().Err(err).Msg("fail exhausted secret scan jobs")
+		return
+	}
+	if len(closed) == 0 {
+		return
+	}
+	for _, job := range closed {
+		metrics.SecretScansTotal.WithLabelValues(job.Mode, "failed").Inc()
+		if job.SnapshotID != nil {
+			incremental := job.Mode == store.SecretScanModeIncremental && job.FromCommit != "" && job.FromCommit != gitZeroSHA
+			s.recordSecretScanRun(ctx, *job.SnapshotID, job, incremental, 0, errors.New(job.LastError))
+			s.reconcileFindingPresenceLate(ctx, *job.SnapshotID)
+		}
+	}
+	s.log.Warn().Int("jobs", len(closed)).Int32("max_attempts", maxAttempts).Msg("secret scan jobs failed after exhausting attempts without a result")
 }
 
 func (s *Server) startNextSecretScanJob(ctx context.Context) (bool, error) {
@@ -224,7 +253,10 @@ func (s *Server) processClaimedSecretScanJob(ctx context.Context, job *store.Sec
 		s.log.Warn().Err(err).Str("job_id", job.ID.String()).Str("repo_id", job.RepoID.String()).Msg("secret scan skipped")
 	case err != nil:
 		metrics.SecretScansTotal.WithLabelValues(job.Mode, "failed").Inc()
-		markFinished := int(job.Attempts) >= s.cfg.SecretScan.MaxAttempts || errors.Is(err, errSecretScanTimedOut)
+		// ErrBranchNotFound: the branch is gone and its last commit is no longer
+		// served. A real coverage gap, so it stays a visible failure, but no
+		// retry can bring the commit back.
+		markFinished := int(job.Attempts) >= s.cfg.SecretScan.MaxAttempts || errors.Is(err, errSecretScanTimedOut) || errors.Is(err, secretscan.ErrBranchNotFound)
 		if _, failErr := s.queries.FailSecretScanJob(ctx, job.ID, s.artifactWorkerID, truncateSecretScanError(err), markFinished); failErr != nil {
 			s.log.Error().Err(failErr).Str("job_id", job.ID.String()).Msg("finalize failed secret scan")
 		}
@@ -282,7 +314,14 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 	incremental := job.Mode == store.SecretScanModeIncremental && job.FromCommit != "" && job.FromCommit != gitZeroSHA
 	var created int
 	if incremental {
-		created, err = s.secretScanner.RunIncrementalScan(ctx, repo.ID, snapshot.ID, target.cloneURL, branch, job.FromCommit, job.ToCommit, token)
+		created, err = s.secretScanner.RunIncrementalScanWithOptions(ctx, repo.ID, snapshot.ID, secretscan.IncrementalScanOptions{
+			CloneURL:      target.cloneURL,
+			Branch:        branch,
+			DefaultBranch: repo.DefaultBranch,
+			FromCommit:    job.FromCommit,
+			ToCommit:      job.ToCommit,
+			AuthToken:     token,
+		})
 	} else {
 		// A full job with no commit range on the default branch is a baseline
 		// (enrolment, manual rescan): scan every branch so branch-only history
@@ -290,7 +329,20 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 		// new-branch push, stay scoped to that branch: re-walking every branch
 		// for one branch's retry repeats the baseline's work.
 		allBranches := secretScanAllBranches(job, repo.DefaultBranch)
-		created, err = s.secretScanner.RunFullScanWithDefaultBranch(ctx, repo.ID, snapshot.ID, target.cloneURL, branch, repo.DefaultBranch, token, allBranches)
+		//
+		// The snapshot's commit is the branch head the job was queued for
+		// (to_commit, else the ref's last known head). If the branch was
+		// deleted before this claim — every merged PR branch behind a backlog —
+		// that commit is scanned instead: deleting a branch does not delete its
+		// commits from the forge, and after a squash merge no branch reaches them.
+		created, err = s.secretScanner.RunFullScanWithOptions(ctx, repo.ID, snapshot.ID, secretscan.FullScanOptions{
+			CloneURL:        target.cloneURL,
+			Branch:          branch,
+			DefaultBranch:   repo.DefaultBranch,
+			AuthToken:       token,
+			AllBranches:     allBranches,
+			LastKnownCommit: snapshot.CommitSHA,
+		})
 	}
 	s.recordSecretScanRun(ctx, snapshot.ID, job, incremental, created, err)
 	s.reconcileFindingPresenceLate(ctx, snapshot.ID)

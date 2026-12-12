@@ -415,3 +415,258 @@ func TestReleaseSecretScanJobClaimsReturnsWorkToPending(t *testing.T) {
 		t.Fatalf("after release = %s/%v, want pending and unclaimed", after.Status, after.ClaimedBy)
 	}
 }
+
+// A released claim is not a failed attempt: a job handed back on its last
+// attempt must stay claimable.
+func TestReleaseSecretScanJobClaimsRefundsTheAttempt(t *testing.T) {
+	db := openSecretScanTestDB(t)
+	ctx := context.Background()
+	queries := NewQueries(db)
+	repoID := createRepoForSecretScanTest(t, ctx, queries)
+
+	job, err := queries.EnqueueSecretScanJob(ctx, EnqueueSecretScanJobParams{
+		RepoID:  repoID,
+		RefName: "refs/heads/main",
+		Mode:    SecretScanModeFull,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueSecretScanJob() error = %v", err)
+	}
+	const maxAttempts = 3
+	workerID := "worker-" + uuid.NewString()[:8]
+	if _, err := db.ExecContext(ctx, `UPDATE secret_scan_jobs SET status = 'processing', claimed_by = $2, claim_expires_at = NOW() + interval '5 minutes', attempts = $3 WHERE id = $1`, job.ID, workerID, maxAttempts); err != nil {
+		t.Fatalf("simulate last-attempt claim: %v", err)
+	}
+
+	if _, err := queries.ReleaseSecretScanJobClaims(ctx, workerID); err != nil {
+		t.Fatalf("ReleaseSecretScanJobClaims() error = %v", err)
+	}
+	after, err := queries.GetSecretScanJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetSecretScanJob() error = %v", err)
+	}
+	if after.Status != SecretScanStatusPending || after.Attempts != maxAttempts-1 {
+		t.Fatalf("after release = %s attempts=%d, want pending attempts=%d", after.Status, after.Attempts, maxAttempts-1)
+	}
+	// Nothing to reap: the job is claimable again.
+	closed, err := queries.FailExhaustedSecretScanJobs(ctx, maxAttempts)
+	if err != nil {
+		t.Fatalf("FailExhaustedSecretScanJobs() error = %v", err)
+	}
+	if len(closed) != 0 {
+		t.Fatalf("closed %d jobs, want 0", len(closed))
+	}
+	after, err = queries.GetSecretScanJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetSecretScanJob() error = %v", err)
+	}
+	if after.Status != SecretScanStatusPending || after.FinishedAt != nil {
+		t.Fatalf("released job was reaped: %s finished=%v", after.Status, after.FinishedAt)
+	}
+}
+
+// Releasing claims when a newer push already inserted a 'pending' row for the
+// same (repo_id, ref_name, mode) must not fail with unique index 23505; the
+// released job must still drop its worker claim and remain immediately claimable.
+func TestReleaseSecretScanJobClaimsAvoidsPendingUniqueCollision(t *testing.T) {
+	db := openSecretScanTestDB(t)
+	ctx := context.Background()
+	queries := NewQueries(db)
+	repoID := createRepoForSecretScanTest(t, ctx, queries)
+
+	oldJob, err := queries.EnqueueSecretScanJob(ctx, EnqueueSecretScanJobParams{
+		RepoID:  repoID,
+		RefName: "refs/heads/main",
+		Mode:    SecretScanModeIncremental,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueSecretScanJob(old) error = %v", err)
+	}
+	workerID := "worker-" + uuid.NewString()[:8]
+	if _, err := db.ExecContext(ctx, `UPDATE secret_scan_jobs SET status = 'processing', claimed_by = $2, claim_expires_at = NOW() + interval '5 minutes', attempts = 1 WHERE id = $1`, oldJob.ID, workerID); err != nil {
+		t.Fatalf("simulate claim: %v", err)
+	}
+
+	// While oldJob is processing, another push creates a new pending row for the
+	// exact same (repo_id, ref_name, mode).
+	newPending, err := queries.EnqueueSecretScanJob(ctx, EnqueueSecretScanJobParams{
+		RepoID:  repoID,
+		RefName: "refs/heads/main",
+		Mode:    SecretScanModeIncremental,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueSecretScanJob(newPending) error = %v", err)
+	}
+
+	released, err := queries.ReleaseSecretScanJobClaims(ctx, workerID)
+	if err != nil {
+		t.Fatalf("ReleaseSecretScanJobClaims() error = %v, want no unique index collision", err)
+	}
+	if released != 1 {
+		t.Fatalf("released = %d, want 1", released)
+	}
+
+	afterOld, err := queries.GetSecretScanJob(ctx, oldJob.ID)
+	if err != nil {
+		t.Fatalf("GetSecretScanJob(old) error = %v", err)
+	}
+	if afterOld.ClaimedBy != nil || afterOld.ClaimExpiresAt != nil || afterOld.Attempts != 0 {
+		t.Fatalf("oldJob after release = %+v, want unclaimed with refunded attempt", afterOld)
+	}
+	afterPending, err := queries.GetSecretScanJob(ctx, newPending.ID)
+	if err != nil {
+		t.Fatalf("GetSecretScanJob(newPending) error = %v", err)
+	}
+	if afterPending.Status != SecretScanStatusPending {
+		t.Fatalf("newPending status = %s, want pending", afterPending.Status)
+	}
+}
+
+// Jobs that used every attempt without a worker reporting a result (pod
+// killed mid-scan) are unclaimable; they must be closed and returned, and nothing else.
+func TestFailExhaustedSecretScanJobs(t *testing.T) {
+	db := openSecretScanTestDB(t)
+	ctx := context.Background()
+	queries := NewQueries(db)
+	repoID := createRepoForSecretScanTest(t, ctx, queries)
+	const maxAttempts = 3
+
+	enqueue := func(ref string) *SecretScanJob {
+		t.Helper()
+		job, err := queries.EnqueueSecretScanJob(ctx, EnqueueSecretScanJobParams{RepoID: repoID, RefName: ref, Mode: SecretScanModeFull})
+		if err != nil {
+			t.Fatalf("EnqueueSecretScanJob(%s) error = %v", ref, err)
+		}
+		return job
+	}
+	set := func(job *SecretScanJob, assignments string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `UPDATE secret_scan_jobs SET `+assignments+` WHERE id = $1`, append([]any{job.ID}, args...)...); err != nil {
+			t.Fatalf("prepare job: %v", err)
+		}
+	}
+
+	deadWorker := enqueue("refs/heads/dead-worker") // lease expired on the last attempt
+	set(deadWorker, `status = 'processing', claimed_by = 'gone', claim_expires_at = NOW() - interval '1 hour', attempts = $2`, maxAttempts)
+	strandedPending := enqueue("refs/heads/stranded-pending") // pre-fix release on the last attempt
+	set(strandedPending, `attempts = $2`, maxAttempts)
+	liveLastAttempt := enqueue("refs/heads/live-last-attempt") // still running: untouched
+	set(liveLastAttempt, `status = 'processing', claimed_by = 'alive', claim_expires_at = NOW() + interval '5 minutes', attempts = $2`, maxAttempts)
+	expiredRetryable := enqueue("refs/heads/expired-retryable") // attempts left: the claim query reclaims it
+	set(expiredRetryable, `status = 'processing', claimed_by = 'gone', claim_expires_at = NOW() - interval '1 hour', attempts = $2`, maxAttempts-1)
+	fresh := enqueue("refs/heads/fresh")
+
+	closed, err := queries.FailExhaustedSecretScanJobs(ctx, maxAttempts)
+	if err != nil {
+		t.Fatalf("FailExhaustedSecretScanJobs() error = %v", err)
+	}
+	if len(closed) < 2 {
+		t.Fatalf("closed = %d, want at least 2 exhausted rows", len(closed))
+	}
+
+	for _, job := range []*SecretScanJob{deadWorker, strandedPending} {
+		got, err := queries.GetSecretScanJob(ctx, job.ID)
+		if err != nil {
+			t.Fatalf("GetSecretScanJob() error = %v", err)
+		}
+		if got.Status != SecretScanStatusFailed || got.FinishedAt == nil || got.ClaimedBy != nil || got.LastError == "" {
+			t.Fatalf("%s = %s finished=%v claimed=%v error=%q, want terminal failed with an error", got.RefName, got.Status, got.FinishedAt, got.ClaimedBy, got.LastError)
+		}
+	}
+	for job, want := range map[*SecretScanJob]string{
+		liveLastAttempt:  SecretScanStatusProcessing,
+		expiredRetryable: SecretScanStatusProcessing,
+		fresh:            SecretScanStatusPending,
+	} {
+		got, err := queries.GetSecretScanJob(ctx, job.ID)
+		if err != nil {
+			t.Fatalf("GetSecretScanJob() error = %v", err)
+		}
+		if got.Status != want || got.FinishedAt != nil {
+			t.Fatalf("%s = %s finished=%v, want untouched %s", got.RefName, got.Status, got.FinishedAt, want)
+		}
+	}
+}
+
+// Sibling queue parity: dep_extraction_jobs must also reap exhausted jobs and
+// release claims cleanly when a newer pending row exists for the same (repo, ref).
+func TestReleaseAndFailExhaustedDepExtractionJobs(t *testing.T) {
+	db := openSecretScanTestDB(t)
+	ctx := context.Background()
+	queries := NewQueries(db)
+	repoID := createRepoForSecretScanTest(t, ctx, queries)
+
+	oldJob, err := queries.EnqueueDepExtractionJob(ctx, EnqueueDepExtractionJobParams{
+		RepoID:    repoID,
+		RefName:   "refs/heads/main",
+		CommitSHA: "1111111111111111111111111111111111111111",
+		Reason:    DepExtractionReasonPush,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueDepExtractionJob(old) error = %v", err)
+	}
+	workerID := "dep-worker-" + uuid.NewString()[:8]
+	if _, err := db.ExecContext(ctx, `UPDATE dep_extraction_jobs SET status = 'processing', claimed_by = $2, claim_expires_at = NOW() + interval '5 minutes', attempts = 1 WHERE id = $1`, oldJob.ID, workerID); err != nil {
+		t.Fatalf("simulate dep claim: %v", err)
+	}
+	newPending, err := queries.EnqueueDepExtractionJob(ctx, EnqueueDepExtractionJobParams{
+		RepoID:    repoID,
+		RefName:   "refs/heads/main",
+		CommitSHA: "2222222222222222222222222222222222222222",
+		Reason:    DepExtractionReasonPush,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueDepExtractionJob(newPending) error = %v", err)
+	}
+	released, err := queries.ReleaseDepExtractionJobClaims(ctx, workerID)
+	if err != nil {
+		t.Fatalf("ReleaseDepExtractionJobClaims() error = %v, want no unique index collision", err)
+	}
+	if released != 1 {
+		t.Fatalf("released = %d, want 1", released)
+	}
+	afterOld, err := queries.GetDepExtractionJob(ctx, oldJob.ID)
+	if err != nil {
+		t.Fatalf("GetDepExtractionJob(old) error = %v", err)
+	}
+	if afterOld.ClaimedBy != nil || afterOld.Attempts != 0 {
+		t.Fatalf("oldJob after release = %+v, want unclaimed with refunded attempt", afterOld)
+	}
+	afterPending, err := queries.GetDepExtractionJob(ctx, newPending.ID)
+	if err != nil {
+		t.Fatalf("GetDepExtractionJob(newPending) error = %v", err)
+	}
+	if afterPending.Status != SecretScanStatusPending {
+		t.Fatalf("newPending status = %s, want pending", afterPending.Status)
+	}
+
+	exhausted, err := queries.EnqueueDepExtractionJob(ctx, EnqueueDepExtractionJobParams{
+		RepoID:    repoID,
+		RefName:   "refs/heads/exhausted",
+		CommitSHA: "3333333333333333333333333333333333333333",
+		Reason:    DepExtractionReasonPush,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueDepExtractionJob(exhausted) error = %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		UPDATE dep_extraction_jobs
+		SET status = 'processing', claimed_by = 'dead', claim_expires_at = NOW() - interval '1 hour', attempts = 3
+		WHERE id = $1`, exhausted.ID); err != nil {
+		t.Fatalf("stage exhausted dep job: %v", err)
+	}
+	closed, err := queries.FailExhaustedDepExtractionJobs(ctx, 3)
+	if err != nil {
+		t.Fatalf("FailExhaustedDepExtractionJobs() error = %v", err)
+	}
+	if len(closed) != 1 || closed[0].ID != exhausted.ID {
+		t.Fatalf("closed = %+v, want [%s]", closed, exhausted.ID)
+	}
+	gotExhausted, err := queries.GetDepExtractionJob(ctx, exhausted.ID)
+	if err != nil {
+		t.Fatalf("GetDepExtractionJob(exhausted) error = %v", err)
+	}
+	if gotExhausted.Status != SecretScanStatusFailed || gotExhausted.FinishedAt == nil || gotExhausted.LastError == "" {
+		t.Fatalf("gotExhausted = %+v, want terminal failed with last_error", gotExhausted)
+	}
+}

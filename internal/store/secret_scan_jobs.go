@@ -149,8 +149,24 @@ func (q *Queries) FailSecretScanJob(ctx context.Context, jobID uuid.UUID, worker
 	return secretScanJobFromRow(row), nil
 }
 
+// FailExhaustedSecretScanJobs terminally fails unfinished jobs that used every
+// attempt and hold no live lease. The claim query never selects them, so
+// without this they sit in the queue forever. Returns the closed jobs so callers
+// can record metrics and producer runs.
+func (q *Queries) FailExhaustedSecretScanJobs(ctx context.Context, maxAttempts int32) ([]*SecretScanJob, error) {
+	rows, err := q.db.FailExhaustedSecretScanJobs(ctx, maxAttempts)
+	if err != nil {
+		return nil, err
+	}
+	jobs := make([]*SecretScanJob, 0, len(rows))
+	for _, row := range rows {
+		jobs = append(jobs, secretScanJobFromRow(row))
+	}
+	return jobs, nil
+}
+
 // ReleaseSecretScanJobClaims hands unfinished work back on shutdown so a rolling
-// restart doesn't wait out every lease.
+// restart doesn't wait out every lease. The interrupted attempt is refunded.
 func (q *Queries) ReleaseSecretScanJobClaims(ctx context.Context, workerID string) (int64, error) {
 	return q.db.ReleaseSecretScanJobClaims(ctx, sql.NullString{String: workerID, Valid: workerID != ""})
 }

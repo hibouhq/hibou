@@ -64,6 +64,7 @@ func (s *Server) runDepExtractionLoop(ctx context.Context) {
 }
 
 func (s *Server) runDepExtractionPass(ctx context.Context) {
+	s.failExhaustedDepExtractionJobs(ctx)
 	for {
 		started, err := s.startNextDepExtractionJob(ctx)
 		if err != nil {
@@ -74,6 +75,29 @@ func (s *Server) runDepExtractionPass(ctx context.Context) {
 			return
 		}
 	}
+}
+
+func (s *Server) failExhaustedDepExtractionJobs(ctx context.Context) {
+	if s.queries == nil || s.depExtractionSlots == nil || s.isDraining() {
+		return
+	}
+	maxAttempts := int32(s.cfg.DepInventory.MaxAttempts) // #nosec G115 -- validated 1..100 at config load
+	closed, err := s.queries.FailExhaustedDepExtractionJobs(ctx, maxAttempts)
+	if err != nil {
+		s.log.Warn().Err(err).Msg("fail exhausted dependency extraction jobs")
+		return
+	}
+	if len(closed) == 0 {
+		return
+	}
+	for _, job := range closed {
+		if job.SnapshotID != nil {
+			detail := job.LastError
+			s.recordDepExtractionProducerRun(ctx, *job.SnapshotID, nil, errors.New(job.LastError), &detail, nil)
+			s.reconcileFindingPresenceLate(ctx, *job.SnapshotID)
+		}
+	}
+	s.log.Warn().Int("jobs", len(closed)).Int32("max_attempts", maxAttempts).Msg("dependency extraction jobs failed after exhausting attempts without a result")
 }
 
 func (s *Server) startNextDepExtractionJob(ctx context.Context) (bool, error) {

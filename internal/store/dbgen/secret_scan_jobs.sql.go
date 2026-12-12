@@ -225,6 +225,69 @@ func (q *Queries) EnqueueSecretScanJob(ctx context.Context, arg EnqueueSecretSca
 	return i, err
 }
 
+const failExhaustedSecretScanJobs = `-- name: FailExhaustedSecretScanJobs :many
+UPDATE secret_scan_jobs
+SET status = 'failed',
+	claimed_by = NULL,
+	claim_expires_at = NULL,
+	finished_at = NOW(),
+	last_error = CASE
+		WHEN last_error = '' THEN 'attempts exhausted: the last worker stopped (killed, evicted or restarted) before reporting a result'
+		ELSE last_error
+	END
+WHERE finished_at IS NULL
+	AND status IN ('pending', 'processing', 'failed')
+	AND attempts >= $1
+	AND (claim_expires_at IS NULL OR claim_expires_at < NOW())
+RETURNING id, repo_id, ref_name, mode, from_commit, to_commit, snapshot_id, status, claimed_by, claim_expires_at, attempts, last_error, created_at, started_at, finished_at
+`
+
+// ClaimNextSecretScanJob only takes rows with attempts < max_attempts, and only
+// a live worker writes a terminal status. A job whose last allowed attempt
+// ended without one — the pod was OOM-killed or evicted mid-scan — therefore
+// stayed 'processing' with an expired lease forever: never claimable, never
+// finished, counted as queued by CountPendingSecretScanJobs and shown by the
+// jobs view as waiting indefinitely. Close those rows and return them so the
+// caller records failure metrics and producer runs.
+func (q *Queries) FailExhaustedSecretScanJobs(ctx context.Context, maxAttempts int32) ([]SecretScanJob, error) {
+	rows, err := q.db.QueryContext(ctx, failExhaustedSecretScanJobs, maxAttempts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SecretScanJob{}
+	for rows.Next() {
+		var i SecretScanJob
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.RefName,
+			&i.Mode,
+			&i.FromCommit,
+			&i.ToCommit,
+			&i.SnapshotID,
+			&i.Status,
+			&i.ClaimedBy,
+			&i.ClaimExpiresAt,
+			&i.Attempts,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const failSecretScanJob = `-- name: FailSecretScanJob :one
 UPDATE secret_scan_jobs
 SET status = 'failed',
@@ -353,16 +416,43 @@ func (q *Queries) ListSecretScanJobsByRepo(ctx context.Context, arg ListSecretSc
 }
 
 const releaseSecretScanJobClaims = `-- name: ReleaseSecretScanJobClaims :execrows
-UPDATE secret_scan_jobs
-SET status = 'pending',
+WITH target AS (
+	SELECT j.id,
+		ROW_NUMBER() OVER (PARTITION BY j.repo_id, j.ref_name, j.mode ORDER BY j.created_at DESC, j.id DESC) AS rn,
+		EXISTS (
+			SELECT 1 FROM secret_scan_jobs p
+			WHERE p.repo_id = j.repo_id
+				AND p.ref_name = j.ref_name
+				AND p.mode = j.mode
+				AND p.status = 'pending'
+				AND p.id <> j.id
+		) AS has_pending
+	FROM secret_scan_jobs j
+	WHERE j.claimed_by = $1
+		AND j.finished_at IS NULL
+)
+UPDATE secret_scan_jobs j
+SET status = CASE
+		WHEN target.rn = 1 AND NOT target.has_pending THEN 'pending'
+		ELSE j.status
+	END,
 	claimed_by = NULL,
-	claim_expires_at = NULL
-WHERE claimed_by = $1
-	AND finished_at IS NULL
+	claim_expires_at = NULL,
+	attempts = GREATEST(j.attempts - 1, 0)
+FROM target
+WHERE j.id = target.id
 `
 
 // Graceful shutdown: hand back everything this worker holds so a rolling
-// restart does not wait out the lease.
+// restart does not wait out the lease. The interrupted claim is not a failed
+// attempt, so it is refunded (otherwise a job released on its last attempt
+// becomes unclaimable with attempts = max_attempts).
+//
+// Avoids 23505 on secret_scan_jobs_pending_key ((repo_id, ref_name, mode)
+// WHERE status = 'pending'): a newer push can insert a 'pending' row while an
+// older job is 'processing'. Any colliding row keeps status = 'processing' with
+// claim_expires_at = NULL so it stays immediately claimable without failing the
+// bulk update.
 func (q *Queries) ReleaseSecretScanJobClaims(ctx context.Context, workerID sql.NullString) (int64, error) {
 	result, err := q.db.ExecContext(ctx, releaseSecretScanJobClaims, workerID)
 	if err != nil {

@@ -135,6 +135,20 @@ func (q *Queries) FailDepExtractionJob(ctx context.Context, jobID uuid.UUID, wor
 	return depExtractionJobFromRow(row), nil
 }
 
+// FailExhaustedDepExtractionJobs terminally fails unfinished dependency
+// extraction jobs that used every attempt and hold no live lease.
+func (q *Queries) FailExhaustedDepExtractionJobs(ctx context.Context, maxAttempts int32) ([]*DepExtractionJob, error) {
+	rows, err := q.db.FailExhaustedDepExtractionJobs(ctx, maxAttempts)
+	if err != nil {
+		return nil, err
+	}
+	jobs := make([]*DepExtractionJob, 0, len(rows))
+	for _, row := range rows {
+		jobs = append(jobs, depExtractionJobFromRow(row))
+	}
+	return jobs, nil
+}
+
 func (q *Queries) ReleaseDepExtractionJobClaims(ctx context.Context, workerID string) (int64, error) {
 	return q.db.ReleaseDepExtractionJobClaims(ctx, sql.NullString{String: workerID, Valid: true})
 }

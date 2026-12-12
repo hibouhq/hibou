@@ -20,7 +20,11 @@ SELECT 'secret_scan'::text AS kind,
 	COUNT(*) FILTER (
 		WHERE j.status = 'failed' AND j.finished_at >= NOW() - INTERVAL '24 hours'
 	)::bigint AS failed_24h,
-	COALESCE((SELECT MIN(x.created_at) FROM secret_scan_jobs x WHERE x.status = 'pending'), 'epoch'::timestamptz)::timestamptz AS oldest_queued_at
+	COALESCE((
+		SELECT MIN(x.created_at) FROM secret_scan_jobs x
+		WHERE x.status = 'pending'
+			OR (x.status = 'processing' AND (x.claim_expires_at IS NULL OR x.claim_expires_at < NOW()))
+	), 'epoch'::timestamptz)::timestamptz AS oldest_queued_at
 FROM secret_scan_jobs j
 UNION ALL
 SELECT 'dep_extraction'::text AS kind,
@@ -37,7 +41,11 @@ SELECT 'dep_extraction'::text AS kind,
 	COUNT(*) FILTER (
 		WHERE j.status = 'failed' AND j.finished_at >= NOW() - INTERVAL '24 hours'
 	)::bigint AS failed_24h,
-	COALESCE((SELECT MIN(x.created_at) FROM dep_extraction_jobs x WHERE x.status = 'pending'), 'epoch'::timestamptz)::timestamptz AS oldest_queued_at
+	COALESCE((
+		SELECT MIN(x.created_at) FROM dep_extraction_jobs x
+		WHERE x.status = 'pending'
+			OR (x.status = 'processing' AND (x.claim_expires_at IS NULL OR x.claim_expires_at < NOW()))
+	), 'epoch'::timestamptz)::timestamptz AS oldest_queued_at
 FROM dep_extraction_jobs j
 UNION ALL
 SELECT 'artifact_processing'::text,
