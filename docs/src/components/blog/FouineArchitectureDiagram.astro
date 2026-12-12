@@ -1,0 +1,197 @@
+---
+---
+
+<div class="blog-diagram-card not-content">
+  <div class="blog-diagram-head">
+    <div>
+      <h4 class="blog-diagram-title">Fouine Dual-Track Engine Architecture</h4>
+      <p class="blog-diagram-subtitle">
+        Zero-backtracking pattern scanning meets cross-file FlowIR taint &amp; BLAKE3 incremental caching
+      </p>
+    </div>
+    <div class="blog-legend">
+      <span class="blog-pill pill-blue">CST Fast Path</span>
+      <span class="blog-pill pill-emerald">Cross-File FlowIR + CAS</span>
+    </div>
+  </div>
+
+  <div class="fad-root">
+    <!-- Input -->
+    <div class="fad-banner fad-input">
+      <span class="fad-banner-tag">INPUT</span>
+      <strong>Repository Source &amp; IaC Files</strong>
+      <span class="fad-banner-meta">9 cross-file languages + Ruby AST · Helm / K8s / Terraform / Dockerfile · Secrets</span>
+    </div>
+
+    <div class="fad-split-arrow" aria-hidden="true">
+      <svg width="24" height="22" viewBox="0 0 24 22" fill="none">
+        <path d="M12 1V19M12 19L6 13M12 19L18 13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+      </svg>
+    </div>
+
+    <!-- Dual Tracks -->
+    <div class="fad-tracks">
+      <div class="fad-track fad-track-blue">
+        <div class="fad-track-title">Track A — OpenGrep &amp; CST Fast Path</div>
+
+        <div class="fad-node">
+          <div class="fad-node-title">1. SIMD Aho-Corasick Prefilter</div>
+          <div class="fad-node-desc">&gt; 2 GB/s byte scan eliminates 85–98% of rules before touching a parser</div>
+        </div>
+
+        <div class="fad-down" aria-hidden="true">↓</div>
+
+        <div class="fad-node">
+          <div class="fad-node-title">2. Single-Pass CST Automaton</div>
+          <div class="fad-node-desc">Shared leaf token stream + node-kind dispatch + deterministic 65k failed-DP memoization</div>
+        </div>
+      </div>
+
+      <div class="fad-track fad-track-emerald">
+        <div class="fad-track-title">Track B — Cross-File FlowIR &amp; IaC Graph</div>
+
+        <div class="fad-node">
+          <div class="fad-node-title">1. Stage 1: ANF FlowIR + Imports</div>
+          <div class="fad-node-desc">Line-independent lowering stored per file as BLAKE3 <code>UnitPack</code> in CAS</div>
+        </div>
+
+        <div class="fad-down" aria-hidden="true">↓</div>
+
+        <div class="fad-node">
+          <div class="fad-node-title">2. Stage 2: SymbolGraph &amp; Tarjan SCC</div>
+          <div class="fad-node-desc">Bottom-up <code>SummaryPack</code> computation with early cutoff across <code>k ≤ 4</code> access paths</div>
+        </div>
+
+        <div class="fad-down" aria-hidden="true">↓</div>
+
+        <div class="fad-node">
+          <div class="fad-node-title">3. TaintModelPacks &amp; IaC GraphRules</div>
+          <div class="fad-node-desc">Declarative YAML source/sink specs + Helm <code>values.yaml</code> / K8s RBAC / TF graph traversal</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="fad-split-arrow" aria-hidden="true">
+      <svg width="24" height="22" viewBox="0 0 24 22" fill="none">
+        <path d="M12 1V19M12 19L6 13M12 19L18 13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+      </svg>
+    </div>
+
+    <!-- Output -->
+    <div class="fad-banner fad-output">
+      <span class="fad-banner-tag fad-tag-amber">OUTPUT</span>
+      <strong>Deterministic SARIF 2.1.0 + <code>fouine lsp</code></strong>
+      <span class="fad-banner-meta">Validated MITRE CWEs · Cross-file breadcrumbs · Exact SHA-256 across worker counts</span>
+    </div>
+  </div>
+</div>
+
+<style>
+  .fad-root {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .fad-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem 0.85rem;
+    padding: 0.85rem 1rem;
+    background: var(--sl-color-bg);
+    border: 1px solid var(--hb-card-border);
+  }
+
+  .fad-input { border-left: 4px solid var(--sl-color-accent); }
+  .fad-output { border-left: 4px solid var(--hibou-amber); }
+
+  .fad-banner strong {
+    font: 700 0.94rem/1.3 var(--sl-font-mono);
+    color: var(--hb-ink);
+  }
+
+  .fad-banner-meta {
+    font-size: 0.82rem;
+    color: var(--hb-muted);
+  }
+
+  .fad-banner-tag {
+    font: 700 0.7rem/1 var(--sl-font-mono);
+    padding: 0.22rem 0.48rem;
+    border-radius: 3px;
+    background: var(--hb-blue-bg);
+    color: var(--hb-blue);
+  }
+
+  .fad-tag-amber {
+    background: var(--hb-amber-bg);
+    color: var(--hibou-amber);
+  }
+  :root[data-theme="light"] .fad-tag-amber {
+    color: #b45309;
+  }
+
+  .fad-split-arrow {
+    display: flex;
+    justify-content: center;
+    color: var(--sl-color-accent);
+  }
+
+  .fad-tracks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.9rem;
+  }
+
+  .fad-track {
+    padding: 0.9rem;
+    background: var(--sl-color-bg);
+    border: 1px solid var(--hb-card-border);
+    border-top-width: 3px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .fad-track-blue { border-top-color: var(--hb-blue); }
+  .fad-track-emerald { border-top-color: var(--hb-emerald); }
+
+  .fad-track-title {
+    font: 700 0.86rem/1.3 var(--sl-font-mono);
+    margin-bottom: 0.2rem;
+  }
+
+  .fad-track-blue .fad-track-title { color: var(--hb-blue); }
+  .fad-track-emerald .fad-track-title { color: var(--hb-emerald); }
+
+  .fad-node {
+    padding: 0.7rem 0.8rem;
+    background: var(--hb-card-bg);
+    border: 1px solid var(--hb-card-border);
+  }
+
+  .fad-node-title {
+    font: 700 0.85rem/1.35 var(--sl-font-mono);
+    color: var(--hb-ink);
+    margin-bottom: 0.25rem;
+  }
+
+  .fad-node-desc {
+    font-size: 0.81rem;
+    line-height: 1.45;
+    color: var(--hb-muted);
+  }
+
+  .fad-down {
+    text-align: center;
+    font: 700 0.95rem/1 var(--sl-font-mono);
+    color: var(--hb-muted);
+  }
+
+  @media (max-width: 48rem) {
+    .fad-tracks {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

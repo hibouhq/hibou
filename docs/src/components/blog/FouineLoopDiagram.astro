@@ -1,0 +1,166 @@
+---
+---
+
+<div class="blog-diagram-card not-content">
+  <div class="blog-diagram-head">
+    <div>
+      <h4 class="blog-diagram-title">Shared .fpack Loop: CI → Editor/Agent → Pre-Push → Platform</h4>
+      <p class="blog-diagram-subtitle">
+        Why developers, AI coding agents, pre-push hooks, and PR gates read the exact same deterministic truth
+      </p>
+    </div>
+    <div class="blog-legend">
+      <span class="blog-pill pill-emerald">&lt; 2 ms LSP delta</span>
+      <span class="blog-pill pill-blue">Zero stale scans</span>
+    </div>
+  </div>
+
+  <div class="fld-flow">
+    <div class="fld-step fld-amber">
+      <div class="fld-num">1</div>
+      <div class="fld-body">
+        <div class="fld-top">
+          <span class="fld-actor">CI-Warmed <code>.fpack</code> Store</span>
+          <span class="blog-pill pill-amber">hibou:// · OCI · Artifactory</span>
+        </div>
+        <p class="fld-desc">
+          Hydrates default-branch <code>UnitPack</code> &amp; <code>SummaryPack</code> archives (~3–6 MB) directly into local cache — no rebuild or CI wait.
+        </p>
+      </div>
+    </div>
+
+    <div class="fld-arrow" aria-hidden="true">
+      <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
+        <path d="M10 1V19M10 19L4 13M10 19L16 13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+      </svg>
+      <span>Developer or AI coding agent edits source / IaC (<code>didChange</code> / <code>didSave</code>)</span>
+    </div>
+
+    <div class="fld-step fld-emerald">
+      <div class="fld-num">2</div>
+      <div class="fld-body">
+        <div class="fld-top">
+          <span class="fld-actor"><code>fouine lsp</code> Instant Incremental Check</span>
+          <span class="blog-pill pill-emerald">&lt; 2 ms incremental delta</span>
+        </div>
+        <p class="fld-desc">
+          Runs reverse-cone SCC check with early cutoff, surfacing inline cross-file taint breadcrumbs, MITRE CWE metadata, and <code>#nosec</code> quick-fixes inside the edit loop.
+        </p>
+      </div>
+    </div>
+
+    <div class="fld-arrow" aria-hidden="true">
+      <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
+        <path d="M10 1V19M10 19L4 13M10 19L16 13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+      </svg>
+      <span>Pre-commit or pre-push local verification</span>
+    </div>
+
+    <div class="fld-step fld-blue">
+      <div class="fld-num">3</div>
+      <div class="fld-body">
+        <div class="fld-top">
+          <span class="fld-actor"><code>fouine scan</code> Local Gate (CAS)</span>
+          <span class="blog-pill pill-blue">Millisecond warm latency</span>
+        </div>
+        <p class="fld-desc">
+          Emits bit-for-bit identical <code>SARIF 2.1.0</code> regardless of thread count (<code>-j 1</code> vs <code>-j 20</code>) or RAM cap.
+        </p>
+      </div>
+    </div>
+
+    <div class="fld-arrow" aria-hidden="true">
+      <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
+        <path d="M10 1V19M10 19L4 13M10 19L16 13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+      </svg>
+      <span>Push branch / upload SARIF (+ OSV &amp; Trivy SCA, active Secret checks)</span>
+    </div>
+
+    <div class="fld-step fld-purple">
+      <div class="fld-num">4</div>
+      <div class="fld-body">
+        <div class="fld-top">
+          <span class="fld-actor">Hibou Platform PR Gates &amp; Inventory</span>
+          <span class="blog-pill pill-purple">SAST · SCA · Secrets · CRA</span>
+        </div>
+        <p class="fld-desc">
+          Combines SAST/IaC with dependency completeness proofs, EU CRA compliance &amp; release impact using the exact same rules and cache truth.
+        </p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .fld-flow {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .fld-step {
+    display: grid;
+    grid-template-columns: 2.2rem minmax(0, 1fr);
+    gap: 0.85rem;
+    align-items: start;
+    padding: 0.9rem 1rem;
+    background: var(--sl-color-bg);
+    border: 1px solid var(--hb-card-border);
+    border-left-width: 4px;
+  }
+
+  .fld-amber { border-left-color: var(--hibou-amber); }
+  .fld-emerald { border-left-color: var(--hb-emerald); }
+  .fld-blue { border-left-color: var(--hb-blue); }
+  .fld-purple { border-left-color: var(--hb-purple); }
+
+  .fld-num {
+    width: 2rem;
+    height: 2rem;
+    display: grid;
+    place-items: center;
+    font: 700 0.88rem/1 var(--sl-font-mono);
+    border-radius: 3px;
+  }
+
+  .fld-amber .fld-num { background: var(--hb-amber-bg); color: var(--hibou-amber); }
+  :root[data-theme="light"] .fld-amber .fld-num { color: #b45309; }
+  .fld-emerald .fld-num { background: var(--hb-emerald-bg); color: var(--hb-emerald); }
+  .fld-blue .fld-num { background: var(--hb-blue-bg); color: var(--hb-blue); }
+  .fld-purple .fld-num { background: var(--hb-purple-bg); color: var(--hb-purple); }
+
+  .fld-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem 0.75rem;
+    margin-bottom: 0.3rem;
+  }
+
+  .fld-actor {
+    font: 700 0.94rem/1.35 var(--sl-font-mono);
+    color: var(--hb-ink);
+  }
+
+  .fld-desc {
+    margin: 0;
+    font-size: 0.87rem;
+    line-height: 1.5;
+    color: var(--hb-muted);
+  }
+
+  .fld-arrow {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.2rem 0 0.2rem 0.65rem;
+    color: var(--hb-muted);
+    font: 500 0.79rem/1.3 var(--sl-font-mono);
+  }
+
+  .fld-arrow svg {
+    flex-shrink: 0;
+    color: var(--sl-color-accent);
+  }
+</style>

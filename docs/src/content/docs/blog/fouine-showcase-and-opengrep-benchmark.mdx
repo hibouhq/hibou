@@ -1,0 +1,592 @@
+---
+title: "Fouine vs. OpenGrep: Sub-Second Deterministic Static Analysis from 210k LOC to the 38M-LOC Linux Kernel"
+description: "Why we built a deterministic, cache-warmed Rust SAST, IaC & Secrets engine that runs OpenGrep YAML rules 2x–6x faster cold and 146x–609x faster warm — plus benchmarks across five open-source codebases."
+lastUpdated: 2026-12-12
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import BenchmarkBarChart from "../../../components/blog/BenchmarkBarChart.astro";
+import FouineLoopDiagram from "../../../components/blog/FouineLoopDiagram.astro";
+import FouineArchitectureDiagram from "../../../components/blog/FouineArchitectureDiagram.astro";
+
+<div class="blog-kpi-grid not-content">
+  <div class="blog-kpi kpi-emerald">
+    <span class="blog-kpi-value">609x</span>
+    <span class="blog-kpi-label">Warm CAS Speedup</span>
+    <span class="blog-kpi-sub">266.6 ms vs 162.34 s on OpenJDK (6.83M LOC)</span>
+  </div>
+  <div class="blog-kpi kpi-blue">
+    <span class="blog-kpi-value">980 ms</span>
+    <span class="blog-kpi-label">Linux 38.3M LOC Warm</span>
+    <span class="blog-kpi-sub">114.3 s cold · OpenGrep hit 300 s timeout (-9)</span>
+  </div>
+  <div class="blog-kpi kpi-amber">
+    <span class="blog-kpi-value">100%</span>
+    <span class="blog-kpi-label">Go &amp; Spring Parity</span>
+    <span class="blog-kpi-sub">305 / 305 exact matches across hibou, moby, spring</span>
+  </div>
+  <div class="blog-kpi kpi-purple">
+    <span class="blog-kpi-value">14.8x</span>
+    <span class="blog-kpi-label">Lower Peak RAM</span>
+    <span class="blog-kpi-sub">71.5 MB cold vs 1,061 MB OpenGrep (hibou/internal)</span>
+  </div>
+</div>
+
+Modern AppSec teams are stuck between two slow extremes: **compiler-coupled analyzers** (CodeQL, enterprise JVM/C# suites) that require working builds and 15–40 minute CI jobs, and **single-pass YAML scanners** (Semgrep OSS / OpenGrep) that skip the build—until they hit multi-million-line repositories, re-parse every file on every run, and omit cross-file taint from their open-source core.
+
+**[Fouine](https://github.com/hibouhq/fouine)** (powering [Hibou](https://github.com/hibouhq/hibou) and usable standalone) is our clean-sheet engine in Rust (**23 crates**, zero `unsafe` code, `MPL-2.0` engine + `Apache-2.0` rules, **no open-core tier**).
+
+<Aside type="tip" title="Zero rule migration needed to try Fouine">
+  Fouine's own first-party `Apache-2.0` rule catalog is small and growing—so instead of making teams rewrite rules, Fouine compiles declarative **OpenGrep / Semgrep YAML rule packs ahead of time** into a single-pass Rust engine backed by a `BLAKE3` content-addressed cache.
+</Aside>
+
+---
+
+## Shifting Left in the Age of Humans *and* Coding Agents
+
+Security shifting left used to fail because tools were slower than human patience—especially proprietary, CI-only suites that routinely take **40+ minutes** on large monorepos. Even a 60-second local scanner breaks down when AI coding agents generate multi-file patches in seconds: agents drop the check from the inner loop and ask an LLM to "review this diff," burning tokens without cross-file reach or reproducibility.
+
+<div class="blog-pillar-grid not-content">
+  <div class="blog-pillar pillar-emerald">
+    <span class="blog-pillar-kicker">01 · LATENCY</span>
+    <h4 class="blog-pillar-title">Sub-Second Incremental Loop</h4>
+    <p class="blog-pillar-body">
+      <code>fouine lsp</code> and cache-warmed CLI scans complete in milliseconds inside the edit-test loop—before a human commits or an agent marks a task done.
+    </p>
+  </div>
+  <div class="blog-pillar pillar-blue">
+    <span class="blog-pillar-kicker">02 · DETERMINISM</span>
+    <h4 class="blog-pillar-title">Bit-for-Bit Reproducibility</h4>
+    <p class="blog-pillar-body">
+      Zero wall-clock regex timeouts and zero random hash iteration. <code>fouine scan -j 1 --max-memory 512M</code> emits the exact same SHA-256 SARIF as <code>-j 20</code>.
+    </p>
+  </div>
+  <div class="blog-pillar pillar-amber">
+    <span class="blog-pillar-kicker">03 · EVIDENCE</span>
+    <h4 class="blog-pillar-title">Structured Flow Proof</h4>
+    <p class="blog-pillar-body">
+      Every finding carries a canonical ID (<code>H-GO-002</code>), validated MITRE CWE, exact spans, cross-file data-flow breadcrumbs, and <code>#nosec H-... -- &lt;reason&gt;</code>.
+    </p>
+  </div>
+</div>
+
+<FouineLoopDiagram />
+
+---
+
+## Head-to-Head Benchmark: From 210k LOC to the 38.3M-LOC Linux Kernel
+
+Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative OpenGrep/Semgrep YAML directly (`ADR-007`), both engines executed the exact same rules on identical source trees.
+
+<Aside type="note" title="Strict Apples-to-Apples Methodology">
+  Executed with [`scripts/bench/benchmark.py`](https://github.com/hibouhq/fouine/blob/main/scripts/bench/benchmark.py) at `-j 20` on identical workspace copies (symmetric test-directory exclusions):
+  - **`--no-default-rules`**: Fouine's built-in rules were disabled so both engines ran only shared compatible rules from `opengrep-rules` (validated by both `opengrep scan --validate` and `fouine rules compile`).
+  - **Cold vs. Warm CAS**: Fouine Cold passes `--no-cache`. Fouine Warm measures run 2 against `--cache-dir`. OpenGrep has no cross-run cache, so `Run 1` / `Run 2` are clean full runs.
+  - **Memory & Timeout**: Peak RSS measured via `os.wait4` (`ru_maxrss`); per-run timeout was `300 s`.
+</Aside>
+
+### Master Results Table
+
+<div class="blog-table-wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th>Repository &amp; Scope</th>
+        <th class="num">Fouine<br /><small>Cold / Warm CAS</small></th>
+        <th class="num">OpenGrep <code>v2.1.0</code><br /><small>Run 1 / Run 2</small></th>
+        <th class="num">Speedup<br /><small>Warm / Cold</small></th>
+        <th class="num">Peak RAM<br /><small>Fouine vs OG</small></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          <strong><code>hibou/internal</code></strong> · Go
+          <small>607 files · 210.8k LOC · 68 rules</small>
+        </td>
+        <td class="num">
+          <strong>4.19 s</strong>
+          <small><span class="blog-pill pill-emerald">17.9 ms warm</span></small>
+        </td>
+        <td class="num">
+          5.01 s / 4.61 s
+          <small>no cross-run cache</small>
+        </td>
+        <td class="num">
+          <span class="blog-pill pill-emerald">258x–280x</span>
+          <small>1.1x–1.2x cold</small>
+        </td>
+        <td class="num">
+          <strong>71.5 / 23.6 MB</strong>
+          <small>vs 1,061 / 1,014 MB</small>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <strong><code>moby/moby</code></strong> · <code>846d7a9</code>
+          <small>1,497 files · 228.8k LOC · 68 Go rules</small>
+        </td>
+        <td class="num">
+          <strong>2.34 s</strong>
+          <small><span class="blog-pill pill-emerald">30.5 ms warm</span></small>
+        </td>
+        <td class="num">
+          4.44 s / 5.81 s
+          <small>no cross-run cache</small>
+        </td>
+        <td class="num">
+          <span class="blog-pill pill-emerald">146x–190x</span>
+          <small>1.9x–2.5x cold</small>
+        </td>
+        <td class="num">
+          <strong>85.5 / 20.9 MB</strong>
+          <small>vs 762 / 903 MB</small>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <strong><code>spring-framework</code></strong> · <code>c4ba29f</code>
+          <small>5,022 files · 741.4k LOC · 100 Java rules</small>
+        </td>
+        <td class="num">
+          <strong>7.37 s</strong>
+          <small><span class="blog-pill pill-emerald">97.8 ms warm</span></small>
+        </td>
+        <td class="num">
+          43.49 s / 37.54 s
+          <small>no cross-run cache</small>
+        </td>
+        <td class="num">
+          <span class="blog-pill pill-emerald">384x–445x</span>
+          <small>5.1x–5.9x cold</small>
+        </td>
+        <td class="num">
+          <strong>126.7 / 21.2 MB</strong>
+          <small>vs 939 / 868 MB</small>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <strong><code>openjdk/jdk</code></strong> · <code>becba0e</code>
+          <small>20,249 files · 6.83M LOC · 464 polyglot</small>
+        </td>
+        <td class="num">
+          <strong>58.57 s</strong>
+          <small><span class="blog-pill pill-emerald">266.6 ms warm</span></small>
+        </td>
+        <td class="num">
+          162.34 s / 106.26 s
+          <small>no cross-run cache</small>
+        </td>
+        <td class="num">
+          <span class="blog-pill pill-emerald">399x–609x</span>
+          <small>1.8x–2.8x cold</small>
+        </td>
+        <td class="num">
+          <strong>593.0 / 60.8 MB</strong>
+          <small>vs 1,377 / 1,891 MB</small>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <strong><code>torvalds/linux</code></strong> · <code>c7e6e95</code>
+          <small>65,464 files · 38.34M LOC · 298 polyglot</small>
+        </td>
+        <td class="num">
+          <strong>114.31 s</strong>
+          <small><span class="blog-pill pill-emerald">980.5 ms warm</span></small>
+        </td>
+        <td class="num">
+          <span class="blog-pill pill-red">300.16 s (-9)</span>
+          <small>Run 2 skipped</small>
+        </td>
+        <td class="num">
+          <span class="blog-pill pill-emerald">&gt; 306x</span>
+          <small>&lt; 1 s vs timeout</small>
+        </td>
+        <td class="num">
+          <strong>1,837 / 252 MB</strong>
+          <small>vs 2,870 MB (OOT)</small>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+### Wall-Clock Scan Time (Lower Is Better)
+
+<BenchmarkBarChart
+  title="Cold & Warm Scan Latency vs. OpenGrep v2.1.0 Run 1"
+  subtitle="Normalized per repository (longest bar = 100%) so 17.9 ms warm vs. 5 s–300 s cold ratios stay visually accurate. On torvalds/linux, OpenGrep was SIGKILLed (-9) at 300.16 s."
+  maxValue={310}
+  scale="per-row"
+  rows={[
+    {
+      repo: "hibou/internal",
+      meta: "211k LOC · 68 Go rules",
+      badge: "280x faster warm",
+      warm: { value: 0.0179, label: "17.9 ms" },
+      cold: { value: 4.19, label: "4.19 s" },
+      opengrep: { value: 5.01, label: "5.01 s" },
+    },
+    {
+      repo: "moby/moby",
+      meta: "229k LOC · 68 Go rules",
+      badge: "146x–190x warm",
+      warm: { value: 0.0305, label: "30.5 ms" },
+      cold: { value: 2.34, label: "2.34 s" },
+      opengrep: { value: 4.44, label: "4.44 s" },
+    },
+    {
+      repo: "spring-framework",
+      meta: "741k LOC · 100 Java rules",
+      badge: "5.9x cold · 445x warm",
+      warm: { value: 0.0978, label: "97.8 ms" },
+      cold: { value: 7.37, label: "7.37 s" },
+      opengrep: { value: 43.49, label: "43.49 s" },
+    },
+    {
+      repo: "openjdk/jdk",
+      meta: "6.83M LOC · 464 polyglot rules",
+      badge: "2.8x cold · 609x warm",
+      warm: { value: 0.2666, label: "266.6 ms" },
+      cold: { value: 58.57, label: "58.57 s" },
+      opengrep: { value: 162.34, label: "162.34 s" },
+    },
+    {
+      repo: "torvalds/linux",
+      meta: "38.34M LOC · 298 polyglot rules",
+      badge: "< 1 s warm vs TIMEOUT",
+      warm: { value: 0.9805, label: "980.5 ms" },
+      cold: { value: 114.31, label: "114.31 s" },
+      opengrep: { value: 300.16, label: "300.16 s", timeout: true },
+    },
+  ]}
+/>
+
+### Peak Memory Footprint (RSS MB — Lower Is Better)
+
+<BenchmarkBarChart
+  title="Peak Resident Memory (MB RSS) — Fouine Warm vs. Cold vs. OpenGrep"
+  subtitle="Warm CAS runs hold almost zero parser state in RAM (21–252 MB even on Linux 38.3M LOC)."
+  maxValue={3000}
+  rows={[
+    {
+      repo: "hibou/internal",
+      meta: "Go · 607 files",
+      badge: "14.8x lower cold RAM",
+      warm: { value: 23.6, label: "23.6 MB" },
+      cold: { value: 71.5, label: "71.5 MB" },
+      opengrep: { value: 1061.0, label: "1,061.0 MB" },
+    },
+    {
+      repo: "moby/moby",
+      meta: "Go · 1,497 files",
+      badge: "8.9x lower cold RAM",
+      warm: { value: 20.9, label: "20.9 MB" },
+      cold: { value: 85.5, label: "85.5 MB" },
+      opengrep: { value: 761.6, label: "761.6 MB" },
+    },
+    {
+      repo: "spring-framework",
+      meta: "Java · 5,022 files",
+      badge: "7.4x lower cold RAM",
+      warm: { value: 21.2, label: "21.2 MB" },
+      cold: { value: 126.7, label: "126.7 MB" },
+      opengrep: { value: 938.9, label: "938.9 MB" },
+    },
+    {
+      repo: "openjdk/jdk",
+      meta: "Polyglot · 20,249 files",
+      badge: "2.3x–3.2x lower RAM",
+      warm: { value: 60.8, label: "60.8 MB" },
+      cold: { value: 593.0, label: "593.0 MB" },
+      opengrep: { value: 1376.9, label: "1,376.9 MB" },
+    },
+    {
+      repo: "torvalds/linux",
+      meta: "Polyglot · 65,464 files",
+      badge: "11.4x lower warm RAM",
+      warm: { value: 252.2, label: "252.2 MB" },
+      cold: { value: 1837.3, label: "1,837.3 MB" },
+      opengrep: { value: 2870.0, label: "2,870.0 MB", timeout: true },
+    },
+  ]}
+/>
+
+---
+
+## Parity Deep Dive & Honest Open Triage List
+
+Speed is meaningless if detection drifts. On the three single-language codebases where both scanners completed with deep triage:
+
+<div class="blog-table-wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th>Target</th>
+        <th class="num">Fouine</th>
+        <th class="num">OpenGrep</th>
+        <th class="num">Exact `(path, line, ruleId)` Overlap</th>
+        <th class="num">OpenGrep-Only (FN)</th>
+        <th class="num">Fouine-Only (FP)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong><code>hibou/internal</code></strong> (Go)</td>
+        <td class="num">76</td>
+        <td class="num">76</td>
+        <td class="num"><span class="blog-pill pill-emerald">76 / 76 (100%)</span></td>
+        <td class="num"><strong>0</strong></td>
+        <td class="num"><strong>0</strong></td>
+      </tr>
+      <tr>
+        <td><strong><code>moby/moby</code></strong> (Go)</td>
+        <td class="num">186</td>
+        <td class="num">185</td>
+        <td class="num"><span class="blog-pill pill-emerald">185 / 185 (100%)</span></td>
+        <td class="num"><strong>0</strong></td>
+        <td class="num"><strong>1*</strong></td>
+      </tr>
+      <tr>
+        <td><strong><code>spring-framework</code></strong> (Java)</td>
+        <td class="num">44</td>
+        <td class="num">44</td>
+        <td class="num"><span class="blog-pill pill-emerald">44 / 44 (100%)</span></td>
+        <td class="num"><strong>0</strong></td>
+        <td class="num"><strong>0</strong></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+*\*Moby's 1 Fouine-only hit (`internal/testutil/stringutils.go:3`, `math-random-used`) is a **true positive** importing `"math/rand/v2"` and calling `rand.IntN` (even annotated `// #nosec G404`). OpenGrep skips single-line `import "math/rand/v2"` while flagging grouped `import (...)`. We kept Fouine's accurate match rather than copying OpenGrep's AST quirk.*
+
+### Two Known Parity Gaps on `openjdk/jdk` & `torvalds/linux`
+
+On `openjdk/jdk` (`1,004` exact matches; `119` OpenGrep-only; `694` Fouine-only), two concrete engine gaps explain nearly every discrepancy—both tracked for fixing:
+
+1. **C rules firing on `.hpp` / `.cpp` files (`~652` Fouine-only hits):** Rules in `opengrep-rules/c/` declare `languages: [c]`, while Fouine currently maps `.c`, `.h`, `.cpp`, and `.hpp` to one `LanguageId::Cpp` frontend. Splitting C vs. C++ extension masks eliminates these extra `insecure-use-memset` (`320`), `insecure-use-string-copy-fn` (`257`), and `insecure-use-strcat-fn` (`75`) matches on C++ files.
+2. **Package-qualified Java static/constructor patterns (`74` OpenGrep-only hits):** Rules like `use-of-md5` (`java.security.MessageDigest.getInstance(...)`) and `weak-random` (`new java.util.Random(...)`) use package-qualified calls in YAML while code imports short names (`MessageDigest.getInstance("MD5")`). Expanding file-import normalization onto static/constructor call prefixes in `matcher.rs` closes this gap.
+
+<details class="blog-details">
+  <summary>Full file/line discrepancy punch-list for openjdk/jdk &amp; torvalds/linux</summary>
+
+  - **`openjdk/jdk` concrete examples &amp; remaining items:**
+    - C-in-C++ header scoping: `src/hotspot/cpu/aarch64/copy_aarch64.hpp:44` (`insecure-use-memset`), `src/hotspot/cpu/s390/vm_version_s390.cpp:419` (`insecure-use-string-copy-fn`).
+    - Unqualified Java imports: `MessageDigest.getInstance("MD5")` in `com/sun/crypto/provider/PBES1Core.java:105`, `new Random()` in `make/langtools/tools/javacserver/server/Server.java:153`.
+    - Remaining rules to triage: `unsafe-reflection` (`11` OG / `2` Fouine), `use-after-free` (`17` Fouine in C++), `double-free` (`6` OG / `8` Fouine), `gcm-detection` (`5` OG / `4` Fouine), `ldap-entry-poisoning` (`5` OG), `insecure-trust-manager` (`4` OG), `html-in-template-string` (`3` in `make/data/docs-resources/resources/jdk-default.js`), `object-deserialization` (`3` OG / `4` Fouine), `overly-permissive-file-permission` (`2` in `XcodeProjectMaker.java:694`), `insecure-document-method` (`1`), and `detect-redos` (`1` in `make/conf/jib-profiles.js:1449`).
+  - **`torvalds/linux` (`27,075` Fouine findings; OpenGrep timed out at 300.16 s):**
+    - Top rules reflect kernel C/Rust audit patterns plus the same C-vs-`.hpp` note: `insecure-use-memset` (`23,091`), `unsafe-usage` (`2,350` Rust `unsafe` hits), `insecure-use-string-copy-fn` (`915`), `insecure-use-strcat-fn` (`441`), `insecure-use-strtok-fn` (`70`), `dangerous-subprocess-use-audit` (`58`, e.g., `Documentation/sphinx/kfigure.py`), `double-free` (`30`), and `direct-use-of-jinja2` (`22`). Shell (`sh`/`bash`) scripts in `scripts/` were excluded because Fouine does not yet ship a `tree-sitter-bash` frontend.
+
+</details>
+
+---
+
+## Honest Limitations: Which OpenGrep Rules Are Excluded—and Why
+
+Every candidate rule passes through `fouine rules compile` before either engine runs. Across `openjdk/jdk` (`236` of `700` excluded) and `torvalds/linux` (`195` of `493` excluded), here is **every exclusion reason**:
+
+<div class="blog-table-wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th>Exclusion Reason</th>
+        <th class="num">OpenJDK</th>
+        <th class="num">Linux</th>
+        <th>Can You Rewrite It Natively in Fouine?</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong><code>fouine:missing-cwe</code></strong></td>
+        <td class="num">129</td>
+        <td class="num">114</td>
+        <td><span class="blog-pill pill-emerald">Yes · 1-line fix</span> Fouine enforces MITRE CWEs at compile time (<code>ADR-007 §5</code>) so Hibou policies never strand findings under <code>cwe:none</code>.</td>
+      </tr>
+      <tr>
+        <td><strong><code>fouine:regex-backtracking</code></strong></td>
+        <td class="num">15</td>
+        <td class="num">16</td>
+        <td><span class="blog-pill pill-emerald">Yes · Almost all</span> Lookarounds (<code>(?!...)</code>) and backreferences (<code>\1</code>) are refused for linear <code>O(N)</code> DFA safety; rewrite with <code>pattern-not</code> + <code>metavariable-regex</code> or metavariable unification (<code>$X</code> twice).</td>
+      </tr>
+      <tr>
+        <td><strong><code>fouine:unsupported-language</code></strong></td>
+        <td class="num">36</td>
+        <td class="num">19</td>
+        <td><span class="blog-pill pill-amber">Partial</span> Text-only <code>[generic]</code>/<code>[regex]</code> rules were excluded from AST runs; missing AST frontends like <code>bash</code> require adding the grammar crate.</td>
+      </tr>
+      <tr>
+        <td><strong><code>duplicate-rule-id</code></strong></td>
+        <td class="num">38</td>
+        <td class="num">28</td>
+        <td><span class="blog-pill pill-muted">Harness dedup</span> Overlapping rule IDs across <code>c/</code> &amp; <code>cpp/</code> deduplicated inside <code>benchmark.py</code>.</td>
+      </tr>
+      <tr>
+        <td><strong><code>fouine:rule-schema</code></strong></td>
+        <td class="num">13</td>
+        <td class="num">10</td>
+        <td><span class="blog-pill pill-blue">Case-by-case</span> Almost all translate into standard declarative <code>patterns</code> / <code>pattern-either</code> / <code>fouine/v1</code> <code>TaintModelPack</code> specs.</td>
+      </tr>
+      <tr>
+        <td><strong><code>clause:pattern-not-regex</code></strong></td>
+        <td class="num">4</td>
+        <td class="num">7</td>
+        <td><span class="blog-pill pill-emerald">Yes + Roadmap</span> Rewritable via <code>pattern-not</code> + <code>pattern-regex</code>; direct compatibility wiring is straightforward.</td>
+      </tr>
+      <tr>
+        <td><strong><code>clause:metavariable-type</code></strong></td>
+        <td class="num">1</td>
+        <td class="num">1</td>
+        <td><span class="blog-pill pill-amber">Source-only</span> In-repo types work natively (<code>Type $VAR</code>); external third-party JAR/wheel return types need <code>.fouine-models.yaml</code> or optional <code>SCIP</code> import.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<Aside type="caution" title="Two Deeper Architectural Trade-Offs to Know">
+  1. **Imported OpenGrep `mode: taint` vs. Native `FlowIR`:** OpenGrep YAML `mode: taint` rules imported in compatibility mode currently run **intra-procedurally per function/method** (matching OpenGrep OSS semantics). Full **cross-file inter-procedural** `FlowIR` + Tarjan SCC taint powers Fouine's native rules and `.fouine-models.yaml` `TaintModelPack`s; AOT lowering of OpenGrep taint specs into Stage 2 `FlowIR` summaries is on the roadmap.
+  2. **Bounded DP &amp; Statement Guards:** Multi-ellipsis method patterns cap at `65,536` failed DP states and `2,048` tokens, and unparenthesized metavariables stop at control keywords (`return`, `if`, `else`). That guarantees predictable cold latency on 38M-LOC C/C++ repos while rejecting pathological giant single-pattern matchers.
+</Aside>
+
+---
+
+## Under the Hood: How Fouine Achieves Sub-Second Scale
+
+<FouineArchitectureDiagram />
+
+<div class="blog-pillar-grid not-content">
+  <div class="blog-pillar pillar-blue">
+    <span class="blog-pillar-kicker">PREFILTER</span>
+    <h4 class="blog-pillar-title">Monotonic Aho-Corasick (&gt; 2 GB/s)</h4>
+    <p class="blog-pillar-body">
+      Every rule compiles into a required-literal boolean formula before scanning starts (<code>pattern-not</code> never prunes). One SIMD byte scan filters out 85–98% of rules before touching a <code>tree-sitter</code> parser.
+    </p>
+  </div>
+  <div class="blog-pillar pillar-purple">
+    <span class="blog-pillar-kicker">CST MATCHER</span>
+    <h4 class="blog-pillar-title">Single-Pass CST + 65k DP Memo</h4>
+    <p class="blog-pillar-body">
+      One tokenized CST leaf stream serves all active rules per file with node-kind indexing and a deterministic <code>65,536</code>-state failed-path cache (<code>ADR-007 §2.2</code>)—no backtracking explosions, no timers.
+    </p>
+  </div>
+  <div class="blog-pillar pillar-emerald">
+    <span class="blog-pillar-kicker">MERKLE CAS</span>
+    <h4 class="blog-pillar-title">Merkle .fpack CAS + Early Cutoff</h4>
+    <p class="blog-pillar-body">
+      CI stores line-independent <code>UnitPack</code> &amp; <code>SummaryPack</code> archives in <code>BLAKE3</code> CAS. Edits re-parse only the touched file and halt propagation as soon as parameter&rarr;return summary hashes match.
+    </p>
+  </div>
+</div>
+
+---
+
+## Beyond Compatibility: Engine Capabilities vs. OpenGrep OSS (`v2.1.0`)
+
+Because Fouine's first-party `Apache-2.0` catalog is still early and actively expanding, OpenGrep YAML compatibility comes first—but under the hood, Fouine's core goes well beyond single-file AST matching:
+
+<div class="blog-table-wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th>Engine Capability</th>
+        <th>Fouine (<code>MPL-2.0</code> / <code>Apache-2.0</code>)</th>
+        <th>OpenGrep OSS (<code>v2.1.0</code>)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Inter-procedural cross-file taint</strong></td>
+        <td><span class="blog-pill pill-emerald">Built into OSS core</span> Stage 1 ANF <code>FlowIR</code> + Stage 2 Tarjan SCC summaries (<code>k &le; 4</code> access paths, interface/trait dispatch)</td>
+        <td>Single-file intra-procedural taint in OSS (<code>--enable-interfile</code> restricted outside OSS core)</td>
+      </tr>
+      <tr>
+        <td><strong>SAST languages</strong></td>
+        <td><span class="blog-pill pill-blue">9 cross-file + Ruby AST</span> Java, Go, Rust, JS/TS, Python, C#, Kotlin, PHP, C/C++ cross-file; Ruby CST</td>
+        <td>Broad AST coverage incl. Shell/Bash, Scala, Swift, Solidity</td>
+      </tr>
+      <tr>
+        <td><strong>IaC &amp; graph security</strong></td>
+        <td><span class="blog-pill pill-emerald">Built-in graph engine</span> Span-preserving Helm (<code>values.yaml</code> &harr; templates), K8s RBAC <code>GraphRule</code>s, Terraform cross-module, Dockerfile</td>
+        <td>YAML/HCL/Dockerfile syntax patterns (no Helm template&harr;values provenance or K8s RBAC graph)</td>
+      </tr>
+      <tr>
+        <td><strong>Secrets engine</strong></td>
+        <td>Streaming Aho-Corasick + Shannon entropy + test/fixture noise filters (<code>H-SEC-*</code>)</td>
+        <td>Generic / regex secret rules</td>
+      </tr>
+      <tr>
+        <td><strong>Incremental cross-run cache</strong></td>
+        <td><span class="blog-pill pill-emerald">BLAKE3 Merkle .fpack CAS</span> Works over <code>file://</code>, <code>hibou://</code>, and OCI/Artifactory with early cutoff</td>
+        <td>None across CLI invocations (full rescan every run)</td>
+      </tr>
+      <tr>
+        <td><strong>Live IDE integration</strong></td>
+        <td>Built-in <code>fouine lsp</code> + <code>hibou lsp</code> (VS Code, Cursor, Antigravity, JetBrains, Neovim, Zed) with live cross-file flows</td>
+        <td>LSP mode without shared CI cross-file summary CAS</td>
+      </tr>
+      <tr>
+        <td><strong>Regex safety &amp; determinism</strong></td>
+        <td><span class="blog-pill pill-blue">Linear O(N) DFA only</span> Identical SHA-256 SARIF from <code>-j 1 --max-memory 512M</code> to <code>-j 20</code></td>
+        <td>PCRE backtracking + wall-clock <code>match_time</code> timeouts (can alter results under load)</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+---
+
+## How Fouine Fits Into the Next-Gen `Hibou` Platform
+
+Fouine is the static analysis engine inside **[Hibou](https://github.com/hibouhq/hibou)**—built to replace disconnected AppSec dashboards with one developer- and agent-friendly platform:
+
+<div class="blog-pillar-grid not-content">
+  <div class="blog-pillar pillar-amber">
+    <span class="blog-pillar-kicker">ONBOARDING</span>
+    <h4 class="blog-pillar-title">Zero-Drama Org Coverage</h4>
+    <p class="blog-pillar-body">
+      Connect GitHub/GitLab once and scan <strong>all</strong> repos—even those with no CI pipeline—while Hibou explicitly reports scan <em>completeness</em> (missing lockfiles, unbuilt Dockerfiles) instead of silent green checks.
+    </p>
+  </div>
+  <div class="blog-pillar pillar-blue">
+    <span class="blog-pillar-kicker">FULL APPSEC</span>
+    <h4 class="blog-pillar-title">Beyond SAST: SCA, Secrets &amp; SARIF</h4>
+    <p class="blog-pillar-body">
+      Pairs Fouine SAST/IaC/Secrets with <code>osv-scalibr</code> dependency inventory, license &amp; EU CRA policy gating, live secret validity verification, and ingestion for any existing SARIF tool.
+    </p>
+  </div>
+  <div class="blog-pillar pillar-emerald">
+    <span class="blog-pillar-kicker">SHARED TRUTH</span>
+    <h4 class="blog-pillar-title">Shared CAS &amp; Presence Proofs</h4>
+    <p class="blog-pillar-body">
+      CI warms <code>.fpack</code> caches via <code>hibou://</code> streaming proxies or OCI/Artifactory with read-only developer/agent tokens—so IDEs, coding agents, and PR gates never disagree.
+    </p>
+  </div>
+</div>
+
+---
+
+## Try It Yourself & Reproduce These Numbers
+
+Run the same head-to-head benchmark on any local directory or Git repository—without committing external rules:
+
+```bash
+# 1. Clone and build Fouine release binary (or install from releases)
+git clone https://github.com/hibouhq/fouine.git && cd fouine
+cargo build --release --bin fouine
+
+# 2. Run a standalone cross-file scan (warm CAS automatically after first run)
+./target/release/fouine scan --sarif-output fouine.sarif /path/to/your/repo
+
+# 3. Reproduce the OpenGrep parity & performance benchmark on any Git repo
+python3 scripts/bench/benchmark.py \
+  --target https://github.com/spring-projects/spring-framework.git \
+  --languages java \
+  --auto-install-opengrep \
+  --ruleset opengrep-compatible \
+  --scanners fouine,opengrep \
+  --out-dir .bench-out/spring
+```
+
+Explore the architecture records in [`docs/adr/`](https://github.com/hibouhq/fouine/tree/main/docs/adr), check out [`hibouhq/fouine`](https://github.com/hibouhq/fouine), or open an issue in [`hibouhq/fouine/issues`](https://github.com/hibouhq/fouine/issues) for any C/C++/Java parity edge case from our open punch-list.

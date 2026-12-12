@@ -1,0 +1,236 @@
+---
+interface SeriesPoint {
+  value: number;
+  label: string;
+  timeout?: boolean;
+}
+
+interface ChartRow {
+  repo: string;
+  meta: string;
+  badge: string;
+  warm: SeriesPoint;
+  cold: SeriesPoint;
+  opengrep: SeriesPoint;
+}
+
+interface Props {
+  title: string;
+  subtitle: string;
+  maxValue: number;
+  scale?: "global" | "per-row";
+  rows: ChartRow[];
+}
+
+const { title, subtitle, maxValue, scale = "global", rows } = Astro.props;
+
+function pct(val: number, denom: number): string {
+  const safeDenom = denom > 0 ? denom : 1;
+  const clamped = Math.max(0, Math.min(100, (val / safeDenom) * 100));
+  return `${clamped.toFixed(2)}%`;
+}
+---
+
+<div class="blog-diagram-card not-content">
+  <div class="blog-diagram-head">
+    <div>
+      <h4 class="blog-diagram-title">{title}</h4>
+      <p class="blog-diagram-subtitle">{subtitle}</p>
+    </div>
+    <div class="blog-legend" aria-label="Chart legend">
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hb-emerald);"></span>
+        Fouine Warm CAS
+      </span>
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hb-blue);"></span>
+        Fouine Cold
+      </span>
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hb-red);"></span>
+        OpenGrep v2.1.0
+      </span>
+    </div>
+  </div>
+
+  <div class="bbc-rows">
+    {rows.map((row) => {
+      const rowMax =
+        scale === "per-row"
+          ? Math.max(row.warm.value, row.cold.value, row.opengrep.value)
+          : maxValue;
+      return (
+        <div class="bbc-group">
+          <div class="bbc-group-head">
+            <div class="bbc-repo-line">
+              <span class="bbc-repo">{row.repo}</span>
+              <span class="bbc-meta">{row.meta}</span>
+            </div>
+            <span class="blog-pill pill-emerald">{row.badge}</span>
+          </div>
+
+          <div class="bbc-bars">
+            <div class="bbc-bar-row">
+              <span class="bbc-series-label">Fouine Warm</span>
+              <div class="bbc-track">
+                <div class="bbc-fill bbc-warm" style={`width: max(3px, ${pct(row.warm.value, rowMax)});`}></div>
+              </div>
+              <span class="bbc-val bbc-val-warm">{row.warm.label}</span>
+            </div>
+
+            <div class="bbc-bar-row">
+              <span class="bbc-series-label">Fouine Cold</span>
+              <div class="bbc-track">
+                <div class="bbc-fill bbc-cold" style={`width: max(3px, ${pct(row.cold.value, rowMax)});`}></div>
+              </div>
+              <span class="bbc-val bbc-val-cold">{row.cold.label}</span>
+            </div>
+
+            <div class="bbc-bar-row">
+              <span class="bbc-series-label">OpenGrep R1</span>
+              <div class="bbc-track">
+                <div
+                  class:list={["bbc-fill", row.opengrep.timeout ? "bbc-og-timeout" : "bbc-og"]}
+                  style={`width: max(3px, ${pct(row.opengrep.value, rowMax)});`}
+                ></div>
+              </div>
+              <span class="bbc-val bbc-val-og">
+                {row.opengrep.label}
+                {row.opengrep.timeout && <span class="blog-pill pill-red bbc-timeout-tag">TIMEOUT</span>}
+              </span>
+            </div>
+          </div>
+        </div>
+      );
+    })}
+  </div>
+</div>
+
+<style>
+  .bbc-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+  }
+
+  .bbc-group {
+    padding-bottom: 0.95rem;
+    border-bottom: 1px dashed var(--hb-card-border);
+  }
+
+  .bbc-group:last-child {
+    padding-bottom: 0;
+    border-bottom: none;
+  }
+
+  .bbc-group-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem 0.75rem;
+    margin-bottom: 0.55rem;
+  }
+
+  .bbc-repo-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.55rem;
+  }
+
+  .bbc-repo {
+    font: 700 0.92rem/1.3 var(--sl-font-mono);
+    color: var(--hb-ink);
+  }
+
+  .bbc-meta {
+    font: 400 0.78rem/1.3 var(--sl-font-mono);
+    color: var(--hb-muted);
+  }
+
+  .bbc-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 0.36rem;
+  }
+
+  .bbc-bar-row {
+    display: grid;
+    grid-template-columns: 7.4rem minmax(0, 1fr) 9.8rem;
+    align-items: center;
+    gap: 0.65rem;
+  }
+
+  .bbc-series-label {
+    font: 500 0.76rem/1.2 var(--sl-font-mono);
+    color: var(--hb-muted);
+    white-space: nowrap;
+  }
+
+  .bbc-track {
+    position: relative;
+    height: 0.88rem;
+    background: var(--sl-color-gray-6);
+    border: 1px solid var(--hb-card-border);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+
+  .bbc-fill {
+    height: 100%;
+    border-radius: 2px;
+  }
+
+  .bbc-warm {
+    background: var(--hb-emerald);
+  }
+
+  .bbc-cold {
+    background: var(--hb-blue);
+  }
+
+  .bbc-og {
+    background: var(--hb-red);
+  }
+
+  .bbc-og-timeout {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--hb-red),
+      var(--hb-red) 8px,
+      color-mix(in srgb, var(--hb-red) 55%, #000) 8px,
+      color-mix(in srgb, var(--hb-red) 55%, #000) 14px
+    );
+  }
+
+  .bbc-val {
+    font: 600 0.79rem/1.2 var(--sl-font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .bbc-val-warm { color: var(--hb-emerald); }
+  .bbc-val-cold { color: var(--hb-blue); }
+  .bbc-val-og { color: var(--hb-red); }
+
+  .bbc-timeout-tag {
+    font-size: 0.66rem;
+    padding: 0.08rem 0.34rem;
+  }
+
+  @media (max-width: 42rem) {
+    .bbc-bar-row {
+      grid-template-columns: 6rem minmax(0, 1fr) 6.5rem;
+      gap: 0.45rem;
+    }
+
+    .bbc-series-label,
+    .bbc-val {
+      font-size: 0.72rem;
+    }
+  }
+</style>
