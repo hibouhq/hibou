@@ -2,6 +2,9 @@
     "files.exclude": {
         "**/node_modules": true
     },
+    "files.watcherExclude": {
+        "**/fouine/.bench-out/**": true
+    },
     "files.associations": {
         "**/templates/*.yaml": "helm",
         "**/templates/*.yml": "helm"
