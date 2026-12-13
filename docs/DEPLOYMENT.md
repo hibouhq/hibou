@@ -326,6 +326,36 @@ the durable reconciliation runs. "Sync now" schedules the same work and
 preserves rate-limit backoff. The default cadences are targets, not latency
 guarantees: pagination, bounded workers and API outages can delay them.
 
+#### Request an earlier poll after a push
+
+With migration 97 applied and the updated workers running, a connected client
+can ask Hibou to check the forge sooner. In a checkout with a matching
+`origin`, sign in with `hibou login` and run the following after a push.
+
+```bash
+git push origin HEAD && hibou notify-push
+```
+
+The command reads the remote-tracking branch. Use `--remote` to choose another
+remote. For a tag, specify `--ref refs/tags/v1.0.0 --to <full-commit-id>`.
+For a deletion, pass the full ref and `--to ''`. The optional `--from` takes
+the previous full commit ID. For branch automation, `--wait-remote-ref --to
+<full-commit-id>` waits up to 30 seconds for local tracking confirmation.
+Running that wait synchronously in a pre-push hook would stall the push.
+
+Connected editors send branch names and commit IDs to Hibou when the
+remote-tracking reflog records a push. Disable this with `hibou.notifyPush`
+in VS Code or **Notify Hibou after pushes** in JetBrains. Local Mode sends
+no hints. If the forge URL differs from the enrolled repository or a push
+has no reflog evidence, normal polling still works.
+
+In `poll` and `hybrid` modes, Hibou schedules ref and pull request reads.
+One wake per repository is allowed every ten seconds across workers.
+Additional notifications share a follow-up wake. Provider backoff still
+applies. Webhook-only deployments acknowledge the request without polling.
+An accepted hint confirms receipt only. Hibou relies on forge observations
+and may miss a head replaced before the next read.
+
 #### Hundreds of repositories: bandwidth, storage and freshness
 
 Defaults are **5 minutes for active PRs/identified pending builds** and

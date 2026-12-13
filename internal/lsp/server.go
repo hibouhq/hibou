@@ -71,6 +71,8 @@ type Options struct {
 	PollSeconds int `json:"pollSeconds"`
 	// ShowSuppressed also shows suppressed and accepted findings, as hints.
 	ShowSuppressed *bool `json:"showSuppressed"`
+	// NotifyPush reports confirmed branch pushes in connected mode by default.
+	NotifyPush *bool `json:"notifyPush"`
 	// SecretCheck enables hibou/secretCheck, which sends the staged diff to
 	// the server (ADR-042 phase 3). Off unless the user turned it on.
 	SecretCheck bool `json:"secretCheck"`
@@ -508,7 +510,7 @@ func (s *Server) api() (*apiClient, error) {
 	return &apiClient{
 		server: server,
 		token:  token,
-		http:   &http.Client{Timeout: 30 * time.Second},
+		http:   &http.Client{Timeout: 30 * time.Second, CheckRedirect: cliclient.CheckRedirect},
 		agent:  agentProduct + "/" + s.cfg.Version,
 	}, nil
 }
@@ -660,6 +662,9 @@ func (s *Server) workspaceFor(ctx context.Context, path string) *workspace {
 		ws.mu.Lock()
 		ws.isWorktree = true
 		ws.mu.Unlock()
+	}
+	if sessionCtx != nil {
+		go ws.watchPushes(sessionCtx)
 	}
 	if sessionCtx != nil && localEnabled && ws.isPrimary {
 		ws.fouine.start(sessionCtx)

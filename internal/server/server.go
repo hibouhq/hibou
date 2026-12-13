@@ -731,6 +731,7 @@ func (s *Server) routes(siteFS fs.FS) {
 			r.Use(rateLimitMiddleware(s.rateLimiters.api, principalRateKey))
 			r.Use(s.requestTimeoutMiddleware)
 			r.Get("/users/me", s.handleGetMe)
+			r.Post("/repos/{repoID}/push-hints", s.handlePushHints)
 			r.Get("/me/home", s.handleHome)
 			// ADR-043 approval page: browser session only, user-code lookups
 			// limited per user.

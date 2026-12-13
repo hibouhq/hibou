@@ -199,6 +199,8 @@ func (u apiUser) label() string {
 }
 
 type apiRepo struct {
+	ID            string `json:"id"`
+	HTMLURL       string `json:"html_url"`
 	Slug          string `json:"slug"`
 	Name          string `json:"name"`
 	Provider      string `json:"provider"`

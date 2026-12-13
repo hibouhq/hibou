@@ -194,6 +194,9 @@ func (s *Server) claimForgeReconciliation(ctx context.Context, providers []strin
 			s.log.Error().Err(err).Str("provider", provider).Msg("lock forge for reconciliation")
 			continue
 		}
+		if err := s.queries.FlushPushWakes(ctx, provider); err != nil {
+			s.log.Error().Err(err).Str("provider", provider).Msg("flush pending push hints")
+		}
 		job, err := s.queries.ClaimForgeReconciliation(ctx, []string{provider}, uuid.New(), time.Now().UTC())
 		if err != nil {
 			s.log.Error().Err(err).Str("provider", provider).Msg("claim forge reconciliation")
