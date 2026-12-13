@@ -393,18 +393,25 @@ func (q *Queries) ListAffectedRangesByAdvisory(ctx context.Context, advisoryID u
 }
 
 const listAffectedRangesByAdvisoryAndSource = `-- name: ListAffectedRangesByAdvisoryAndSource :many
-SELECT id, advisory_id, ecosystem, package_name, introduced, fixed, last_affected, source, created_at, release, vulnerable_symbols FROM affected_ranges WHERE advisory_id = $1 AND source = $2 ORDER BY created_at, id
+SELECT id, advisory_id, ecosystem, package_name, introduced, fixed, last_affected, source, created_at, release, vulnerable_symbols FROM affected_ranges
+WHERE advisory_id = $1 AND source = $2
+  AND ($3::text[] IS NULL
+       OR introduced = ANY($3::text[]))
+ORDER BY created_at, id
 `
 
 type ListAffectedRangesByAdvisoryAndSourceParams struct {
-	AdvisoryID uuid.UUID `json:"advisory_id"`
-	Source     string    `json:"source"`
+	AdvisoryID         uuid.UUID `json:"advisory_id"`
+	Source             string    `json:"source"`
+	IntroducedVersions []string  `json:"introduced_versions"`
 }
 
 // The ranges one provider holds on an advisory, oldest first, for the
 // ingester to reconcile against what the provider returns now.
+// For partial updates, avoid transferring the history of unrelated versions.
+// A NULL version list requests the complete source.
 func (q *Queries) ListAffectedRangesByAdvisoryAndSource(ctx context.Context, arg ListAffectedRangesByAdvisoryAndSourceParams) ([]AffectedRange, error) {
-	rows, err := q.db.QueryContext(ctx, listAffectedRangesByAdvisoryAndSource, arg.AdvisoryID, arg.Source)
+	rows, err := q.db.QueryContext(ctx, listAffectedRangesByAdvisoryAndSource, arg.AdvisoryID, arg.Source, pq.Array(arg.IntroducedVersions))
 	if err != nil {
 		return nil, err
 	}

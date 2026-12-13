@@ -128,3 +128,80 @@ func TestReingestKeepsAffectedRangeIDs(t *testing.T) {
 	}
 	one(after, "osv 3.0.0..3.1.0")
 }
+
+// Hold both a committed reference and IDs read before concurrent writes.
+// A replacement would silently clear the former and break the next insert.
+func TestPartialRangeConcurrentReferences(t *testing.T) {
+	srv, org, _, _ := newDiscoveryTestServer(t)
+	ctx := t.Context()
+	pkg := uniqueName(t, "ranges")
+	repo := createRepository(t, srv, org, repoSeed{name: pkg, slug: pkg, provider: "github", providerID: "acme/" + pkg, defaultBranch: "main"})
+	ingester := advisory.NewIngester(srv.queries, srv.log)
+	record := "CVE-2099-" + suffixDigits(uuid.NewString()[:8])
+	write := func(version string) (uuid.UUID, error) {
+		ids, err := ingester.Ingest(ctx, "trivy", []advisory.IngestResult{{
+			ProviderID: record, Title: "ranges", RawData: json.RawMessage(`{}`),
+			AffectedRanges: []advisory.AffectedRange{{Ecosystem: "npm", PackageName: pkg, Introduced: version, Fixed: "2.0.0"}},
+		}})
+		return ids[record], err
+	}
+	versions := []string{"1.2.3", "1.2.2", "1.1.5"}
+	advisoryID, err := write(versions[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = srv.db.Exec(`DELETE FROM findings WHERE repo_id=$1`, repo.ID)
+		_, _ = srv.db.Exec(`DELETE FROM advisories WHERE id=$1`, advisoryID)
+	})
+	insert := func(id uuid.UUID) error {
+		_, err := srv.db.ExecContext(ctx, `INSERT INTO findings(org_id,repo_id,type,fingerprint,severity,advisory_id,affected_range_id)
+ VALUES($1,$2,'dependency',$3,'info',$4,$5)`, org.ID, repo.ID, uuid.NewString(), advisoryID, id)
+		return err
+	}
+	held := map[string]uuid.UUID{}
+	for i, v := range versions {
+		if i > 0 {
+			if _, err := write(v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var id uuid.UUID
+		if err := srv.db.QueryRowContext(ctx, `SELECT id FROM affected_ranges WHERE advisory_id=$1 AND source='trivy' AND introduced=$2`, advisoryID, v).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		held[v] = id
+		if err := insert(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 6)
+	for _, i := range []int{0, 0, 0, 1, 1, 2} {
+		go func() {
+			<-start
+			_, err := write(versions[i])
+			errs <- err
+		}()
+	}
+	close(start)
+	for range 6 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	for v, id := range held {
+		if err := insert(id); err != nil {
+			t.Errorf("insert with held ID for %s: %v", v, err)
+		}
+	}
+	var linked, rows int
+	if err := srv.db.QueryRowContext(ctx, `SELECT count(f.affected_range_id), (SELECT count(*) FROM affected_ranges WHERE advisory_id=$1 AND source='trivy')
+ FROM findings f WHERE f.advisory_id=$1 AND f.repo_id=$2`, advisoryID, repo.ID).Scan(&linked, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if linked != 6 || rows != 3 {
+		t.Fatalf("got %d links and %d ranges, want 6 and 3", linked, rows)
+	}
+}

@@ -246,17 +246,39 @@ func keyOfAffectedRange(ecosystem, packageName, introduced, fixed, lastAffected,
 	}
 }
 
-// replaceAffectedRanges makes the provider's stored ranges on the advisory
-// equal to ranges. A range the provider still returns keeps its row: findings
+// An installed version identifies a group of rows, not their upper bounds.
+// Two distributions or packages can report the same version independently.
+type rangeStart struct {
+	ecosystem, packageName, release, introduced string
+}
+
+// replaceAffectedRanges reconciles the part of the source covered by this
+// write. A range the provider still returns keeps its row: findings
 // reference ranges by id (findings.affected_range_id, ON DELETE SET NULL), and
 // a scan running next to this one holds the ids it loaded until it has written
 // its findings. Deleting and re-creating unchanged rows unlinked every finding
 // on each ingest and failed the concurrent scan on the foreign key.
 func (ing *Ingester) replaceAffectedRanges(ctx context.Context, queries IngesterStore, advisoryID uuid.UUID, providerName string, ranges []AffectedRange) error {
-	stored, err := queries.ListAffectedRangesByAdvisoryAndSource(ctx, dbgen.ListAffectedRangesByAdvisoryAndSourceParams{
-		AdvisoryID: advisoryID,
-		Source:     providerName,
-	})
+	params := dbgen.ListAffectedRangesByAdvisoryAndSourceParams{AdvisoryID: advisoryID, Source: providerName}
+	// Trivy stores observations for the installed versions in one snapshot.
+	// An omitted version says nothing about rows referenced by other snapshots.
+	// Scope this by the persisted source so cached and direct writes agree.
+	var covered map[rangeStart]struct{}
+	if providerName == "trivy" {
+		if len(ranges) == 0 {
+			return nil
+		}
+		covered = make(map[rangeStart]struct{}, len(ranges))
+		params.IntroducedVersions = make([]string, 0, len(ranges))
+		for _, r := range ranges {
+			start := rangeStart{r.Ecosystem, r.PackageName, r.Release, r.Introduced}
+			if _, ok := covered[start]; !ok {
+				covered[start] = struct{}{}
+				params.IntroducedVersions = append(params.IntroducedVersions, r.Introduced)
+			}
+		}
+	}
+	stored, err := queries.ListAffectedRangesByAdvisoryAndSource(ctx, params)
 	if err != nil {
 		return fmt.Errorf("list affected ranges for %s/%s: %w", providerName, advisoryID, err)
 	}
@@ -264,6 +286,11 @@ func (ing *Ingester) replaceAffectedRanges(ctx context.Context, queries Ingester
 	// and every returned range claims one stored row.
 	unclaimed := make(map[affectedRangeKey][]uuid.UUID, len(stored))
 	for _, row := range stored {
+		if covered != nil {
+			if _, ok := covered[rangeStart{row.Ecosystem, row.PackageName, row.Release, row.Introduced}]; !ok {
+				continue
+			}
+		}
 		key := keyOfAffectedRange(row.Ecosystem, row.PackageName, row.Introduced, row.Fixed, row.LastAffected, row.Release, row.VulnerableSymbols)
 		unclaimed[key] = append(unclaimed[key], row.ID)
 	}

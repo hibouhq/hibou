@@ -872,3 +872,57 @@ func TestIngestStopsImmediatelyOnContextCancellation(t *testing.T) {
 		t.Fatalf("UpsertAdvisory calls = %d, want 1 (must not continue after cancel)", store.calls)
 	}
 }
+
+func TestTrivyRangeReplacementScope(t *testing.T) {
+	store := newMockIngesterStore()
+	ingester := NewIngester(store, zerolog.Nop())
+	const record = "CVE-2099-3333"
+	write := func(ranges ...AffectedRange) map[rangeStart]dbgen.AffectedRange {
+		t.Helper()
+		ids, err := ingester.Ingest(t.Context(), "trivy", []IngestResult{{
+			ProviderID: record, Title: "ranges", RawData: json.RawMessage(`{}`), AffectedRanges: ranges,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := map[rangeStart]dbgen.AffectedRange{}
+		for _, r := range store.ranges[ids[record]] {
+			start := rangeStart{r.Ecosystem, r.PackageName, r.Release, r.Introduced}
+			if _, ok := rows[start]; ok {
+				t.Fatalf("duplicate rows for %+v", start)
+			}
+			rows[start] = r
+		}
+		return rows
+	}
+	base := AffectedRange{Ecosystem: "deb", PackageName: "example", Release: "12", Introduced: "1.2.2", Fixed: "2.0.2"}
+	version, pkg, release, eco := base, base, base, base
+	version.Introduced = "1.2.3"
+	pkg.PackageName = "other"
+	release.Release = "13"
+	eco.Ecosystem = "rpm"
+	before := write(base, version, pkg, release, eco)
+	if len(before) != 5 {
+		t.Fatalf("initial rows = %v", before)
+	}
+	if got := write(); !reflect.DeepEqual(got, before) {
+		t.Fatal("empty partial write altered existing rows")
+	}
+	if got := write(version, base); !reflect.DeepEqual(got, before) {
+		t.Fatal("subset write changed row identities")
+	}
+	base.Fixed = "2.0.3"
+	after := write(base)
+	if len(after) != len(before) {
+		t.Fatalf("rows after correction: %v", after)
+	}
+	for start, row := range before {
+		if start == (rangeStart{"deb", "example", "12", "1.2.2"}) {
+			if after[start].Fixed != base.Fixed {
+				t.Errorf("correction missing: %+v", after[start])
+			}
+		} else if after[start].ID != row.ID {
+			t.Errorf("unrelated range changed: %+v", start)
+		}
+	}
+}

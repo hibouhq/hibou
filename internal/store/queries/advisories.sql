@@ -122,7 +122,13 @@ SELECT * FROM affected_ranges WHERE ecosystem = $1 AND package_name = $2;
 -- name: ListAffectedRangesByAdvisoryAndSource :many
 -- The ranges one provider holds on an advisory, oldest first, for the
 -- ingester to reconcile against what the provider returns now.
-SELECT * FROM affected_ranges WHERE advisory_id = $1 AND source = $2 ORDER BY created_at, id;
+-- For partial updates, avoid transferring the history of unrelated versions.
+-- A NULL version list requests the complete source.
+SELECT * FROM affected_ranges
+WHERE advisory_id = $1 AND source = $2
+  AND (sqlc.narg(introduced_versions)::text[] IS NULL
+       OR introduced = ANY(sqlc.narg(introduced_versions)::text[]))
+ORDER BY created_at, id;
 
 -- name: DeleteAffectedRangesByIDs :exec
 DELETE FROM affected_ranges WHERE id = ANY(sqlc.arg(ids)::uuid[]);
