@@ -431,6 +431,7 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 	// Server's mutexes or starting asynchronous work against a finished tx.
 	domain := &Server{cfg: s.cfg, queries: q, log: s.log, forges: s.forges, repoConfigLoader: s.repoConfigLoader, bus: events.New(s.log)}
 	changed := false
+	var deferred int
 	inventoryChanged := !previous.Initialized || !reflect.DeepEqual(previous.Installations, next.Installations)
 	switch job.Kind {
 	case "inventory":
@@ -446,15 +447,12 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 			return err
 		}
 	case "refs":
-		var deferred int
 		var appliedRefs []forge.RefObservation
 		changed, deferred, appliedRefs, err = domain.applyObservedRefs(ctx, repo, next.Refs, previous.Refs, previous.Initialized && sameAnalysisRevision(previous.AnalysisRevision, next.AnalysisRevision))
 		if deferred > 0 {
 			// Store only converged/applied refs so the next run picks up
 			// deferred ones (both new/moved refs and revision re-enqueues).
 			next.Refs = appliedRefs
-			// changed is true (a full batch was applied), so the job comes
-			// back at the poll interval instead of the inventory interval.
 			next.Note = fmt.Sprintf("Ref reconciliation is paged; %d refs are scheduled for the next cycles", deferred)
 		}
 	case "pull_requests":
@@ -543,7 +541,7 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 		return errors.New("reconciliation checkpoint exceeds 16 MiB; scope needs partitioning")
 	}
 	interval := s.forgeEventConfig(job.Provider).InventoryInterval
-	if job.Kind == "pull_requests" && len(next.PRs) > 0 || job.Kind == "builds" && len(pending) > 0 || next.GatePending {
+	if job.Kind == "pull_requests" && len(next.PRs) > 0 || job.Kind == "builds" && len(pending) > 0 || next.GatePending || deferred > 0 {
 		interval = s.forgeEventConfig(job.Provider).PollInterval
 	}
 	if interval <= 0 {
@@ -637,9 +635,15 @@ func (s *Server) allReconciliationRefs(ctx context.Context, repoID uuid.UUID) ([
 
 // applyObservedRefs brings the stored refs in line with the forge's listing.
 // At most forgeRefApplyBatch new, moved, or re-enqueued refs are applied;
-// deferred counts the ones left for the next runs, and appliedObserved holds
-// the subset that converged or was applied in this run.
+// release repairs have a separate batch of the same size. deferred counts
+// both kinds of remaining work. appliedObserved tracks push progress only.
 func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, observed, previous []forge.RefObservation, sameRevision bool) (changed bool, deferred int, appliedObserved []forge.RefObservation, err error) {
+	// One release tag policy read for the whole run. Resolving it per tag cost
+	// a forge request for every known tag with a finished snapshot, and for
+	// every new or moved tag: on a repository with hundreds of release tags
+	// the run could not finish inside the reconciliation timeout, rolled back,
+	// and repeated the same requests on every attempt.
+	ctx = withReleaseTagPolicyMemo(ctx)
 	refs, err := s.allReconciliationRefs(ctx, repo.ID)
 	if err != nil {
 		return false, 0, nil, err
@@ -735,28 +739,52 @@ func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, 
 		}
 		changed = true
 	}
-	for _, observedRef := range observed {
-		if !observedRef.Tag {
+	// Release repair has its own budget. Keep applied refs checkpointed even
+	// when their release is deferred: the next poll rediscovers missing links
+	// from the database without replaying pushes.
+	pending, err := s.repairTagReleases(ctx, repo.ID, appliedObserved)
+	if err != nil {
+		return false, 0, nil, err
+	}
+	return changed, deferred + pending, appliedObserved, nil
+}
+
+func (s *Server) repairTagReleases(ctx context.Context, repoID uuid.UUID, applied []forge.RefObservation) (int, error) {
+	heads := make(map[string]string)
+	for _, ref := range applied {
+		if ref.Tag {
+			heads[ref.Name] = ref.SHA
+		}
+	}
+	if len(heads) == 0 {
+		return 0, nil
+	}
+	candidates, err := s.queries.ListTagReleaseCandidates(ctx, repoID)
+	if err != nil {
+		return 0, err
+	}
+	work := 0
+	for _, c := range candidates {
+		if heads[c.Name] != c.CommitSHA {
 			continue
 		}
-		// A tag unknown before this run has no snapshot to reconcile a
-		// release with, whether it was just created or deferred; for known
-		// tags reuse prior.ID directly instead of querying GetRefByRepoAndName.
-		prior := priorByKey[string(store.RefTypeTag)+":"+observedRef.Name]
-		if prior == nil {
-			continue
-		}
-		snapshot, err := s.queries.GetSnapshotByRefCommit(ctx, prior.ID, observedRef.SHA)
+		pattern, err := s.releaseTagPatternForRepo(ctx, repoID)
 		if err != nil {
-			return false, 0, nil, err
+			return 0, err
 		}
-		if snapshot != nil && (snapshot.Status == store.SnapshotStatusComplete || snapshot.Status == store.SnapshotStatusActive) {
-			if err := s.reconcileReleaseSnapshot(ctx, snapshot.ID); err != nil {
-				return false, 0, nil, err
+		// Forge releases can adopt a snapshot even outside the tag pattern.
+		// Filter other excluded tags before counting against the batch.
+		if !c.NeedsAttachment && !pattern.MatchString(c.Name) {
+			continue
+		}
+		work++
+		if work <= forgeRefApplyBatch {
+			if err := s.reconcileReleaseSnapshot(ctx, c.SnapshotID); err != nil {
+				return 0, err
 			}
 		}
 	}
-	return changed, deferred, appliedObserved, nil
+	return max(0, work-forgeRefApplyBatch), nil
 }
 
 func (s *Server) applyObservedReleases(ctx context.Context, repo *store.Repository, previous, current []forge.ReleaseObservation) error {

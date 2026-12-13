@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/hibouhq/hibou/internal/config"
 	"github.com/hibouhq/hibou/internal/events"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/repoconfig"
 	"github.com/hibouhq/hibou/internal/store"
 )
 
@@ -511,5 +513,220 @@ func TestSameAnalysisRevisionIgnoresLegacyVersionPrefix(t *testing.T) {
 	}
 	if sameAnalysisRevision("v0.1.0-alpha.113|"+current, srv.forgeAnalysisRevision()) {
 		t.Fatal("legacy checkpoint with different scanner config must not match")
+	}
+}
+
+// Ref reconciliation needs the repository's release tag policy for every known
+// tag that has a finished snapshot, and for every new or moved tag. The policy
+// lives in .hibou.yaml, read from the forge: it must be read once per run, not
+// once per tag, or a repository with hundreds of release tags cannot finish
+// inside the reconciliation timeout and the run rolls back forever.
+func TestApplyObservedRefsReadsReleaseTagPolicyOncePerRun(t *testing.T) {
+	srv, org, _, _ := newDiscoveryTestServer(t)
+	fake := &scannerScopeForge{
+		compareCountingForge: &compareCountingForge{discoveryTestForgeProvider: &discoveryTestForgeProvider{id: "github"}},
+		config:               "version: 1\n",
+	}
+	srv.forges = map[string]forge.Provider{"github": fake}
+	srv.repoConfigLoader = repoconfig.NewLoader(srv.forges, srv.log)
+	srv.cfg.DepInventory = config.DepInventoryConfig{Enabled: true, OnPush: true}
+	repo := createUploadTestRepository(t, srv, org)
+	bindTestOrgToForgeAccount(t, srv, org, "acme")
+	// Unique coordinates: the push path looks the repository up by provider
+	// id, and other tests leave an acme/app behind in the shared database.
+	if _, err := srv.db.Exec(`UPDATE repositories SET provider_id = $2 WHERE id = $1`, repo.ID, "acme/"+uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	repo, err := srv.queries.GetRepositoryByID(ctx, repo.ID)
+	if err != nil || repo == nil {
+		t.Fatalf("reload repository: %v", err)
+	}
+
+	// Known tags with a finished snapshot: the release loop.
+	const known = 5
+	observed := make([]forge.RefObservation, 0, 2*known)
+	for i := range known {
+		name := fmt.Sprintf("v1.0.%d", i)
+		sha := fmt.Sprintf("%040x", i+1)
+		ref, err := srv.queries.UpsertRef(ctx, repo.ID, name, store.RefTypeTag, store.UpsertRefOptions{LatestCommitSHA: &sha})
+		if err != nil {
+			t.Fatalf("UpsertRef(%s): %v", name, err)
+		}
+		snapshot, err := srv.queries.CreatePlaceholderSnapshot(ctx, ref.ID, sha)
+		if err != nil || snapshot == nil {
+			t.Fatalf("CreatePlaceholderSnapshot(%s): %v", name, err)
+		}
+		if _, err := srv.db.ExecContext(ctx, `UPDATE snapshots SET status = 'complete' WHERE id = $1`, snapshot.ID); err != nil {
+			t.Fatalf("complete snapshot: %v", err)
+		}
+		observed = append(observed, forge.RefObservation{Name: name, SHA: sha, Tag: true})
+	}
+	// Tags seen for the first time: the push path, which asks the policy
+	// whether the tag is a release to extract dependencies for.
+	const fresh = 5
+	for i := range fresh {
+		observed = append(observed, forge.RefObservation{Name: fmt.Sprintf("v2.0.%d", i), SHA: fmt.Sprintf("%040x", 100+i), Tag: true})
+	}
+
+	fake.reads.Store(0)
+	if _, _, _, err := srv.applyObservedRefs(ctx, repo, observed, nil, false); err != nil {
+		t.Fatalf("applyObservedRefs: %v", err)
+	}
+	if got := fake.reads.Load(); got != 1 {
+		t.Fatalf(".hibou.yaml reads = %d for %d known and %d new tags, want 1 per run", got, known, fresh)
+	}
+	var releases, extractions int
+	if err := srv.db.QueryRowContext(ctx, `SELECT count(*) FROM releases WHERE repo_id = $1`, repo.ID).Scan(&releases); err != nil {
+		t.Fatal(err)
+	}
+	if releases != known {
+		t.Fatalf("releases derived = %d, want %d", releases, known)
+	}
+	if err := srv.db.QueryRowContext(ctx, `SELECT count(*) FROM dep_extraction_jobs WHERE repo_id = $1 AND ref_name LIKE 'v2.0.%'`, repo.ID).Scan(&extractions); err != nil {
+		t.Fatal(err)
+	}
+	if extractions != fresh {
+		t.Fatalf("dependency extractions enqueued for new tags = %d, want %d", extractions, fresh)
+	}
+
+	fake.reads.Store(0)
+	if _, _, _, err := srv.applyObservedRefs(ctx, repo, observed, observed, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.reads.Load(); got != 0 {
+		t.Fatalf("converged tags caused %d policy reads", got)
+	}
+}
+
+func TestReleaseTagPolicyContextError(t *testing.T) {
+	srv := &Server{}
+	ctx := withReleaseTagPolicyMemo(context.Background())
+	id := uuid.New()
+	if _, err := srv.releaseTagPatternForRepo(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	for _, done := range []context.Context{canceled, expired} {
+		for _, repoID := range []uuid.UUID{id, uuid.New()} {
+			if _, err := srv.releaseTagPatternForRepo(done, repoID); !errors.Is(err, done.Err()) {
+				t.Fatalf("got %v, want %v", err, done.Err())
+			}
+		}
+	}
+}
+
+func TestApplyObservedRefsPagesUnchangedReleaseBacklog(t *testing.T) {
+	srv, repo, _ := newReconciliationFixture(t)
+	ctx := context.Background()
+	tx, err := srv.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	domain := &Server{cfg: srv.cfg, queries: srv.queries.WithTx(tx), log: srv.log}
+	const tags = 5000
+	const missing = forgeRefApplyBatch + 1
+	_, err = tx.ExecContext(ctx, `
+		WITH heads AS (
+			INSERT INTO refs(repo_id, name, ref_type, latest_commit_sha)
+			SELECT $1, 'v1.0.' || i, 'tag', lpad(to_hex(i), 40, '0')
+			FROM generate_series(1, $2::int) i
+			RETURNING id, name, latest_commit_sha
+		), finished AS (
+			INSERT INTO snapshots(ref_id, commit_sha, status)
+			SELECT id, latest_commit_sha, 'complete' FROM heads
+			RETURNING id, ref_id
+		)
+		INSERT INTO releases(repo_id, ref_id, snapshot_id, version, source)
+		SELECT $1, h.id, f.id, h.name, 'tag'
+		FROM heads h JOIN finished f ON f.ref_id = h.id
+		WHERE split_part(h.name, '.', 3)::int > $3`, repo.ID, tags, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := make([]forge.RefObservation, tags)
+	for i := range tags {
+		observed[i] = forge.RefObservation{Name: fmt.Sprintf("v1.0.%d", i+1), SHA: fmt.Sprintf("%040x", i+1), Tag: true}
+	}
+	for poll, want := range []int{1, 0, 0} {
+		changed, deferred, checkpoint, err := domain.applyObservedRefs(ctx, repo, observed, observed, true)
+		if err != nil || changed || deferred != want || len(checkpoint) != tags {
+			t.Fatalf("poll %d: changed=%v deferred=%d want=%d checkpoint=%d err=%v", poll, changed, deferred, want, len(checkpoint), err)
+		}
+		candidates, err := domain.queries.ListTagReleaseCandidates(ctx, repo.ID)
+		if err != nil || len(candidates) != want {
+			t.Fatalf("poll %d: remaining=%d want=%d err=%v", poll, len(candidates), want, err)
+		}
+	}
+}
+
+type failingConfigForge struct {
+	*compareCountingForge
+	failReads atomic.Bool
+}
+
+func (f *failingConfigForge) GetFileContent(context.Context, string, string, string, string) ([]byte, error) {
+	if f.failReads.Load() {
+		return nil, &forge.APIError{Status: http.StatusBadGateway, Path: ".hibou.yaml"}
+	}
+	return []byte("version: 1\n"), nil
+}
+
+func TestApplyObservedRefsDoesNotCheckpointNewTagsWhenPolicyUnreadable(t *testing.T) {
+	srv, org, _, _ := newDiscoveryTestServer(t)
+	fake := &failingConfigForge{
+		compareCountingForge: &compareCountingForge{discoveryTestForgeProvider: &discoveryTestForgeProvider{id: "github"}},
+	}
+	fake.failReads.Store(true)
+	srv.forges = map[string]forge.Provider{"github": fake}
+	srv.repoConfigLoader = repoconfig.NewLoader(srv.forges, srv.log)
+	srv.cfg.DepInventory = config.DepInventoryConfig{Enabled: true, OnPush: true}
+	repo := createUploadTestRepository(t, srv, org)
+	bindTestOrgToForgeAccount(t, srv, org, "acme")
+	if _, err := srv.db.Exec(`UPDATE repositories SET provider_id = $2 WHERE id = $1`, repo.ID, "acme/"+uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	repo, err := srv.queries.GetRepositoryByID(ctx, repo.ID)
+	if err != nil || repo == nil {
+		t.Fatalf("reload repository: %v", err)
+	}
+
+	observed := []forge.RefObservation{
+		{Name: "v1.0.0", SHA: strings.Repeat("a", 40), Tag: true},
+		{Name: "v1.0.1", SHA: strings.Repeat("b", 40), Tag: true},
+	}
+
+	tx, err := srv.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := &Server{cfg: srv.cfg, queries: srv.queries.WithTx(tx), log: srv.log, forges: srv.forges, repoConfigLoader: srv.repoConfigLoader, bus: events.New(srv.log)}
+	_, _, _, applyErr := domain.applyObservedRefs(ctx, repo, observed, nil, false)
+	_ = tx.Rollback()
+	if !errors.Is(applyErr, errReleaseTagPolicy) {
+		t.Fatalf("applyObservedRefs error = %v, want %v", applyErr, errReleaseTagPolicy)
+	}
+	var apiErr *forge.APIError
+	if !errors.As(applyErr, &apiErr) || apiErr.Status != http.StatusBadGateway {
+		t.Fatalf("applyObservedRefs error %v lost underlying forge APIError cause", applyErr)
+	}
+
+	// Once the forge recovers, the next poll enqueues both release tags cleanly.
+	fake.failReads.Store(false)
+	_, _, applied, err := srv.applyObservedRefs(ctx, repo, observed, nil, false)
+	if err != nil || len(applied) != len(observed) {
+		t.Fatalf("recovery applyObservedRefs applied=%d err=%v", len(applied), err)
+	}
+	var queued int
+	if err := srv.db.QueryRowContext(ctx, `SELECT count(*) FROM dep_extraction_jobs WHERE repo_id = $1 AND reason = 'release'`, repo.ID).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != len(observed) {
+		t.Fatalf("release dep extractions queued = %d, want %d", queued, len(observed))
 	}
 }

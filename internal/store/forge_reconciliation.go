@@ -427,3 +427,59 @@ func (q *Queries) ForgeGatePublicationFresh(ctx context.Context, repoID uuid.UUI
 	AND c.context='hibou/security' AND c.forge_synced_at >= $2))`, repoID, since).Scan(&fresh)
 	return fresh, err
 }
+
+// TagReleaseCandidate identifies a finished tag head that may still need
+// release derivation or attachment to an earlier forge release.
+type TagReleaseCandidate struct {
+	Name            string
+	CommitSHA       string
+	SnapshotID      uuid.UUID
+	NeedsAttachment bool
+}
+
+// ListTagReleaseCandidates checks all tag heads in one round trip. A pending
+// divergence becomes actionable again when the last deployment ends.
+func (q *Queries) ListTagReleaseCandidates(ctx context.Context, repoID uuid.UUID) ([]TagReleaseCandidate, error) {
+	rows, err := q.rawDB().QueryContext(ctx, `
+		SELECT r.name, r.latest_commit_sha, s.id, unattached.ref_id IS NOT NULL
+		FROM refs r
+		JOIN LATERAL (
+			SELECT id FROM snapshots
+			WHERE ref_id = r.id AND commit_sha = r.latest_commit_sha
+			  AND status IN ('complete', 'active')
+			ORDER BY created_at DESC, id DESC LIMIT 1
+		) s ON true
+		LEFT JOIN releases v ON v.repo_id = r.repo_id AND v.version = r.name
+		LEFT JOIN snapshots cur ON cur.id = v.snapshot_id
+		LEFT JOIN (
+			SELECT DISTINCT ref_id FROM releases WHERE repo_id = $1 AND snapshot_id IS NULL
+		) unattached ON unattached.ref_id = r.id
+		WHERE r.repo_id = $1 AND r.ref_type = 'tag'
+		  AND (unattached.ref_id IS NOT NULL OR v.id IS NULL OR (
+			v.snapshot_id <> s.id
+			AND (
+				cur.id IS NULL
+				OR cur.commit_sha = r.latest_commit_sha
+				OR (
+					v.dismissed_commit_sha IS DISTINCT FROM r.latest_commit_sha
+					AND (v.pending_snapshot_id IS DISTINCT FROM s.id OR NOT EXISTS (
+						SELECT 1 FROM deployments WHERE release_id = v.id AND status = 'active'
+					))
+				)
+			)
+		  ))
+		ORDER BY r.name, r.id`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []TagReleaseCandidate
+	for rows.Next() {
+		var c TagReleaseCandidate
+		if err := rows.Scan(&c.Name, &c.CommitSHA, &c.SnapshotID, &c.NeedsAttachment); err != nil {
+			return nil, err
+		}
+		result = append(result, c)
+	}
+	return result, rows.Err()
+}

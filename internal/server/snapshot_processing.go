@@ -9,6 +9,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -288,42 +289,87 @@ func (s *Server) completeArtifactProcessingSnapshot(ctx context.Context, run *ar
 // `releases.tag_pattern` in .hibou.yaml.
 var defaultReleaseTagPattern = regexp.MustCompile(`^v?\d+\.\d+(\.\d+)?([-+][0-9A-Za-z.-]+)?$`)
 
-// releaseTagPatternForRepo resolves the repo's release tag pattern from its
-// .hibou.yaml. Config-as-code: devs own the pattern.
-//
-// "File absent" and "file unreadable" are different facts: an absent file (or
-// section, or loader) means the repo uses the platform default; a transport
-// error (forge partially down) means we don't know the repo's intent — the
-// caller must NOT guess with the default, or an outage could silently derive
-// a release a custom pattern excludes, or miss one it requires. It returns
-// ok=false in that case; the periodic reconcile sweep retries once the forge
-// answers again.
-func (s *Server) releaseTagPatternForRepo(ctx context.Context, repoID uuid.UUID) (*regexp.Regexp, bool) {
+var errReleaseTagPolicy = errors.New("release tag policy could not be loaded")
+
+// Only cache successful reads. An absent configuration selects the default,
+// but an unreadable configuration leaves the repository's intent unknown.
+func (s *Server) releaseTagPatternForRepo(ctx context.Context, repoID uuid.UUID) (*regexp.Regexp, error) {
+	memo, _ := ctx.Value(releaseTagPolicyMemoKey{}).(*releaseTagPolicyMemo)
+	if memo != nil {
+		memo.mu.Lock()
+		defer memo.mu.Unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if memo != nil {
+		if pattern, hit := memo.patterns[repoID]; hit {
+			return pattern, nil
+		}
+	}
+	pattern, err := s.loadReleaseTagPattern(ctx, repoID)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if memo != nil {
+		memo.patterns[repoID] = pattern
+	}
+	return pattern, nil
+}
+
+type releaseTagPolicyMemoKey struct{}
+
+type releaseTagPolicyMemo struct {
+	mu       sync.Mutex
+	patterns map[uuid.UUID]*regexp.Regexp
+}
+
+func hasReleaseTagPolicyMemo(ctx context.Context) bool {
+	memo, _ := ctx.Value(releaseTagPolicyMemoKey{}).(*releaseTagPolicyMemo)
+	return memo != nil
+}
+
+// withReleaseTagPolicyMemo makes releaseTagPatternForRepo resolve each
+// repository's pattern once for the lifetime of ctx. Resolving it reads
+// .hibou.yaml from the forge, so a caller that handles many tags of one
+// repository in a row must not pay one forge request per tag. A failed read
+// is not remembered: the next tag asks again, as it did before.
+func withReleaseTagPolicyMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, releaseTagPolicyMemoKey{}, &releaseTagPolicyMemo{patterns: map[uuid.UUID]*regexp.Regexp{}})
+}
+
+func (s *Server) loadReleaseTagPattern(ctx context.Context, repoID uuid.UUID) (*regexp.Regexp, error) {
 	if s.repoConfigLoader == nil {
-		return defaultReleaseTagPattern, true
+		return defaultReleaseTagPattern, nil
 	}
 	repo, err := s.queries.GetRepositoryByID(ctx, repoID)
-	if err != nil || repo == nil {
-		return nil, false
+	if err != nil {
+		return nil, err
+	}
+	if repo == nil {
+		return nil, fmt.Errorf("%w: repository %s not found", errReleaseTagPolicy, repoID)
 	}
 	owner, name, ok := s.boundRepoCoordinates(ctx, repo)
 	if !ok {
-		return defaultReleaseTagPattern, true
+		return defaultReleaseTagPattern, nil
 	}
 	cfg, err := s.repoConfigLoader.Load(ctx, repo.Provider, owner, name, repo.DefaultBranch)
 	if err != nil {
-		return nil, false
+		return nil, fmt.Errorf("%w: %w", errReleaseTagPolicy, err)
 	}
 	s.persistRepoIncidentConfig(ctx, repo.ID, configOrEmpty(cfg))
 	if cfg == nil {
 		// No .hibou.yaml (or an invalid one, which the loader ignores by
 		// contract): the platform default is the repo's configuration.
-		return defaultReleaseTagPattern, true
+		return defaultReleaseTagPattern, nil
 	}
 	if custom := cfg.Releases.CompiledTagPattern(); custom != nil {
-		return custom, true
+		return custom, nil
 	}
-	return defaultReleaseTagPattern, true
+	return defaultReleaseTagPattern, nil
 }
 
 // reconcileReleasesForSnapshot derives release state from a freshly completed
@@ -364,12 +410,9 @@ func (s *Server) reconcileReleaseSnapshot(ctx context.Context, snapshotID uuid.U
 	if ref.RefType != store.RefTypeTag {
 		return nil
 	}
-	pattern, ok := s.releaseTagPatternForRepo(ctx, ref.RepoID)
-	if !ok {
-		// Forge unreachable: don't guess the repo's release intent. The
-		// periodic reconcile sweep re-runs this once the config is readable.
-		s.log.Warn().Str("tag", ref.Name).Str("snapshot_id", snapshotID.String()).Msg("release derivation deferred: repo config unreadable (forge down?)")
-		return errors.New("release tag policy could not be loaded")
+	pattern, err := s.releaseTagPatternForRepo(ctx, ref.RepoID)
+	if err != nil {
+		return err
 	}
 	if !pattern.MatchString(ref.Name) {
 		return nil

@@ -699,8 +699,18 @@ func (s *Server) maybeEnqueueDepExtraction(ctx context.Context, repo *store.Repo
 			reason = store.DepExtractionReasonPush
 		}
 	case store.RefTypeTag:
-		pattern, ok := s.releaseTagPatternForRepo(ctx, repo.ID)
-		if ok && pattern != nil && pattern.MatchString(refName) {
+		pattern, err := s.releaseTagPatternForRepo(ctx, repo.ID)
+		if err != nil {
+			// Inbound push webhooks must still succeed on a transient forge config
+			// outage, whereas poll reconciliation must roll back rather than
+			// permanently checkpointing an immutable tag without extraction.
+			if errors.Is(err, errReleaseTagPolicy) && !hasReleaseTagPolicyMemo(ctx) && ctx.Value(forgeObservationSourceKey{}) != "poll" {
+				s.log.Warn().Err(err).Str("repo_id", repo.ID.String()).Str("tag", refName).Msg("release tag policy unreadable; deferring tag dependency extraction")
+				return nil
+			}
+			return err
+		}
+		if pattern.MatchString(refName) {
 			reason = store.DepExtractionReasonRelease
 		}
 	}
