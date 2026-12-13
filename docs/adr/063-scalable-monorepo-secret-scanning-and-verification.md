@@ -7,10 +7,12 @@ Accepted and implemented (2026-12-08): Kingfisher-only engine (with
 cache with `merge-base` new-branch delta scanning, SQL-level two-lane
 scheduling, pre-baked `KF_RULE_CACHE_DIR`, ephemeral-extract `validate` /
 `blast-radius` / user-confirmed `revoke` API + UI controls, and
-`fouine rules import-kingfisher` + IDE secret rules. Optional follow-ups:
-scheduled background `active -> revoked` re-validation and a `scanned_commits`
-table for stateless ephemeral workers without a mirror cache. Extends
-[ADR-010](010-secret-scanning.md) and complements
+`fouine rules import-kingfisher` + IDE secret rules. Extended by
+[ADR-065](065-connected-client-push-notifications-in-poll-mode.md) (push hints
+for `poll` deployments) and
+[ADR-066](066-zero-ci-server-side-fouine-sast-and-ci-coexistence.md) (shared
+`internal/gitmirror` bare-mirror cache on stateless `hibou-worker` pods).
+Extends [ADR-010](010-secret-scanning.md) and complements
 [ADR-062](062-ide-fouine-integration-and-ux.md).
 
 ## Context
@@ -31,7 +33,7 @@ causes**:
    feature branch or reconciliation-discovered branch therefore triggers a
    full-history scan starting from commit #1, even when 99.99% of its history
    is identical to an already-scanned default branch.
-2. **Fresh uncached full `git clone` per job ([`gitleaks.go`](../../internal/secretscan/gitleaks.go)):**
+2. **Fresh uncached full `git clone` per job (`internal/secretscan/gitleaks.go`, deleted):**
    `cloneRepositoryOptions` clones into a throwaway temp directory with
    `depth = 0` on every full scan (and `depth = 1000` on incremental scans).
    On 1–2 GB repositories, dozens of branch jobs repeatedly transfer gigabytes
@@ -148,19 +150,22 @@ starvation. Hibou fixes four scheduler behaviors alongside `KingfisherProvider`:
      (or materialized `git diff`), turning a 1-hour storm into a `< 2 s` job.
    - Reserve full-history scans strictly for initial enrollment and explicit
      admin rescans.
-2. **Persistent Bare-Repo Mirror Cache (`git fetch --prune`):**
-   - Workers keep an LRU-evicted bare Git mirror cache (`<cache>/mirrors/<repo_id>.git`)
-     on local NVMe/PVC storage (optionally persisted to `objstore` across
-     ephemeral pods) and update via `git fetch --prune` instead of re-cloning
-     `1.6 GB` on every push, preserving `gitexec` isolation (clean `HOME`,
-     env-only `GIT_CONFIG_*` auth headers, `core.fsmonitor=false`).
+2. **Worker mirror reuse.** The proposed [ADR-066 §2](066-zero-ci-server-side-fouine-sast-and-ci-coexistence.md)
+   shares a bounded pod-local bare mirror with dependency extraction and
+   Fouine. Measure cold and warm runs separately. A pod restart may require
+   a fresh fetch. Durable job progress must survive local cache eviction.
 3. **Two-Lane Fair Queueing & Per-Repo Concurrency Caps:**
    - **Two lanes:** Claim **`fast`** jobs (incremental pushes & new-branch
      deltas) ahead of **`bulk`** jobs (initial baselines & manual full
      rescans), using fair round-robin across `repo_id` so one monorepo cannot
      starve smaller repositories.
-   - **Per-repo concurrency cap:** Default `1` active `bulk` job and `2` active
-     `fast` jobs per `repo_id`.
+   - **Per-repo concurrency cap.** Default to one active bulk job and two
+     active fast jobs per repository across workers. Enforce limits during
+     the database claim. Account for expired leases and apply the shared
+     worker resource budget in ADR-066 before claiming.
+   - Track oldest queued age by lane. Under sustained fast traffic, give
+     an aging bulk job a turn when capacity permits. Test a busy monorepo
+     alongside a small repository and verify both lanes make progress.
    - **Deleted-branch commit fallback & queue exhaustion reaping:** When a queued
      branch is deleted before claim (for example after a squash-merged PR),
      workers do **not** drop or skip the job; cancelling deleted branches hides
@@ -188,17 +193,19 @@ starvation. Hibou fixes four scheduler behaviors alongside `KingfisherProvider`:
 Operators and security responders rely on the following documented boundaries
 for server-side secret scanning:
 
-1. **Force-pushed commits are not covered.** Commits overwritten by a force-push
-   before scan arrival are reachable from neither the branch tip nor its last
-   recorded commit; only per-push synchronous checks (`hibou secret-scan`) or
-   push-protection hooks block them before reaching the forge.
+1. **Force-push coverage is best effort.** A poll can miss an intermediate
+   head. A webhook or [ADR-065](065-connected-client-push-notifications-in-poll-mode.md)
+   hint can preserve its identity for a later scan if the forge still serves
+   the commit. A hint alone proves neither branch membership nor scan completion.
+   Post-push processing cannot prevent the original push.
 2. **Branches without a pull request can be collected before scan.** Once a
    forge garbage-collects an unreferenced branch commit, the queued job ends
    terminally with `ErrBranchNotFound` ("not scanned") so the coverage gap
    remains explicit rather than silently dropped.
 3. **Poll mode can miss short-lived branches.** With `eventMode: poll`, a branch
    created and deleted between two poll ticks without an associated pull request
-   or webhook delivery produces no queued job.
+   or webhook delivery produces no queued job unless a Connected Mode client sends
+   a push hint ([ADR-065](065-connected-client-push-notifications-in-poll-mode.md)).
 4. **By-SHA fetch depends on forge server policy.** GitHub serves unreferenced
    commits by SHA, whereas some self-hosted forges disallow fetching
    unadvertised OIDs unless `uploadpack.allowAnySHA1InWant` or

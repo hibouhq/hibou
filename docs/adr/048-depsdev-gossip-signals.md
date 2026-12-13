@@ -2,6 +2,11 @@
 
 ## Status
 
+**Proposed amendment (2026-12-13).** The stricter origin checks in §§4–5
+and [ADR-064 §5](064-multi-source-license-enrichment-and-precedence.md)
+remain to be implemented. Today a missing source can still qualify for
+lookup if no private namespace rule excludes it.
+
 Implemented in increments, with an external validation hold (originally
 proposed 2026-10-15; implementation started 2026-10-16; status verified against
 this repository 2026-11-09).
@@ -574,15 +579,23 @@ an internal Nexus or a Go module on an internal host, that is a false
 positive, and sending the name was an unnecessary disclosure in the first
 place.
 
-Rules:
+**Decide per dependency before any external request.** An internal project
+can use public packages. Its own identity stays local. In upstream-enabled
+deployments, approved providers may receive verified public dependency
+coordinates unless organization or repository policy restricts disclosure.
 
-- **Only public-registry components are queried.** ADR-045's extraction
-  records where a lockfile resolved each package (`resolved` in
-  `package-lock.json` and `pnpm-lock.yaml`, `source` in `Cargo.lock`, the
-  index in `Pipfile.lock` and `uv.lock`, the Go module's host). A component
-  resolved from anything other than the ecosystem's public registry is
-  tagged `registry: private` and never sent. Components without a recorded
-  source (manifest-only, Maven) are sent unless they match a namespace rule.
+- Establish public origin locally through trusted resolution records or
+  an approved local index matching the exact package, version and digest.
+  A bare PURL, registry hostname or missing namespace match is insufficient.
+  Never ask a public service whether an unverified name exists.
+- Exclude the consuming application, first-party modules, workspace and
+  path dependencies, internal forks, private sources and ambiguous origins.
+  Report skipped signals as `not evaluated`. Never classify a skipped
+  package as unpublished. Use tenant-local evidence for licence decisions.
+- Apply these rules to scheduled refresh, PRs, policy endpoints, CLI,
+  IDE and MCP lookups, remediation suggestions and retries. Preserve source
+  and policy context until eligibility is decided. Only then deduplicate
+  requests. Apply the same rules before consulting shared public results.
 - **Namespace rules**, org-level, with `.hibou.yaml` additions:
   `private_namespaces: ["pkg:npm/@acme/*", "pkg:maven/com.acme.*",
   "pkg:golang/git.acme.example/*"]`. Hibou proposes entries from what it
@@ -597,10 +610,10 @@ Rules:
 
 ### 5. What leaves the instance, and when it is off
 
-What is sent: `system`, `name`, `version` of public open-source components,
-batched and deduplicated across the instance. This is the same disclosure
-class as the OSV queries Hibou already sends by default (`osv.url`), and it
-gets the same controls:
+Send only the eligible dependency's system, name and version or equivalent
+canonical PURL. Omit the consuming project's name, repository URL, tenant,
+branch, local paths and inventory labels. Even public queries can reveal
+technology choices and timing. Organizations can prohibit external lookups.
 
 - `HIBOU_DEPSDEV_ENABLED` (default `true`, like OSV, KEV and EPSS) and
   `HIBOU_DEPSDEV_URL` (default `https://api.deps.dev`, for an egress proxy).
@@ -616,11 +629,10 @@ gets the same controls:
 - No credentials, no key. The Google API Terms of Service apply; whether an
   org accepts them is the same question as for OSV.dev and is answered with
   the switch.
-- The source repository deps.dev returns is sent back out, to OSV only, as
-  the name of a `GIT` query. It is the public repository URL of a public
-  package, so it discloses nothing the package name did not. A package
-  never sent to deps.dev (private, or deps.dev off) has no repository
-  stored and takes no part in this.
+- Before forwarding a source repository to OSV as a `GIT` query, require
+  independent local confirmation that it is the public dependency's
+  repository and that OSV is permitted. A provider response alone cannot
+  authorize another disclosure. Otherwise skip that query.
 
 ### 6. Refresh and resilience
 
@@ -702,9 +714,9 @@ the hibou MCP mirrors the deps.dev one so agents adopt it the same way.
   feature entirely and say so. Churn is contained in one provider package.
 - Package names of public dependencies are sent to a second third party
   (after OSV.dev). Same switch, same documentation, same threat-model entry.
-- Private packages are protected by registry provenance and namespace rules;
-  a misconfigured namespace shows a spurious "unpublished" warning, never a
-  block.
+- The proposed origin checks reduce coverage when only a name and version
+  are available. Report missing provenance so operators can supply trusted
+  evidence without publicly probing the name.
 - Two sources now describe malicious packages. Only OSV creates findings; a
   disagreement is a metric, which also makes OSV sync lag observable.
 - A new `package_signals` table, one provider, one gate category, filters,

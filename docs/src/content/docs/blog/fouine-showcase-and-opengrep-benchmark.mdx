@@ -1,7 +1,7 @@
 ---
 title: "Fouine vs. OpenGrep: Sub-Second Deterministic Static Analysis from 210k LOC to the 38M-LOC Linux Kernel"
-description: "Why we built a deterministic, cache-warmed Rust SAST, IaC & Secrets engine that runs OpenGrep YAML rules 2x–6x faster cold and 146x–609x faster warm — plus benchmarks across five open-source codebases."
-lastUpdated: 2026-12-12
+description: "Why we built a deterministic, cache-warmed Rust SAST, IaC & Secrets engine that runs OpenGrep YAML rules 1.4x–5.9x faster cold and 146x–578x faster warm — plus benchmarks across five open-source codebases."
+lastUpdated: 2026-12-13
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -11,24 +11,24 @@ import FouineArchitectureDiagram from "../../../components/blog/FouineArchitectu
 
 <div class="blog-kpi-grid not-content">
   <div class="blog-kpi kpi-emerald">
-    <span class="blog-kpi-value">609x</span>
+    <span class="blog-kpi-value">578x</span>
     <span class="blog-kpi-label">Warm CAS Speedup</span>
-    <span class="blog-kpi-sub">266.6 ms vs 162.34 s on OpenJDK (6.83M LOC)</span>
+    <span class="blog-kpi-sub">412.3 ms vs 238.37 s on OpenJDK (6.93M LOC)</span>
   </div>
   <div class="blog-kpi kpi-blue">
-    <span class="blog-kpi-value">980 ms</span>
+    <span class="blog-kpi-value">983 ms</span>
     <span class="blog-kpi-label">Linux 38.3M LOC Warm</span>
-    <span class="blog-kpi-sub">114.3 s cold · OpenGrep hit 300 s timeout (-9)</span>
+    <span class="blog-kpi-sub">156.99 s cold · OpenGrep hit 300 s timeout (-9)</span>
   </div>
   <div class="blog-kpi kpi-amber">
-    <span class="blog-kpi-value">100%</span>
-    <span class="blog-kpi-label">Go &amp; Spring Parity</span>
-    <span class="blog-kpi-sub">305 / 305 exact matches across hibou, moby, spring</span>
+    <span class="blog-kpi-value">97.1%</span>
+    <span class="blog-kpi-label">OpenJDK Parity Precision</span>
+    <span class="blog-kpi-sub">1,004 / 1,034 exact · 100% on Go &amp; Spring (305 / 305)</span>
   </div>
   <div class="blog-kpi kpi-purple">
-    <span class="blog-kpi-value">14.8x</span>
+    <span class="blog-kpi-value">14.0x</span>
     <span class="blog-kpi-label">Lower Peak RAM</span>
-    <span class="blog-kpi-sub">71.5 MB cold vs 1,061 MB OpenGrep (hibou/internal)</span>
+    <span class="blog-kpi-sub">75.1 MB cold vs 1,053 MB OpenGrep (hibou/internal)</span>
   </div>
 </div>
 
@@ -102,23 +102,23 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
       <tr>
         <td>
           <strong><code>hibou/internal</code></strong> · Go
-          <small>607 files · 210.8k LOC · 68 rules</small>
+          <small>607 files · 211.3k LOC · 68 rules</small>
         </td>
         <td class="num">
-          <strong>4.19 s</strong>
-          <small><span class="blog-pill pill-emerald">17.9 ms warm</span></small>
+          <strong>5.21 s</strong>
+          <small><span class="blog-pill pill-emerald">26.7 ms warm</span></small>
         </td>
         <td class="num">
-          5.01 s / 4.61 s
+          8.37 s / 7.18 s
           <small>no cross-run cache</small>
         </td>
         <td class="num">
-          <span class="blog-pill pill-emerald">258x–280x</span>
-          <small>1.1x–1.2x cold</small>
+          <span class="blog-pill pill-emerald">269x–314x</span>
+          <small>1.4x–1.6x cold</small>
         </td>
         <td class="num">
-          <strong>71.5 / 23.6 MB</strong>
-          <small>vs 1,061 / 1,014 MB</small>
+          <strong>75.1 / 24.8 MB</strong>
+          <small>vs 1,053 / 1,049 MB</small>
         </td>
       </tr>
       <tr>
@@ -168,23 +168,23 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
       <tr>
         <td>
           <strong><code>openjdk/jdk</code></strong> · <code>becba0e</code>
-          <small>20,249 files · 6.83M LOC · 464 polyglot</small>
+          <small>20,488 files · 6.93M LOC · 464 polyglot</small>
         </td>
         <td class="num">
-          <strong>58.57 s</strong>
-          <small><span class="blog-pill pill-emerald">266.6 ms warm</span></small>
+          <strong>61.94 s</strong>
+          <small><span class="blog-pill pill-emerald">412.3 ms warm</span></small>
         </td>
         <td class="num">
-          162.34 s / 106.26 s
+          159.63 s / 238.37 s
           <small>no cross-run cache</small>
         </td>
         <td class="num">
-          <span class="blog-pill pill-emerald">399x–609x</span>
-          <small>1.8x–2.8x cold</small>
+          <span class="blog-pill pill-emerald">387x–578x</span>
+          <small>2.6x–3.8x cold</small>
         </td>
         <td class="num">
-          <strong>593.0 / 60.8 MB</strong>
-          <small>vs 1,377 / 1,891 MB</small>
+          <strong>572.0 / 53.8 MB</strong>
+          <small>vs 1,920 / 1,351 MB</small>
         </td>
       </tr>
       <tr>
@@ -193,20 +193,20 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
           <small>65,464 files · 38.34M LOC · 298 polyglot</small>
         </td>
         <td class="num">
-          <strong>114.31 s</strong>
-          <small><span class="blog-pill pill-emerald">980.5 ms warm</span></small>
+          <strong>156.99 s</strong>
+          <small><span class="blog-pill pill-emerald">982.9 ms warm</span></small>
         </td>
         <td class="num">
-          <span class="blog-pill pill-red">300.16 s (-9)</span>
+          <span class="blog-pill pill-red">300.14 s (-9)</span>
           <small>Run 2 skipped</small>
         </td>
         <td class="num">
-          <span class="blog-pill pill-emerald">&gt; 306x</span>
+          <span class="blog-pill pill-emerald">&gt; 305x</span>
           <small>&lt; 1 s vs timeout</small>
         </td>
         <td class="num">
-          <strong>1,837 / 252 MB</strong>
-          <small>vs 2,870 MB (OOT)</small>
+          <strong>1,810 / 247 MB</strong>
+          <small>vs 2,435 MB (OOT)</small>
         </td>
       </tr>
     </tbody>
@@ -217,17 +217,17 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
 
 <BenchmarkBarChart
   title="Cold & Warm Scan Latency vs. OpenGrep v2.1.0 Run 1"
-  subtitle="Normalized per repository (longest bar = 100%) so 17.9 ms warm vs. 5 s–300 s cold ratios stay visually accurate. On torvalds/linux, OpenGrep was SIGKILLed (-9) at 300.16 s."
+  subtitle="Normalized per repository (longest bar = 100%) so 26.7 ms warm vs. 5 s–300 s cold ratios stay visually accurate. On torvalds/linux, OpenGrep was SIGKILLed (-9) at 300.14 s."
   maxValue={310}
   scale="per-row"
   rows={[
     {
       repo: "hibou/internal",
       meta: "211k LOC · 68 Go rules",
-      badge: "280x faster warm",
-      warm: { value: 0.0179, label: "17.9 ms" },
-      cold: { value: 4.19, label: "4.19 s" },
-      opengrep: { value: 5.01, label: "5.01 s" },
+      badge: "314x faster warm",
+      warm: { value: 0.0267, label: "26.7 ms" },
+      cold: { value: 5.21, label: "5.21 s" },
+      opengrep: { value: 8.37, label: "8.37 s" },
     },
     {
       repo: "moby/moby",
@@ -247,19 +247,19 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
     },
     {
       repo: "openjdk/jdk",
-      meta: "6.83M LOC · 464 polyglot rules",
-      badge: "2.8x cold · 609x warm",
-      warm: { value: 0.2666, label: "266.6 ms" },
-      cold: { value: 58.57, label: "58.57 s" },
-      opengrep: { value: 162.34, label: "162.34 s" },
+      meta: "6.93M LOC · 464 polyglot rules",
+      badge: "2.6x cold · 387x–578x warm",
+      warm: { value: 0.4123, label: "412.3 ms" },
+      cold: { value: 61.94, label: "61.94 s" },
+      opengrep: { value: 159.63, label: "159.63 s" },
     },
     {
       repo: "torvalds/linux",
       meta: "38.34M LOC · 298 polyglot rules",
       badge: "< 1 s warm vs TIMEOUT",
-      warm: { value: 0.9805, label: "980.5 ms" },
-      cold: { value: 114.31, label: "114.31 s" },
-      opengrep: { value: 300.16, label: "300.16 s", timeout: true },
+      warm: { value: 0.9829, label: "982.9 ms" },
+      cold: { value: 156.99, label: "156.99 s" },
+      opengrep: { value: 300.14, label: "300.14 s", timeout: true },
     },
   ]}
 />
@@ -268,16 +268,16 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
 
 <BenchmarkBarChart
   title="Peak Resident Memory (MB RSS) — Fouine Warm vs. Cold vs. OpenGrep"
-  subtitle="Warm CAS runs hold almost zero parser state in RAM (21–252 MB even on Linux 38.3M LOC)."
-  maxValue={3000}
+  subtitle="Warm CAS runs hold almost zero parser state in RAM (21–247 MB even on Linux 38.3M LOC)."
+  maxValue={2600}
   rows={[
     {
       repo: "hibou/internal",
       meta: "Go · 607 files",
-      badge: "14.8x lower cold RAM",
-      warm: { value: 23.6, label: "23.6 MB" },
-      cold: { value: 71.5, label: "71.5 MB" },
-      opengrep: { value: 1061.0, label: "1,061.0 MB" },
+      badge: "14.0x lower cold RAM",
+      warm: { value: 24.8, label: "24.8 MB" },
+      cold: { value: 75.1, label: "75.1 MB" },
+      opengrep: { value: 1052.6, label: "1,052.6 MB" },
     },
     {
       repo: "moby/moby",
@@ -297,19 +297,19 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
     },
     {
       repo: "openjdk/jdk",
-      meta: "Polyglot · 20,249 files",
-      badge: "2.3x–3.2x lower RAM",
-      warm: { value: 60.8, label: "60.8 MB" },
-      cold: { value: 593.0, label: "593.0 MB" },
-      opengrep: { value: 1376.9, label: "1,376.9 MB" },
+      meta: "Polyglot · 20,488 files",
+      badge: "3.4x cold · 35.7x warm RAM",
+      warm: { value: 53.8, label: "53.8 MB" },
+      cold: { value: 572.0, label: "572.0 MB" },
+      opengrep: { value: 1919.8, label: "1,919.8 MB" },
     },
     {
       repo: "torvalds/linux",
       meta: "Polyglot · 65,464 files",
-      badge: "11.4x lower warm RAM",
-      warm: { value: 252.2, label: "252.2 MB" },
-      cold: { value: 1837.3, label: "1,837.3 MB" },
-      opengrep: { value: 2870.0, label: "2,870.0 MB", timeout: true },
+      badge: "9.9x lower warm RAM",
+      warm: { value: 246.9, label: "246.9 MB" },
+      cold: { value: 1809.9, label: "1,809.9 MB" },
+      opengrep: { value: 2435.3, label: "2,435.3 MB", timeout: true },
     },
   ]}
 />
@@ -357,28 +357,36 @@ Speed is meaningless if detection drifts. On the three single-language codebases
         <td class="num"><strong>0</strong></td>
         <td class="num"><strong>0</strong></td>
       </tr>
+      <tr>
+        <td><strong><code>openjdk/jdk</code></strong> (Polyglot)</td>
+        <td class="num">1,034</td>
+        <td class="num">1,123</td>
+        <td class="num"><span class="blog-pill pill-emerald">1,004 / 1,034 (97.1%)</span></td>
+        <td class="num"><strong>119</strong></td>
+        <td class="num"><strong>30</strong></td>
+      </tr>
     </tbody>
   </table>
 </div>
 
 *\*Moby's 1 Fouine-only hit (`internal/testutil/stringutils.go:3`, `math-random-used`) is a **true positive** importing `"math/rand/v2"` and calling `rand.IntN` (even annotated `// #nosec G404`). OpenGrep skips single-line `import "math/rand/v2"` while flagging grouped `import (...)`. We kept Fouine's accurate match rather than copying OpenGrep's AST quirk.*
 
-### Two Known Parity Gaps on `openjdk/jdk` & `torvalds/linux`
+### How Splitting C vs. C++ Closed 95% of OpenJDK Drift (694 &rarr; 30)
 
-On `openjdk/jdk` (`1,004` exact matches; `119` OpenGrep-only; `694` Fouine-only), two concrete engine gaps explain nearly every discrepancy—both tracked for fixing:
+In our initial run, `openjdk/jdk` had `694` Fouine-only hits because `languages: [c]` rules (`insecure-use-memset`, `insecure-use-string-copy-fn`, `insecure-use-strcat-fn`) also ran on `.hpp`/`.cpp` HotSpot files. Splitting [`fouine-lang-cpp`](https://github.com/hibouhq/fouine) into distinct `LanguageId::C` (`.c`/`.h`) and `LanguageId::Cpp` (`.cc`/`.cpp`/`.cxx`/`.hpp`/`.hh`/`.hxx`) dispatch—with shared cross-file `SymbolGraph` linkage and OpenGrep-exact dual `[c]` + `[cpp]` matching on `.h` headers—eliminated **`664` extra hits in one pass** (`694` &rarr; `30` Fouine-only across `20,488` files / `6.93M` LOC, keeping all `1,004` exact matches).
 
-1. **C rules firing on `.hpp` / `.cpp` files (`~652` Fouine-only hits):** Rules in `opengrep-rules/c/` declare `languages: [c]`, while Fouine currently maps `.c`, `.h`, `.cpp`, and `.hpp` to one `LanguageId::Cpp` frontend. Splitting C vs. C++ extension masks eliminates these extra `insecure-use-memset` (`320`), `insecure-use-string-copy-fn` (`257`), and `insecure-use-strcat-fn` (`75`) matches on C++ files.
-2. **Package-qualified Java static/constructor patterns (`74` OpenGrep-only hits):** Rules like `use-of-md5` (`java.security.MessageDigest.getInstance(...)`) and `weak-random` (`new java.util.Random(...)`) use package-qualified calls in YAML while code imports short names (`MessageDigest.getInstance("MD5")`). Expanding file-import normalization onto static/constructor call prefixes in `matcher.rs` closes this gap.
+Only one primary parity gap remains (`74` of the `119` OpenGrep-only hits):
+
+- **Package-qualified Java static/constructor patterns (`74` OpenGrep-only hits):** Rules like `use-of-md5` (`java.security.MessageDigest.getInstance(...)`, `22`), `use-of-sha1` (`13`), and `weak-random` (`new java.util.Random(...)`, `39`) use package-qualified calls in YAML while Java files import short names (`MessageDigest.getInstance("MD5")`). Expanding file-import normalization onto static/constructor call prefixes in `matcher.rs` is tracked under `TODO §7.2`.
 
 <details class="blog-details">
   <summary>Full file/line discrepancy punch-list for openjdk/jdk &amp; torvalds/linux</summary>
 
-  - **`openjdk/jdk` concrete examples &amp; remaining items:**
-    - C-in-C++ header scoping: `src/hotspot/cpu/aarch64/copy_aarch64.hpp:44` (`insecure-use-memset`), `src/hotspot/cpu/s390/vm_version_s390.cpp:419` (`insecure-use-string-copy-fn`).
-    - Unqualified Java imports: `MessageDigest.getInstance("MD5")` in `com/sun/crypto/provider/PBES1Core.java:105`, `new Random()` in `make/langtools/tools/javacserver/server/Server.java:153`.
-    - Remaining rules to triage: `unsafe-reflection` (`11` OG / `2` Fouine), `use-after-free` (`17` Fouine in C++), `double-free` (`6` OG / `8` Fouine), `gcm-detection` (`5` OG / `4` Fouine), `ldap-entry-poisoning` (`5` OG), `insecure-trust-manager` (`4` OG), `html-in-template-string` (`3` in `make/data/docs-resources/resources/jdk-default.js`), `object-deserialization` (`3` OG / `4` Fouine), `overly-permissive-file-permission` (`2` in `XcodeProjectMaker.java:694`), `insecure-document-method` (`1`), and `detect-redos` (`1` in `make/conf/jib-profiles.js:1449`).
-  - **`torvalds/linux` (`27,075` Fouine findings; OpenGrep timed out at 300.16 s):**
-    - Top rules reflect kernel C/Rust audit patterns plus the same C-vs-`.hpp` note: `insecure-use-memset` (`23,091`), `unsafe-usage` (`2,350` Rust `unsafe` hits), `insecure-use-string-copy-fn` (`915`), `insecure-use-strcat-fn` (`441`), `insecure-use-strtok-fn` (`70`), `dangerous-subprocess-use-audit` (`58`, e.g., `Documentation/sphinx/kfigure.py`), `double-free` (`30`), and `direct-use-of-jinja2` (`22`). Shell (`sh`/`bash`) scripts in `scripts/` were excluded because Fouine does not yet ship a `tree-sitter-bash` frontend.
+  - **`openjdk/jdk` remaining deltas (`30` Fouine-only · `119` OpenGrep-only across `464` rules):**
+    - Fouine-only (`30` total): `use-after-free` (`8`, e.g. `src/java.base/share/native/libzip/Deflater.c:67`), `gcm-detection` (`4`), `object-deserialization` (`4`), `insecure-use-memset` (`4`), `ecb-cipher` (`2`), `unsafe-reflection` (`2`), `double-free` (`2`), `detect-redos` (`1`, `make/conf/jib-profiles.js:1449`), `do-privileged-use` (`1`), `ldap-injection` (`1`), `script-engine-injection` (`1`).
+    - OpenGrep-only (`119` total): unqualified Java imports (`weak-random` `39`, `use-of-md5` `22`, `use-of-sha1` `13`, e.g. `PBES1Core.java:105` &amp; `Server.java:153`), plus `unsafe-reflection` (`11`), `double-free` (`6`), `gcm-detection` (`5`), `ldap-entry-poisoning` (`5`), `insecure-trust-manager` (`4`), `html-in-template-string` (`3` in `make/data/docs-resources/resources/jdk-default.js`), `object-deserialization` (`3`), `overly-permissive-file-permission` (`2` in `XcodeProjectMaker.java:694`), and `insecure-document-method` (`1`).
+  - **`torvalds/linux` (`27,075` Fouine findings; OpenGrep timed out at 300.14 s):**
+    - Top rules across C, Rust, and Python kernel tooling: `insecure-use-memset` (`23,091`), `unsafe-usage` (`2,350` Rust `unsafe` hits), `insecure-use-string-copy-fn` (`915`), `insecure-use-strcat-fn` (`441`), `insecure-use-strtok-fn` (`70`), `dangerous-subprocess-use-audit` (`58`, e.g. `Documentation/sphinx/kfigure.py:187`), `double-free` (`30`), `direct-use-of-jinja2` (`22`), `use-after-free` (`17`), `insecure-use-printf-fn` (`15`), `subprocess-shell-true` (`13`), and `dangerous-system-call-audit` (`10`). Shell (`sh`/`bash`) scripts in `scripts/` were excluded because Fouine does not yet ship a `tree-sitter-bash` frontend.
 
 </details>
 
@@ -503,7 +511,7 @@ Because Fouine's first-party `Apache-2.0` catalog is still early and actively ex
       </tr>
       <tr>
         <td><strong>SAST languages</strong></td>
-        <td><span class="blog-pill pill-blue">9 cross-file + Ruby AST</span> Java, Go, Rust, JS/TS, Python, C#, Kotlin, PHP, C/C++ cross-file; Ruby CST</td>
+        <td><span class="blog-pill pill-blue">10 cross-file + Ruby AST</span> Java, Go, Rust, JS/TS, Python, C#, Kotlin, PHP, C, C++ cross-file; Ruby CST</td>
         <td>Broad AST coverage incl. Shell/Bash, Scala, Swift, Solidity</td>
       </tr>
       <tr>

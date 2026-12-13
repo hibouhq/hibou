@@ -22,8 +22,14 @@ Builds on [ADR-045](045-built-in-dependency-inventory.md) (inventory, `shipped`
 attribute, provenance), [ADR-046](046-dependency-cli.md) (CLI, release
 deliverables, `deps verify`), [ADR-029](029-license-policy-model.md) and
 [ADR-030](030-org-license-policy-and-repo-override.md) (licence policy),
-[ADR-031](031-cra-compliance-automation.md) (CRA evidence) and
-[ADR-024](024-release-tracking.md) (releases).
+[ADR-031](031-cra-compliance-automation.md) (CRA evidence), and
+[ADR-024](024-release-tracking.md) (releases). Unified with
+[ADR-064](064-multi-source-license-enrichment-and-precedence.md) §1 around one
+4-tier SCA license resolver and `.hibou.yaml` `licenses.overrides` (replacing
+`notices.overrides`), and extended by
+[ADR-067](067-product-distribution-profiles-multi-stream-releases-and-anti-contamination-notices.md)
+with product `distribution` profiles, multi-stream `products:` releases, and
+fail-closed anti-contamination checks before generating or exporting notices.
 
 ## Context
 
@@ -96,7 +102,7 @@ to reproduce *this* package's copyright line.
 |---|---|---|---|---|---|
 | S1 | **Local package caches in CI**: Go module cache, `node_modules`, `~/.m2`, `site-packages`, Cargo registry | Exact files of the version built | Everything the build resolved, private packages included | None | The build's own inputs |
 | S2 | **Delivered artifacts** (ADR-046): `META-INF/LICENSE`/`NOTICE` in JARs, `*.dist-info/licenses/` in wheels, `node_modules` in images | Exact files of what shipped | Good for JVM and Python; Go binaries and minified JS carry none | None | What clients received |
-| S3 | **Registry archives**: module zips from the Go proxy, npm tarballs, Maven JARs/POMs, PyPI sdists/wheels, crate files | Exact files of that version | Public packages | Yes, through operator-approved mirrors (ADR-035) | Public package content |
+| S3 | **Verified upstream files** from registry archives or a direct Git dependency at its locked commit | Exact package or source files | Public packages and approved Git dependencies | Approved sources and mirrors under ADR-064 §5 | Verified object with package scope |
 | S4 | **Curated public databases** (ClearlyDefined) | Licence plus copyright statements, sometimes curated | Popular public packages | Yes, third-party API | Third party, varying freshness |
 | S5 | **Registry metadata** (deps.dev, `package.json` `license`, POM `<licenses>`) | SPDX identifier or URL, no text | Broad | Yes or none | Declared, not verified |
 | S6 | **SPDX licence templates** | Generic text, no copyright line | Every SPDX licence | None (bundled) | Only a fallback |
@@ -107,10 +113,11 @@ and generic texts, always flagged as gaps. S4 is not used by default.**
 
 - S1 is exact, private-safe and offline, and it runs where notices belong:
   in the build, before packaging.
-- S3 lets the server produce notices for releases it inventoried without a
-  build (ADR-045 §4.3) or an older Hibou, through the mirror rules of ADR-035.
-  It never fetches a package the lockfile resolved from a private registry
-  (`registry: private`, ADR-048).
+- S3 lets the server recover missing evidence without a build (ADR-045 §4.3).
+  Start with crates, npm tarballs and verified commit-pinned Git dependencies
+  under [ADR-064 §5](064-multi-source-license-enrichment-and-precedence.md).
+  Mirror-only deployments use internal mirrors exclusively. Never query a
+  public registry for a privately resolved dependency.
 - S4 would send dependency names to a third party and adds an availability
   dependency for data S1/S3 already provide. It is outside this implementation;
   no third-party evidence-database integration is enabled.
@@ -150,18 +157,19 @@ For each component version, Hibou records **licence evidence**:
 - where they came from (S1–S6 or an override), the file paths, and the
   classifier version.
 
-Evidence for a **public** package version is the same for every tenant, so it
-is stored once per instance, content-addressed, like the inventory sets of
-ADR-045. Evidence for a **private** package stays in its organization. Texts
-are deduplicated by digest: thousands of MIT packages share a handful of
-distinct texts, but each keeps its own copyright lines.
+Share only independently verified public evidence approved for reuse.
+Bind it to origin, package version and artifact digest. Different builds
+of a version can carry different files. Keep build uploads, Git evidence
+and private packages in their organization. Deduplicate identical verbatim
+texts by digest within that scope and preserve each file's attribution.
 
-Precedence when sources disagree, for one component version: **override**
-(§5) > **delivered artifact** (S2) > **package archive** (S1 or S3) >
-**declared identifier** (S5) > **SPDX template** (S6). Disagreements between a
-declared identifier and the detected text are kept and shown ("declared MIT,
-licence file is BSD-3-Clause"): they are a common sign of a mislabelled
-package.
+Under [ADR-064 §3](064-multi-source-license-enrichment-and-precedence.md),
+gates and notices share the same effective licence and conflict decision.
+Use approved overrides, then verified file evidence (delivered artifact S2
+before archives S1/S3), then source-local declarations, then public registry
+metadata. Preserve disagreements for review. A template (S6) can supply
+display text for a known licence. It cannot establish a licence or fill in
+missing copyright evidence.
 
 ### 4. The notices document
 
@@ -217,6 +225,10 @@ keep shared ones in its settings for packages many repositories use:
 notices:
   path: THIRD_PARTY_NOTICES.md          # file the check compares (§6)
   formats: [markdown, text]
+  exclude:
+    - purl: "pkg:npm/@internal/*"       # first-party packages, no notice needed
+      reason: "our own code"
+licenses:
   overrides:
     - purl: "pkg:golang/github.com/acme/legacy@v0.3.1"
       license: MIT
@@ -225,13 +237,14 @@ notices:
     - purl: "pkg:cargo/serde"           # any version
       choose: "Apache-2.0"              # pick from "MIT OR Apache-2.0"
       reason: "select the Apache alternative"
-  exclude:
-    - purl: "pkg:npm/@internal/*"       # first-party packages, no notice needed
-      reason: "our own code"
 ```
 
-An override must carry a `reason`. It applies to the versions it names (or
-all, without a version) and is shown as the evidence source in the document.
+This example uses the proposed ADR-064 schema. Move legacy `notices.overrides`
+to `licenses.overrides`. Require a `reason` and record the override as evidence.
+Third-party `license:` entries require an exact version or explicit major series.
+An unversioned `choose:` must select an alternative present in the resolved
+`OR` expression for each version. Use the PR target branch for policy inputs.
+ADR-067 §3 applies the product-wide checks before writing or exporting notices.
 
 ### 5.1 Status, not just a file
 
@@ -248,30 +261,78 @@ the number of gaps. It appears where people already look:
 - **Licence policy** (ADR-030) can make a gap blocking for releases, like any
   other policy condition; it is informational by default.
 
-### 6. Where it runs
+### 6. One notices result across CLI, API and UI
 
-**In CI, through the CLI (primary).** Notices must be inside what ships, so
-they are produced before packaging, from the caches the build just filled
-(S1):
+**Decision for the server rollout.** Compute one result for a product and
+snapshot at a given evidence and policy revision. The API, UI, release
+archive and CLI use that result. A release must never depend on which
+machine ran the command or what happened to be in its package cache.
 
-```text
-hibou deps notices --write THIRD_PARTY_NOTICES.md      # generate (local, nothing stored)
-hibou deps notices --check THIRD_PARTY_NOTICES.md      # exit 1 if it would change, with the diff
-hibou deps notices --format html --write dist/licenses.html
+Today the [CLI](../../cmd/deps_notices.go) computes the shipped list from
+local configuration and built-in defaults. It omits server-side shipping
+rules. Local caches can also have different files from the server. Sharing
+the [renderer](../../internal/notices/render.go) alone cannot prevent drift.
+
+#### Shared evaluation
+
+Use one Go implementation for shipped selection, ADR-064 resolution,
+ADR-067 whole-product evaluation, gap detection, license choices and
+rendering. CLI and server adapters only supply inputs and handle I/O.
+Capture the following inputs as one immutable evaluation revision.
+
+- Organization, repository, product, commit, snapshot and build identity,
+  including the inventory and artifact digests.
+- Effective shipping rules, distribution profile, policy, overrides,
+  waivers, trusted configuration revision and evaluation time.
+- Applicable evidence and manual notice contents, plus versions of the
+  evaluator, classifier and renderer.
+
+Record the resulting shipped set, decisions, chosen alternatives, gaps,
+export eligibility and digest of each rendered format. Return the revision
+and digests as metadata outside the document. For a fixed revision and
+format, all surfaces must deliver identical bytes. Exclude machine paths,
+fetch timing and other volatile data from the rendered output.
+
+#### CLI behaviour
+
+The following selectors are proposed for the server rollout.
+
+```sh
+hibou deps notices --from snapshot:123 --product agent --check THIRD_PARTY_NOTICES.md
+hibou deps notices --from snapshot:123 --product agent --write THIRD_PARTY_NOTICES.md
+hibou deps notices --from file:agent.notices --product agent --check THIRD_PARTY_NOTICES.md
 ```
 
-The usual setup is two lines: the build runs `--write` before packaging, and
-the PR job runs `--check`, so a dependency change that forgets the notices
-fails with the exact diff and the command to fix it. The file is committed,
-so reviewers see notice changes next to the dependency change that caused
-them. `--check` runs offline; `--write` needs only the build's own caches.
+- **Connected project or release CI.** Select the exact snapshot for the
+  build. Fetch its authorized result from Hibou once and pin the revision
+  for the operation. Use the same export as the Releases tab and
+  `hibou release notices`. Compare the selected format byte for byte with
+  `--check` or atomically replace the file with those bytes using `--write`.
+  The CLI sends no workspace contents and contacts no package providers.
+- **Offline release CI.** Transfer the same result as a signed file with
+  scope, revision, validity, verdict, format and content digest. Verify it
+  locally against the expected build and trusted signer. Consume the same
+  bytes without re-rendering. Report the pinned revision and validity.
+  An offline check cannot certify changes or revocations since export.
+- **Standalone use.** Preserve the current offline invocation without
+  `--from`. Report local scope on stderr. A successful local comparison
+  proves the file matches the supplied inputs. It cannot certify a server
+  release. Logging in must never silently change the command's inputs.
 
-**On the server.** For each release, Hibou renders the same document from the
-release inventory and the evidence store, fetching missing public evidence
-from the registry mirror (S3) in a background job. This covers releases built
-without the CLI, older releases backfilled by ADR-045 §4.3, and releases
-recorded from deliverables (S2). The Releases tab downloads it; `hibou release
-notices v1.4.0 --format text` fetches it.
+For managed releases require a pinned result. Reject incompatible local
+inputs or overrides, mismatched build or product, denied export, missing
+format, stale or invalid results and unavailable API access. Preserve the
+existing file and exit nonzero without falling back to local generation.
+Validate the expected source revision and build inventory from the build
+context so a comparison against an older snapshot cannot pass for a new
+build. A successful comparison alone cannot authorize release publication.
+
+If a build has better evidence, ingest it explicitly through the authorized
+artifact path before evaluation. ADR-064 recovery runs in the background.
+New evidence or policy creates a new revision. Never merge local evidence
+into a pinned result. Recheck current eligibility at release publication
+and online download. If the revision changed, require a fresh result and
+identify which input changed.
 
 **Optional automation**: when the committed notices file is stale on the
 default branch, Hibou can open the pull request that updates it, with the
@@ -283,12 +344,20 @@ be attributed. A client can run it offline.
 
 ### 7. Security and privacy
 
-- Package archives are untrusted input. Only licence and notice files are
-  read (by name patterns and size limits), nothing is executed, archives are
-  extracted with the limits of ADR-045 §7.
-- Registry fetches go only through operator-approved locations, never for a
-  package the lockfile resolved privately, and are disabled in offline mode
-  (ADR-035).
+- Inspect only bounded package manifests, licence, copyright and notice
+  files under ADR-045 §7 and ADR-064 §5. Verify the archive before using
+  evidence. Never install packages or execute their contents.
+- Apply [ADR-048 §4](048-depsdev-gossip-signals.md) and
+  [ADR-064 §5](064-multi-source-license-enrichment-and-precedence.md)
+  before S3 downloads and S5 lookups. An internal application may use
+  verified public packages from enabled providers. Never include the
+  application's identity or probe first-party, private or unknown names.
+  Keep private third-party components in the shipped inventory and obtain
+  their evidence from authorized tenant sources.
+- A verified public Git dependency at a pinned commit can use an approved
+  forge without individual repository approval. Private Git reads require
+  explicit access to the original repository. Respect organization opt-out,
+  mirror-only and offline modes for every route.
 - Private evidence never leaves its organization; public evidence is shared
   across the instance by digest only.
 - The classifier and the copyright extractor run on text; their versions are
@@ -300,10 +369,12 @@ be attributed. A client can run it offline.
 -- One row per distinct text, shared instance-wide (public packages) or
 -- scoped to an org (private ones).
 CREATE TABLE license_texts (
-    digest     bytea PRIMARY KEY,           -- sha256 of the normalized text
+    org_id     uuid REFERENCES organizations(id) ON DELETE CASCADE,
+    digest     bytea NOT NULL,              -- sha256 of the verbatim text
     text       text NOT NULL,
     spdx_id    text,                         -- classifier result, NULL if unknown
-    confidence real
+    confidence real,
+    UNIQUE NULLS NOT DISTINCT (org_id, digest)
 );
 
 -- Evidence per component version and source.
@@ -311,6 +382,7 @@ CREATE TABLE license_evidence (
     id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     org_id           uuid REFERENCES organizations(id) ON DELETE CASCADE,  -- NULL = public, shared
     component_id     uuid NOT NULL REFERENCES components(id),
+    binding_digest   bytea NOT NULL,        -- origin, identity, artifact digest or Git commit and path
     source           smallint NOT NULL,      -- override, artifact, cache, registry, declared, template
     expression       text,
     copyright_lines  text[] NOT NULL DEFAULT '{}',
@@ -319,15 +391,32 @@ CREATE TABLE license_evidence (
     paths            text[] NOT NULL DEFAULT '{}',
     detector_version text NOT NULL,
     created_at       timestamptz NOT NULL DEFAULT now(),
-    UNIQUE NULLS NOT DISTINCT (org_id, component_id, source, detector_version)
+    UNIQUE NULLS NOT DISTINCT (org_id, component_id, binding_digest, source, detector_version)
 );
 CREATE INDEX license_evidence_component_idx ON license_evidence (component_id);
 ```
 
-A rendered document is not stored: it is a pure function of the release
-inventory, the evidence and the overrides, cached by the digest of those
-inputs. Immutable evidence rows follow ADR-045's rules (no updates; a new
-detector version adds rows).
+Treat rendered notices as a disposable cache. Key by authorized scope,
+evaluation revision (§6) and format. Regenerated bytes must match the
+recorded digest. Check current export eligibility even on a hit.
+A revoked source or changed policy invalidates the corresponding result.
+Retain immutable evidence by detector version under ADR-045.
+
+Load assertion and text digests in batches for the selected inventory.
+Read each distinct text once per render and stream sections in stable order
+with bounded buffers. Stage output until validation succeeds. Concurrent
+requests for the same missing evidence share a background job. List and
+download handlers must never perform synchronous per-package registry calls.
+Test a large inventory with repeated texts, a warm export and a revocation.
+Record query counts, bytes read and peak memory.
+
+Run the same fixture through local evaluation with identical supplied
+inputs, API export, UI download and both pinned CLI paths. Compare shipped
+sets, choices, gaps, eligibility and output digests. Include an organization
+shipping rule, a dual license, manual text and conflicting local caches.
+Repeat with a denied export, changed policy, mismatched build and expired
+file. Assert no overwrite or silent fallback. A blocked result must never
+produce a clean document.
 
 ### 9. Containers
 
@@ -368,10 +457,10 @@ Hibou is the first user, and the reason for this ADR:
 2. `hibou deps notices --write/--check` from local caches (S1), Markdown and
    text output, gaps, `.hibou.yaml` overrides.
 3. Hibou dogfoods it (§10).
-4. Server evidence store, release notices on the Releases tab, PR section,
-   licence-policy condition.
-5. Registry fetch through mirrors (S3) for releases without a CLI run; S2 from
-   deliverables.
+4. Server evidence store, shared evaluation, pinned CLI and API exports,
+   release notices on the Releases tab, PR section and licence-policy condition.
+5. Share ADR-064 recovery jobs (S3) for releases without a CLI run.
+   Read S2 from deliverables.
 6. HTML, SPDX and CycloneDX outputs; release SBOM export with texts.
 7. Optional update pull requests (ADR-050); `deps verify` notices check.
 8. Container OS packages (§9).

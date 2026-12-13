@@ -8,7 +8,11 @@ is design-only.
 Status verified 2026-11-09:
 
 - **Implemented:** tag-derived releases, client assignments, pipeline/API
-  deployment recording, release scans and advisory freshness.
+  deployment recording, release scans and advisory freshness. *(Extended by
+  [ADR-067](067-product-distribution-profiles-multi-stream-releases-and-anti-contamination-notices.md):
+  single `releases.tag_pattern` and singular `product:` are replaced by
+  multi-stream `products[].tags` globs, per-product `distribution` profiles,
+  and anti-contamination release/notices gating.)*
 - **To be implemented:** §8's GitOps, cluster-observed and client-self-reported
   sources, provenance reconciliation and the full Deployments page. The
   current page is a placeholder, not a missing deployment-recording API.
@@ -183,6 +187,14 @@ endpoint, no create form, no `release create` CLI**. A release row
 materializes from exactly two signals, converging on the `(repo_id, version)`
 identity:
 
+**Transition to [ADR-067 §2](067-product-distribution-profiles-multi-stream-releases-and-anti-contamination-notices.md).**
+The regex example and invalid-file fallback below describe the current
+single-stream implementation. On adoption, both tag and forge-release
+events use the same product matcher. An absent configuration retains the
+default version matcher. Invalid or unreadable configuration defers new
+assignments and reports the reason. Existing product assignments survive
+rule changes, retags and reconciliation.
+
 1. **Version tags.** When a snapshot completes on a tag ref whose name
    matches the release tag pattern, a release is derived with
    `source = 'tag'`, the snapshot attached and pinned. The pipeline does
@@ -204,9 +216,8 @@ identity:
    A transport error — forge partially down — means the repo's intent is
    unknown, and derivation must not guess: guessing with the default could
    silently derive a release a custom pattern excludes, or miss one it
-   requires. Derivation is deferred instead, and the periodic reconcile
-   sweep (which re-runs derivation idempotently as part of the advisory scan
-   pass) heals it once the forge answers again.
+   requires. Derivation is deferred instead, and the periodic refs
+   sweep retries outstanding links once the forge answers again.
 2. **Forge releases.** GitHub `release` webhooks (and Gitea/Forgejo
    `release`, GitLab `Release Hook`): resolve the tag to a `refs` row
    (creating the tag ref if the push webhook hasn't landed yet), attach the
@@ -223,6 +234,27 @@ The only remaining write surfaces are lifecycle operations for release
 managers: assign/remove clients (§4) and resolve divergence (§5a). `hibou
 release list` and `hibou release deploy` cover the read and rollout sides
 from CI.
+
+#### Polling cost and recovery
+
+Preserve the following properties through the ADR-067 migration.
+
+- Share successful policy reads across push processing and release repair
+  for the same repository and revision within one poll. An unreadable policy
+  must not be cached as the default. Preserve cancellation and timeout errors.
+- Identify finished tag heads needing repair in one set-based database
+  request. Skip exact attachments and retain late snapshots, retags and
+  actionable divergences. Filter excluded tags before charging the budget.
+  One request still entails database work proportional to the inventory.
+- Bound release repair independently of push application (initially 200
+  each per poll). Checkpoint applied pushes even when repairs remain.
+  Reschedule remaining work at the poll interval. Successful repairs must
+  leave the candidate set so later pages progress without replaying pushes.
+- Track ref listing, database work, policy reads and transaction duration
+  separately. Test 5,000 tags with 201 missing links, then an unchanged poll.
+  Expect 200, 1 and 0 repairs. Verify a concurrent branch update progresses.
+  Include a high-latency run against the two-minute job deadline and inspect
+  candidate query plans. Count ref pagination separately from repair queries.
 
 ### 5a. Re-tag divergence — the deleted-and-recreated tag
 

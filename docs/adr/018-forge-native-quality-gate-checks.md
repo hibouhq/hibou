@@ -46,19 +46,53 @@ GitHub Check Run is a presentation upgrade, not a requirement.
 
 ## Decision
 
-### 0. Monitoring enrollment is not PR-reporting consent
+### 0. Monitoring enrollment and ad-hoc uploads are not PR-reporting consent
 
-Discovery, dependency extraction and advisory matching do not themselves enable
-PR checks or comments. Reporting requires at least one CI upload already recorded
-for the repository, an enabled repository-scoped quality gate, or explicit
-`quality_gates` in the default branch's `.hibou.yaml`. Organization-wide gate
-defaults alone do not opt a newly monitored repository into forge writes.
+Discovery, server-side secret scanning ([ADR-063](063-scalable-monorepo-secret-scanning-and-verification.md)),
+dependency extraction and advisory matching ([ADR-045](045-built-in-dependency-inventory.md)),
+Zero-CI server-side Fouine SAST/IaC ([ADR-066](066-zero-ci-server-side-fouine-sast-and-ci-coexistence.md)),
+Connected-Mode push hints ([ADR-065](065-connected-client-push-notifications-in-poll-mode.md)),
+non-gate `.hibou.yaml` sections (`products`, `distribution`, `licenses`,
+`dependencies`, `notices` under [ADR-067](067-product-distribution-profiles-multi-stream-releases-and-anti-contamination-notices.md)),
+and ad-hoc/branch `hibou upload` runs **never** themselves enable PR checks or
+comments.
 
-The eligibility check applies to webhook, reconciliation, scan-completion and
-gate-recompute paths. Lookup errors are logged and do not authorize a write.
-For repositories with reporting enabled, unfinished head snapshots remain pending
-until real analysis finishes; a missing CI upload is not assumed to be the only
-possible producer.
+#### Activation and migration (proposed with ADR-066 §4)
+
+Remove `RepoHasUploadActivity` from `HasGateIntegration`. Resolve the effective
+setting before scheduling or publishing any PR report.
+
+| `repositories.pr_checks_mode` | Effective consent |
+|---|---|
+| `auto` (default) | An enabled repository gate row or explicit `quality_gates:` on the default branch. Organization defaults alone grant no consent. |
+| `enabled` | Explicit opt-in, including a repository with no config file. |
+| `disabled` | Suppress publication. The only permitted cleanup is pending-check retirement below. |
+
+Require `CapAdmin: AccessWrite`, respect organization locks and write an
+immutable `audit_logs` entry for mode changes and manual backfills. Upgrade
+existing repositories to `auto`. Preserve reporting for explicitly integrated
+repositories and their already tracked PRs. For upload-only repositories,
+stop publishing and retire pending checks. Report lookup errors and retry
+without publishing, retiring or changing consent on an uncertain read.
+
+On every effective off-to-on transition, including a config change in `auto`,
+capture a complete forge baseline of open PR numbers and head SHAs. Persist
+it with `pr_checks_enabled_at` as a new activation generation. Hold writes
+until the baseline succeeds. Reconcile again after capture to detect changes
+during pagination. If the forge cannot establish event timing, treat the first
+complete observation as the baseline and expose manual backfill for missed PRs.
+Changing modes while already enabled preserves the generation.
+
+- Admit a PR opened after activation, a verified change to a tracked head SHA,
+  or an authorized manual evaluation of the current head. An edit, reopen,
+  generic `UpdatedAt` change, scan completion or automatic recompute alone
+  cannot admit a dormant PR. Keep admission per PR and head, even when two
+  PRs share a commit. Forge statuses themselves may be commit-scoped.
+- Apply the same decision to webhooks, polling, scans and §4 recomputes.
+  Recheck consent, generation and current head before publishing queued work.
+  Disabling invalidates that generation. Re-enabling captures a fresh baseline.
+- Test activation with 275 dormant PRs, a title edit, one new head, a new PR,
+  manual backfill and a stale queued event after disable/re-enable.
 
 Normal PR reconciliation retires pre-existing pending GitHub checks on
 unintegrated repositories without creating new checks. Native checks belonging
@@ -94,34 +128,56 @@ Migration `00022_pr_checks`, keyed `(repo_id, head_sha, context)`: `state`,
 id), `target_url`, `forge_synced_at`, `last_error`. Idempotent upsert → re-posts
 update in place; unsynced rows drive a retry loop (`Annotator.ReconcileUnsynced`).
 
-### 4. Re-publish on any gate-affecting change (live update, no CI re-run)
+### 4. Re-publish eligible heads on gate-affecting changes (live update, no CI re-run)
 `Annotator.PublishGateForRef(refID)` re-evaluates + re-posts a PR's head. It is
 driven by:
 - `events.ScanCompleted` (existing), and
 - a new `events.GateRecomputeRequested` (payload `ref_id` | `repo_id` | `org_id`),
   published by **VEX create/update/delete** (`suppressions.go`) — the false-positive
-  path. A dismissed finding flips the check live.
+  path. A dismissal can change the verdict for an eligible head.
 
-Cross-replica note (ADR-015): the event bus is process-local, but every replica
-runs a `GatePublisher` subscribed to its own bus and any replica can post to the
-forge, so a recompute request is handled exactly once — on the replica that
-published it. It is deliberately **not** fanned out to all replicas (that would
-post N× to the forge). The one thing that must reach other replicas is the
-resulting **UI refresh**: a `gate.updated` WebSocket broadcast, which the WS fanout
-bridges cross-replica over Postgres LISTEN/NOTIFY, so a browser connected to any
-replica updates live. The PR webhook (`synchronize`/`reopened`) also publishes a
-recompute so a new head refreshes the check.
+Each replica subscribes to its process-local event bus (ADR-015). Recompute
+on the publishing replica and make retries idempotent. Broadcast `gate.updated`
+through the existing WebSocket fanout and PostgreSQL LISTEN/NOTIFY for UI
+refreshes. Reopen and synchronize events still pass the eligibility test in §0.
 
-### 5. GitHub Check Run when in App mode
-`forge.CheckRunProvider` (`SupportsCheckRuns`, `CreateOrUpdateCheckRun`). The GitHub
-implementation (`github_checks.go`) mints an installation token, finds an existing
-run by `(head_sha, name)` and PATCHes it, else POSTs — idempotent, with a markdown
-summary built from the gate reasons and **inline code annotations** (`output.annotations`)
-for new findings that carry a file/line, capped at the API's 50-per-request limit.
-OAuth-only GitHub and the other forges fall back to the commit status automatically;
-GitLab and Forgejo/Gitea have no server-push inline-annotation API, so they get the
-status/summary without annotations. The `forge.Annotator` type is named
-`GatePublisher` (it publishes the check; the inline annotations are one part of it).
+#### Recompute cost on large repositories
+
+Filter open PRs by target, activation generation and head before loading
+snapshots. Read eligible heads and pending checks in pages. Load repository
+settings once per page and reuse a successful configuration read for each
+distinct trusted revision within the run. Fetch a changed revision afresh.
+For retirement, select known pending publications first. Page any recovery
+inventory separately when historical records are incomplete.
+
+Coalesce repeated requests for the same repository, PR, head and generation.
+Record new inputs arriving during evaluation so one follow-up uses the latest
+state. Use bounded workers and fair scheduling across repositories for org
+recomputes and manual backfills. Release database transactions before forge
+calls. Apply the same model to retries and recheck eligibility before writing.
+
+With 275 dormant PRs, activation may page the forge listing but must start
+zero head evaluations and issue zero per-PR publication lookups or writes.
+After one head changes, only that PR becomes eligible. Measure SQL calls,
+configuration reads and forge requests separately for each case.
+
+### 5. Forge publication and ownership
+
+The proposed [ADR-068 §6](068-unified-forge-pr-gate-and-comment-ux.md)
+amendment retains the `hibou/security` context. Use the same ownership
+checks for updates and retirement.
+
+| Provider | Publication contract |
+|---|---|
+| GitHub App | Match a Check Run by head SHA, name and this App's ID. Update the owned run or create one after a successful lookup. Use a summary, up to 50 annotations per request and an App-owned sticky comment. |
+| GitHub OAuth | Publish a commit status only. |
+| GitLab and Forgejo | Publish a commit status and maintain a comment owned by the authenticated bot. |
+
+The sticky marker `<!-- hibou:quality-gate -->` identifies the comment's
+purpose. Verify the author independently. Ignore other authors and retry
+failed identity or listing requests before creating another comment.
+Use ADR-068 for rendering, the 140-character status budget, producer coverage
+and untrusted display text.
 
 ### 6. Deep link to triage
 The commit status `target_url` / check-run `details_url` point at the SPA PR gate
@@ -141,8 +197,8 @@ lacks a requirable check. Default and unset → always exit 0.
 
 ## Consequences
 
-- Dismissing a false positive (VEX) flips the PR check green in seconds, no CI
-  re-run. This is the core ergonomic win over Sonar-style hard fails.
+- Dismissing a false positive requests a fresh verdict without rerunning CI.
+  Other outstanding findings can still block the gate.
 - The commit status remains the portable mechanism; GitHub gets a richer check when
   App mode is configured; nothing regresses for GitLab/Forgejo.
 - Gate results are now durable (`pr_checks`), enabling idempotent updates, a retry
