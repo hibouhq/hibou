@@ -85,3 +85,30 @@ func TestPolicyDenyUnknownFalse(t *testing.T) {
 		t.Fatalf("unknown allowed when DenyUnknown=false, got %+v", v)
 	}
 }
+
+func TestLicenseIdentifierBoundaries(t *testing.T) {
+	for input, want := range map[string]Category{
+		"Unlicense": CategoryPublicDomain, "UNLICENSED": CategorySourceAvailable, "proprietary": CategorySourceAvailable,
+		"MIT License": CategoryPermissive, "MIT-0": CategoryPermissive, "MITNonsense": CategoryUnknown,
+		"Elastic-2.0": CategorySourceAvailable, "MIT-private": CategoryUnknown, "Apache-mystery": CategoryUnknown, "UnlicenseD-extra": CategoryUnknown,
+		"MIT/GPL-3.0-only": CategoryUnknown, "MIT, GPL-3.0-only": CategoryUnknown, "MIT;GPL-3.0-only": CategoryUnknown,
+		"GPL-2.0-only WITH Classpath-exception-2.0 / MIT": CategoryUnknown,
+	} {
+		if got := Categorize(input); got != want {
+			t.Errorf("%q = %s, want %s", input, got, want)
+		}
+	}
+}
+
+func TestPolicyProprietaryMarkers(t *testing.T) {
+	for _, id := range []string{"unlicensed", "Proprietary"} {
+		p := Policy{DenyUnknown: true}
+		if got := p.Evaluate([]string{id}); got == nil || got.Category != CategorySourceAvailable {
+			t.Errorf("missing proprietary denial for %s: %+v", id, got)
+		}
+		p.Allow = []string{id}
+		if got := p.Evaluate([]string{id}); got != nil {
+			t.Errorf("allow ignored: %+v", got)
+		}
+	}
+}

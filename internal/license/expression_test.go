@@ -1,6 +1,10 @@
 package license
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 // The bug this file exists for: AND-expressions used to be flattened into OR
 // alternatives, so "GPL-3.0-only AND MIT" passed a copyleft-denying policy
@@ -127,9 +131,12 @@ func TestNormalizeID(t *testing.T) {
 func TestParseExpressionMalformed(t *testing.T) {
 	policy := Policy{DenyCategories: []string{"copyleft"}, DenyUnknown: true}
 	for _, expression := range []string{"(", ")", "((", "))", "AND", "OR", "MIT AND", "AND MIT", "(MIT", "MIT)", "WITH", "MIT WITH"} {
-		// The assertion that matters is that this returns at all.
-		_ = policy.Evaluate([]string{expression})
-		_ = CategorizeExpression(expression)
+		if got := policy.Evaluate([]string{expression}); got == nil || got.Category != CategoryUnknown {
+			t.Errorf("accepted malformed %q: %+v", expression, got)
+		}
+		if got := CategorizeExpression(expression); got != CategoryUnknown {
+			t.Errorf("%q categorized as %s", expression, got)
+		}
 	}
 }
 
@@ -374,5 +381,90 @@ func TestDenyMatchesLicenseCarryingAnException(t *testing.T) {
 	glob := Policy{Deny: []string{"GPL-*"}}
 	if violation := glob.Evaluate([]string{"GPL-3.0-or-later WITH Autoconf-exception-3.0"}); violation == nil {
 		t.Error("a glob deny must reach the exception form")
+	}
+}
+
+func TestNormalizeSourceLicenses(t *testing.T) {
+	for _, tc := range []struct {
+		ecosystem string
+		raw, want []string
+	}{
+		{"cargo", []string{"(MIT / Apache-2.0)", "mit OR apache-2.0"}, []string{"MIT OR Apache-2.0"}},
+		{"cargo", []string{"MIT/GPL-2.0+/ISC"}, []string{"MIT OR GPL-2.0-or-later OR ISC"}},
+		{"cargo", []string{"MIT/Apache-fake", "MIT//ISC", "MIT/LicenseRef-Custom", "MIT/UNKNOWN", "MIT OR ISC/Apache-2.0"}, []string{"MIT/Apache-fake", "MIT//ISC", "MIT/LicenseRef-Custom", "MIT/UNKNOWN", "MIT OR ISC/Apache-2.0"}},
+		{"cargo", []string{"MIT", "GPL-3.0-only"}, []string{"MIT", "GPL-3.0-only"}},
+		{"maven", []string{"MIT/Apache-2.0"}, []string{"MIT/Apache-2.0"}},
+		{"pypi", []string{"MIT/GPL-3.0-only"}, []string{"MIT/GPL-3.0-only"}},
+		{"rpm", []string{"MIT/ISC"}, []string{"MIT/ISC"}},
+		{"npm", []string{"None", "(unknown)", " NOASSERTION ", "", "  "}, []string{}},
+		{"npm", []string{"MIT", "non-standard", "SEE LICENSE IN COPYING", "Unknown", "unlicensed"}, []string{"MIT", "non-standard", "SEE LICENSE IN COPYING", "unlicensed"}},
+	} {
+		got := NormalizeSourceLicenses("sbom", tc.ecosystem, tc.raw)
+		if got == nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s %q = %q, want %q", tc.ecosystem, tc.raw, got, tc.want)
+		}
+		if again := NormalizeSourceLicenses("sbom", tc.ecosystem, got); !slices.Equal(got, again) {
+			t.Errorf("not idempotent: %q -> %q", got, again)
+		}
+	}
+}
+
+func TestPolicySourceNormalization(t *testing.T) {
+	p := Policy{DenyUnknown: true, DenyCategories: []string{"copyleft"}}
+	if v := p.Evaluate([]string{"NONE", "UNKNOWN", "noassertion"}); v == nil || v.License != "" || v.Category != CategoryUnknown {
+		t.Fatalf("expected metadata gap, got %+v", v)
+	}
+	if v := p.Evaluate([]string{"MIT", "UNKNOWN"}); v != nil {
+		t.Fatalf("sentinel masked MIT: %+v", v)
+	}
+	if v := p.Evaluate([]string{"MIT", "non-standard"}); v == nil || v.License != "non-standard" {
+		t.Fatalf("lost unmapped declaration: %+v", v)
+	}
+	if v := p.Evaluate(NormalizeSourceLicenses("manifest", "cargo", []string{"MIT/GPL-3.0-only"})); v != nil {
+		t.Fatal(v)
+	}
+	for _, raw := range []string{"MIT/GPL-3.0-only", "MIT / Custom", "MIT OR", "MIT WITH", "MIT OR ()", "(MIT", "MIT OR (GPL-3.0-only", "MIT OR GPL-3.0-only,ISC", strings.Repeat("(", 33) + "MIT" + strings.Repeat(")", 33), strings.Repeat("MIT OR ", 600) + "MIT"} {
+		if v := p.Evaluate([]string{raw}); v == nil || v.Category != CategoryUnknown {
+			t.Errorf("expected unknown for %q: %+v", raw, v)
+		}
+		if _, err := Alternatives(raw); err == nil {
+			t.Errorf("notice accepted %q", raw)
+		}
+	}
+}
+
+func TestLegacyGNUSpelling(t *testing.T) {
+	if Fingerprint("pkg:cargo/test", "GPL-2.0") != Fingerprint("pkg:cargo/test", "GPL-2.0-only") {
+		t.Fatal("different version-only fingerprints")
+	}
+	if NormalizeID("GPL-2.0+") == NormalizeID("GPL-2.0") {
+		t.Fatal("lost the later-version choice")
+	}
+	if got := NormalizeID("MIT AND (GPL-2.0 or LGPL-2.1+)"); got != "MIT AND (GPL-2.0-only OR LGPL-2.1-or-later)" {
+		t.Fatal(got)
+	}
+	const id = "GPL-2.0-or-later"
+	if Fingerprint("pkg:cargo/test", "GPL-2.0+") != Fingerprint("pkg:cargo/test", id) {
+		t.Fatal("different waiver fingerprints")
+	}
+	if got := (Policy{Deny: []string{"GPL-2.0+"}}).Evaluate([]string{id}); got == nil {
+		t.Fatal("deprecated deny ignored")
+	}
+}
+
+func TestLegacyWaiverScope(t *testing.T) {
+	const purl = "pkg:cargo/test"
+	old := fingerprintID(purl, "GPL-2.0 WITH Classpath-exception-2.0")
+	waived := map[string]struct{}{old: {}}
+	if !HasWaiver(waived, purl, "GPL-2.0-only WITH Classpath-exception-2.0") {
+		t.Fatal("old waiver lost")
+	}
+	for _, other := range []string{"GPL-2.0-only", "GPL-2.0-or-later WITH Classpath-exception-2.0", "GPL-2.0-only WITH GCC-exception-2.0"} {
+		if HasWaiver(waived, purl, other) {
+			t.Errorf("old waiver applied to %s", other)
+		}
+	}
+	if v := (Policy{Deny: []string{"GPL-?.0"}}).Evaluate([]string{"GPL-2.0"}); v == nil {
+		t.Fatal("lost existing deny glob")
 	}
 }

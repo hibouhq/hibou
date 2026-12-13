@@ -14,6 +14,8 @@ import (
 	"unicode"
 
 	toml "github.com/pelletier/go-toml/v2"
+
+	"github.com/hibouhq/hibou/internal/license"
 )
 
 // Local package caches (ADR-051 §1, source S1): the exact files of the
@@ -536,11 +538,12 @@ func (g *cargoCollector) Collect(c Component) Evidence {
 		}
 		evidence := Evidence{Found: true, Location: dir}
 		evidence.Files, evidence.Notice, evidence.Issues = readDirEvidence(dir)
-		if metadata.Package.License != "" {
-			// Cargo allows "MIT/Apache-2.0" as a legacy spelling of OR.
-			declared := strings.ReplaceAll(metadata.Package.License, "/", " OR ")
-			if spdxLike(declared) {
-				evidence.Declared = declared
+		declared := license.NormalizeSourceLicenses("manifest", "cargo", []string{metadata.Package.License})
+		if len(declared) == 1 {
+			if spdxLike(declared[0]) {
+				evidence.Declared = declared[0]
+			} else {
+				evidence.Issues = append(evidence.Issues, "unrecognized Cargo license declaration")
 			}
 		}
 		return evidence

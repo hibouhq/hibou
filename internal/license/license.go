@@ -97,10 +97,14 @@ var categoryByPrefix = map[string]Category{
 
 	// source-available (not open source)
 	"busl-":          CategorySourceAvailable,
-	"elastic-":       CategorySourceAvailable,
+	"elastic-2.0":    CategorySourceAvailable,
 	"commons-clause": CategorySourceAvailable,
 	"cc-by-nc":       CategorySourceAvailable,
 	"cc-by-nd":       CategorySourceAvailable,
+}
+
+func proprietaryMarker(id string) bool {
+	return strings.EqualFold(id, "UNLICENSED") || strings.EqualFold(id, "PROPRIETARY")
 }
 
 // Categorize maps one license identifier (SPDX id, expression fragment, or
@@ -108,38 +112,72 @@ var categoryByPrefix = map[string]Category{
 // unreviewed is a state, not a pass.
 func Categorize(id string) Category {
 	normalized := strings.ToLower(strings.TrimSpace(id))
-	if normalized == "" {
+	if normalized == "" || strings.ContainsAny(normalized, "/,;()") {
 		return CategoryUnknown
 	}
-	// GPL with linking exceptions behaves weak ("GPL-2.0-with-classpath-exception",
-	// "GPL-2.0-only WITH Classpath-exception-2.0").
-	if strings.HasPrefix(normalized, "gpl-") && strings.Contains(normalized, "exception") {
+	// Keep the familiar free-form display name without allowing arbitrary
+	// prose after a recognized license.
+	normalized = strings.TrimSuffix(normalized, " license")
+	base, exception, with := strings.Cut(normalized, " with ")
+	if with && (exception == "" || strings.ContainsAny(exception, " \t\n")) {
+		return CategoryUnknown
+	}
+	if proprietaryMarker(base) {
+		return CategorySourceAvailable
+	}
+	normalized = strings.ToLower(canonicalAtom(base))
+	if exact, ok := categoryByPrefix[normalized]; ok && !strings.HasSuffix(normalized, "-") {
+		return exact
+	}
+	if listedIDs[normalized] == "" {
+		return CategoryUnknown
+	}
+	if strings.HasPrefix(normalized, "gpl-") && (strings.Contains(normalized, "-exception") || strings.Contains(exception, "exception")) {
 		return CategoryWeakCopyleft
 	}
-	best := CategoryUnknown
-	bestLen := 0
-	for prefix, category := range categoryByPrefix {
-		if strings.HasPrefix(normalized, prefix) && len(prefix) > bestLen {
-			best = category
-			bestLen = len(prefix)
-		}
-	}
-	return best
+	return listedCategories[normalized]
 }
+
+// Resolve longest-prefix families once. An arbitrary string beginning with
+// a license family never inherits that family's category.
+var listedCategories = func() map[string]Category {
+	categories := make(map[string]Category, len(listedIDs))
+	for id := range listedIDs {
+		best := CategoryUnknown
+		bestLen := 0
+		for prefix, category := range categoryByPrefix {
+			if len(prefix) <= bestLen || !strings.HasPrefix(id, prefix) {
+				continue
+			}
+			if len(id) == len(prefix) || strings.HasSuffix(prefix, "-") || id[len(prefix)] == '-' {
+				best = category
+				bestLen = len(prefix)
+			}
+		}
+		categories[id] = best
+	}
+	return categories
+}()
 
 // CategorizeAll reduces a component's license list to its effective category.
 // Separate list entries are conjunctive — every entry's obligations apply — so
 // the list takes the most restrictive entry. Within one entry, OR and AND are
 // resolved by CategorizeExpression.
 func CategorizeAll(ids []string) Category {
-	if len(ids) == 0 {
-		return CategoryUnknown
-	}
 	worst := CategoryPublicDomain
+	declared := false
 	for _, id := range ids {
+		id = NormalizeID(id)
+		if missingID(id) {
+			continue
+		}
+		declared = true
 		if category := CategorizeExpression(id); rank(category) > rank(worst) {
 			worst = category
 		}
+	}
+	if !declared {
+		return CategoryUnknown
 	}
 	return worst
 }
@@ -225,17 +263,23 @@ type Violation struct {
 // both. Returns the most restrictive violation found, so the reported reason
 // names the worst problem rather than the first one seen.
 func (p Policy) Evaluate(licenses []string) *Violation {
-	if len(licenses) == 0 {
+	var worst *Violation
+	declared := false
+	for _, entry := range licenses {
+		entry = NormalizeID(entry)
+		if missingID(entry) {
+			continue
+		}
+		declared = true
+		worst = worseOf(worst, p.evaluateNode(parseExpression(entry)))
+	}
+	if !declared {
 		if p.DenyUnknown || p.deniesCategory(CategoryUnknown) {
 			return &Violation{License: "", Category: CategoryUnknown}
 		}
 		return nil
 	}
 
-	var worst *Violation
-	for _, entry := range licenses {
-		worst = worseOf(worst, p.evaluateNode(parseExpression(entry)))
-	}
 	return worst
 }
 
@@ -292,6 +336,10 @@ func (p Policy) evaluateAtom(atom string) *Violation {
 		return nil
 	}
 	category := Categorize(atom)
+	base, _, _ := strings.Cut(atom, " WITH ")
+	if proprietaryMarker(strings.TrimSuffix(strings.ToLower(base), " license")) {
+		return &Violation{License: atom, Category: CategorySourceAvailable}
+	}
 	// Deny gets the same bare-id fallback as Allow: the schema's own example is
 	// `deny: ["GPL-3.0-only"]`, and SBOMs routinely carry that licence with its
 	// linking exception attached. Without this, the documented form silently
@@ -332,14 +380,23 @@ func worseOf(current, candidate *Violation) *Violation {
 }
 
 func matchesAny(id string, globs []string) bool {
+	if len(globs) == 0 {
+		return false
+	}
 	normalized := strings.ToLower(strings.TrimSpace(id))
+	legacy := legacySpelling(normalized)
 	for _, glob := range globs {
-		pattern := strings.ToLower(strings.TrimSpace(glob))
+		pattern := strings.ToLower(NormalizeID(glob))
 		if pattern == "" {
 			continue
 		}
-		if matched, err := path.Match(pattern, normalized); err == nil && matched {
+		if matched, _ := path.Match(pattern, normalized); matched {
 			return true
+		}
+		if legacy != "" {
+			if matched, _ := path.Match(pattern, legacy); matched {
+				return true
+			}
 		}
 	}
 	return false

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/hibouhq/hibou/internal/license"
 )
 
 type ParsedComponent struct {
@@ -81,9 +83,8 @@ type cycloneDXLicense struct {
 	} `json:"license"`
 }
 
-func componentLicenses(entries []cycloneDXLicense) []string {
+func componentLicenses(ecosystem string, entries []cycloneDXLicense) []string {
 	out := make([]string, 0, len(entries))
-	seen := map[string]struct{}{}
 	for _, entry := range entries {
 		value := strings.TrimSpace(entry.License.ID)
 		if value == "" {
@@ -92,16 +93,9 @@ func componentLicenses(entries []cycloneDXLicense) []string {
 		if value == "" {
 			value = strings.TrimSpace(entry.License.Name)
 		}
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
 		out = append(out, value)
 	}
-	return out
+	return license.NormalizeSourceLicenses("cyclonedx", ecosystem, out)
 }
 
 type cycloneDXDependency struct {
@@ -196,7 +190,7 @@ func collectCycloneDXComponent(component cycloneDXComponent, seen map[string]int
 					Name:       name,
 					Version:    version,
 					Ecosystem:  ecosystem,
-					Licenses:   componentLicenses(component.Licenses),
+					Licenses:   componentLicenses(ecosystem, component.Licenses),
 					BomRefs:    nil,
 					Properties: componentProperties(component.Properties),
 				})

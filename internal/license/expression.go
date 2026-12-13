@@ -21,8 +21,10 @@ import (
 // "MPL-2.0 AND MIT").
 
 const (
-	opAnd = "AND"
-	opOr  = "OR"
+	maxExpressionBytes = 4096
+	maxExpressionDepth = 32
+	opAnd              = "AND"
+	opOr               = "OR"
 )
 
 // exprNode is either a leaf id (exprID) or an operator with children (exprOp).
@@ -30,12 +32,8 @@ type exprNode interface{ isExprNode() }
 
 type exprID struct{ raw string }
 
-// exprUnparsed is an entry the grammar could not account for in full. It is a
-// distinct node rather than a fallback to exprID because an exprID would be
-// prefix-matched by Categorize: "MIT License AND GPL-3.0-only" starts with
-// "mit", so treating the whole string as one id categorizes it PERMISSIVE and
-// passes a copyleft-denying policy. Not understanding an expression has to mean
-// unknown, which fails closed under deny_unknown.
+// Keep malformed input separate from valid operands. A partial expression
+// cannot be evaluated as an OR choice or select a notice alternative.
 type exprUnparsed struct{ raw string }
 
 type exprOp struct {
@@ -56,12 +54,15 @@ func parseExpression(expression string) exprNode {
 	if trimmed == "" {
 		return exprID{}
 	}
+	if len(trimmed) > maxExpressionBytes || strings.ContainsAny(trimmed, "/,;") {
+		return exprUnparsed{raw: trimmed}
+	}
 	if !hasOperator(trimmed) {
 		return exprID{raw: trimmed}
 	}
 	parser := &exprParser{tokens: tokenize(trimmed)}
 	node := parser.parseOr()
-	if node == nil {
+	if parser.invalid {
 		return exprUnparsed{raw: trimmed}
 	}
 	// Unconsumed tokens mean the grammar stopped early — a term followed by
@@ -115,8 +116,10 @@ func tokenize(expression string) []string {
 }
 
 type exprParser struct {
-	tokens []string
-	pos    int
+	tokens  []string
+	pos     int
+	depth   int
+	invalid bool
 }
 
 func (p *exprParser) peek() string {
@@ -159,25 +162,33 @@ func (p *exprParser) parseAnd() exprNode {
 }
 
 func (p *exprParser) parseTerm() exprNode {
-	switch p.peek() {
-	case "(":
+	if p.peek() == "(" {
+		if p.depth >= maxExpressionDepth {
+			p.invalid = true
+			return exprID{}
+		}
 		p.next()
+		p.depth++
 		node := p.parseOr()
-		if p.peek() == ")" {
-			p.next()
+		p.depth--
+		if p.next() != ")" {
+			p.invalid = true
 		}
 		return node
-	case "", ")":
-		// Malformed or exhausted input. Returning without consuming keeps the
-		// caller's loop terminating instead of spinning on the same token.
-		return exprID{}
 	}
 	id := p.next()
+	if id == "" || id == ")" || isKeyword(id) {
+		p.invalid = true
+		return exprID{}
+	}
 	if strings.EqualFold(p.peek(), "WITH") {
 		p.next()
-		if exception := p.peek(); exception != "" && exception != ")" && !isKeyword(exception) {
-			id += " WITH " + p.next()
+		exception := p.next()
+		if exception == "" || exception == "(" || exception == ")" || isKeyword(exception) {
+			p.invalid = true
+			return exprID{}
 		}
+		id += " WITH " + exception
 	}
 	return exprID{raw: id}
 }
@@ -194,7 +205,34 @@ func isKeyword(token string) bool {
 // whitespace, stripped wrapping parens, canonical keyword casing. Without it
 // "MIT", "(MIT)" and "mit" count as three distinct licenses in any aggregate.
 func NormalizeID(id string) string {
+	id = strings.TrimSpace(id)
+	if len(id) > maxExpressionBytes {
+		return id
+	}
+	if !strings.ContainsAny(id, "()") && !strings.ContainsFunc(id, unicode.IsSpace) {
+		if isKeyword(id) {
+			return strings.ToUpper(id)
+		}
+		return canonicalAtom(id)
+	}
 	normalized := strings.Join(strings.Fields(id), " ")
+	if strings.Contains(normalized, "(") {
+		depth := 0
+		for _, c := range normalized {
+			switch c {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			if depth > maxExpressionDepth || depth < 0 {
+				return normalized
+			}
+		}
+		if depth != 0 {
+			return normalized
+		}
+	}
 	for strings.HasPrefix(normalized, "(") && strings.HasSuffix(normalized, ")") && len(normalized) > 2 {
 		// Only strip when the leading "(" is genuinely closed by the TRAILING
 		// ")". For sibling groups — "(MIT OR Apache-2.0) AND (AGPL-3.0-only)" —
@@ -208,8 +246,13 @@ func NormalizeID(id string) string {
 	}
 	fields := strings.Fields(normalized)
 	for i, field := range fields {
-		if isKeyword(field) {
-			fields[i] = strings.ToUpper(field)
+		atom := strings.Trim(field, "()")
+		replacement := canonicalAtom(atom)
+		if isKeyword(atom) {
+			replacement = strings.ToUpper(atom)
+		}
+		if replacement != atom {
+			fields[i] = strings.Replace(field, atom, replacement, 1)
 		}
 	}
 	return strings.Join(fields, " ")
@@ -239,21 +282,5 @@ func outerParensWrap(value string) bool {
 // displays or compares licenses must go through this, or the same component
 // renders different pills depending on which endpoint served it.
 func NormalizeIDs(licenses []string) []string {
-	normalized := make([]string, 0, len(licenses))
-	seen := make(map[string]struct{}, len(licenses))
-	for _, raw := range licenses {
-		id := NormalizeID(raw)
-		if id == "" {
-			continue
-		}
-		// Dedup is case-insensitive because consumers compare case-folded;
-		// the first spelling wins so display casing is still the SBOM's.
-		key := strings.ToLower(id)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		normalized = append(normalized, id)
-	}
-	return normalized
+	return NormalizeSourceLicenses("", "", licenses)
 }

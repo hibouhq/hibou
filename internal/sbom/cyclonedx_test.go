@@ -154,3 +154,24 @@ func TestParseCycloneDXJSONGraphKeepsProperties(t *testing.T) {
 		t.Error("an unnamed property must be dropped")
 	}
 }
+
+func TestSourceLicenseParity(t *testing.T) {
+	cdx, err := ParseCycloneDXJSON([]byte(`{"bomFormat":"CycloneDX","components":[
+ {"name":"demo","version":"1","purl":"pkg:cargo/demo@1","licenses":[{"license":{"id":"UNKNOWN"}},{"expression":"MIT/Apache-2.0"}]},
+ {"name":"other","version":"1","purl":"pkg:npm/other@1","licenses":[{"license":{"name":"MIT/Apache-2.0"}}]}]}`))
+	if err != nil || len(cdx) != 2 {
+		t.Fatal(cdx, err)
+	}
+	spdx, err := ParseSPDXJSON([]byte(`{"spdxVersion":"SPDX-2.3","packages":[{"name":"demo","versionInfo":"1","licenseDeclared":"MIT/Apache-2.0","licenseConcluded":"unknown","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:cargo/demo@1"}]}]}`))
+	if err != nil || len(spdx) != 1 {
+		t.Fatal(spdx, err)
+	}
+	for _, c := range []ParsedComponent{cdx[0], spdx[0]} {
+		if len(c.Licenses) != 1 || c.Licenses[0] != "MIT OR Apache-2.0" {
+			t.Errorf("Cargo declaration %+v", c)
+		}
+	}
+	if len(cdx[1].Licenses) != 1 || cdx[1].Licenses[0] != "MIT/Apache-2.0" {
+		t.Errorf("non-Cargo declaration %+v", cdx[1])
+	}
+}

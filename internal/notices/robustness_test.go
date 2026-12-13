@@ -235,3 +235,19 @@ func TestMalformedAndOversizedMetadataNeverPanicsOrDisappears(t *testing.T) {
 		t.Fatal("empty Go toolchain VERSION was not reported")
 	}
 }
+
+func TestCargoInvalidSlashIsNotAChoice(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "vendor", "demo")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Cargo.toml"), []byte("[package]\nname='demo'\nversion='1.0.0'\nlicense='MIT/Custom'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := cargoCollector{opts: CacheOptions{Root: root, CargoHome: filepath.Join(root, "empty")}}
+	got := c.Collect(Component{Purl: "pkg:cargo/demo@1.0.0"})
+	if !got.Found || got.Declared != "" || len(got.Issues) == 0 {
+		t.Fatalf("unexpected evidence %+v", got)
+	}
+}

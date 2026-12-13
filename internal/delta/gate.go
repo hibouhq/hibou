@@ -715,7 +715,7 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 			exempted++
 			continue
 		}
-		if _, ok := waived[license.Fingerprint(component.Purl, violation.License)]; ok {
+		if license.HasWaiver(waived, component.Purl, violation.License) {
 			accepted++
 			continue
 		}

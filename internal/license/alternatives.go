@@ -10,36 +10,7 @@ import (
 // Alternatives expands SPDX OR choices while retaining every AND obligation
 // and WITH exception. Expansion is bounded for untrusted package metadata.
 func Alternatives(expression string) ([][]string, error) {
-	expression = strings.TrimSpace(expression)
-	if expression == "" || len(expression) > 4096 {
-		return nil, errors.New("empty or oversized licence expression")
-	}
-	depth := 0
-	for _, token := range tokenize(expression) {
-		switch token {
-		case "(":
-			depth++
-		case ")":
-			depth--
-		}
-		if depth < 0 || depth > 32 {
-			return nil, errors.New("invalid licence expression nesting")
-		}
-	}
-	if depth != 0 {
-		return nil, errors.New("unbalanced licence expression")
-	}
-	p := &exprParser{tokens: tokenize(expression)}
-	for i, token := range p.tokens {
-		if strings.EqualFold(token, "WITH") && (i == 0 || i+1 == len(p.tokens) || isKeyword(p.tokens[i+1]) || p.tokens[i+1] == ")") {
-			return nil, errors.New("missing licence exception")
-		}
-	}
-	tree := p.parseOr()
-	if p.pos != len(p.tokens) {
-		return nil, fmt.Errorf("invalid licence expression %q", expression)
-	}
-	return expandAlternatives(tree)
+	return expandAlternatives(parseExpression(expression))
 }
 
 func expandAlternatives(node exprNode) ([][]string, error) {

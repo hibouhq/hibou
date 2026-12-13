@@ -18,6 +18,28 @@ import (
 // The "license:" prefix namespaces these against SAST and secret fingerprints
 // sharing the finding_acceptances table.
 func Fingerprint(purl, licenseID string) string {
-	sum := sha256.Sum256([]byte("license:" + strings.ToLower(strings.TrimSpace(purl)) + ":" + strings.ToLower(NormalizeID(licenseID))))
+	return fingerprintID(purl, NormalizeID(licenseID))
+}
+
+func fingerprintID(purl, id string) string {
+	sum := sha256.Sum256([]byte("license:" + strings.ToLower(strings.TrimSpace(purl)) + ":" + strings.ToLower(id)))
 	return hex.EncodeToString(sum[:])
+}
+
+// HasWaiver also checks the digest written before deprecated IDs were
+// canonicalized. Never drop a WITH clause or cross version-only/later terms.
+func HasWaiver(waived map[string]struct{}, purl, id string) bool {
+	if len(waived) == 0 {
+		return false
+	}
+	id = NormalizeID(id)
+	if _, ok := waived[fingerprintID(purl, id)]; ok {
+		return true
+	}
+	legacy := legacySpelling(id)
+	if legacy == "" {
+		return false
+	}
+	_, ok := waived[fingerprintID(purl, legacy)]
+	return ok
 }
