@@ -13,7 +13,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/uuid"
+
 	"github.com/hibouhq/hibou/internal/gitexec"
+	"github.com/hibouhq/hibou/internal/gitmirror"
 )
 
 // scanHomeDirName is the private HOME created next to every temporary clone.
@@ -122,6 +125,80 @@ func ensureBareMirror(ctx context.Context, tempDir, repoKey, cloneURL, authToken
 		return "", "", nil, fmt.Errorf("clone mirror: %w: %s", err, scrubSecrets(string(out), authToken))
 	}
 	return mirrorDir, home, unlockRepo, nil
+}
+
+// withRepoMirror runs prepare under an exclusive lock and read under a shared
+// reader lock via the shared gitmirror cache when configured and bound;
+// otherwise it falls back to ensureBareMirror's per-process path.
+func withRepoMirror(
+	ctx context.Context,
+	cache *gitmirror.Cache,
+	key gitmirror.Key,
+	tempDir, repoKey, cloneURL, authToken string,
+	prepare func(ctx context.Context, mirrorDir, home string) error,
+	read func(ctx context.Context, mirrorDir, home string) error,
+) error {
+	if cache == nil || key.Organization == uuid.Nil || key.Repository == uuid.Nil || strings.TrimSpace(key.Binding) == "" {
+		mirrorDir, home, unlock, err := ensureBareMirror(ctx, tempDir, repoKey, cloneURL, authToken)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if prepare != nil {
+			if err := prepare(ctx, mirrorDir, home); err != nil {
+				return err
+			}
+		}
+		return read(ctx, mirrorDir, home)
+	}
+
+	tempRoot := strings.TrimSpace(tempDir)
+	if tempRoot == "" {
+		tempRoot = os.TempDir()
+	}
+	home, err := os.MkdirTemp(tempRoot, "hibou-secret-home-*")
+	if err != nil {
+		return fmt.Errorf("create mirror home: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(home) }()
+
+	cleanURL := stripURLCredentials(cloneURL)
+	authEnv, err := gitAuthEnv(cleanURL, authToken)
+	if err != nil {
+		return err
+	}
+
+	populate := func(ctx context.Context, mirrorDir string) error {
+		headFile := filepath.Join(mirrorDir, "HEAD")
+		needClone := true
+		if _, statErr := os.Stat(headFile); statErr == nil {
+			out, fetchErr := gitCommand(
+				ctx, home, authEnv,
+				"-C", mirrorDir, "fetch", "--prune", "origin",
+				"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*",
+			).CombinedOutput()
+			if fetchErr == nil {
+				needClone = false
+			} else if ctx.Err() != nil {
+				return fmt.Errorf("fetch mirror: %w: %s", fetchErr, scrubSecrets(string(out), authToken))
+			} else {
+				_ = os.RemoveAll(mirrorDir)
+			}
+		}
+		if needClone {
+			if out, err := gitCommand(ctx, home, authEnv, "clone", "--mirror", "--", cleanURL, mirrorDir).CombinedOutput(); err != nil {
+				_ = os.RemoveAll(mirrorDir)
+				return fmt.Errorf("clone mirror: %w: %s", err, scrubSecrets(string(out), authToken))
+			}
+		}
+		if prepare != nil {
+			return prepare(ctx, mirrorDir, home)
+		}
+		return nil
+	}
+	return cache.WithHistoryMirror(ctx, key, populate, func(ctx context.Context, mirrorDir string) error {
+		return read(ctx, mirrorDir, home)
+	})
 }
 
 // resolveMergeBase computes `git merge-base refs/heads/<defaultBranch> refs/heads/<branch>`
@@ -239,6 +316,9 @@ var commitUnavailablePatterns = []string{
 // Hibou ref namespace untouched by `git fetch --prune origin +refs/heads/*:...`,
 // so multi-provider scans and later UI validation don't lose it to auto-GC.
 func pinMirrorCommit(ctx context.Context, mirrorDir, home, sha string) {
+	if gitCommand(ctx, home, nil, "-C", mirrorDir, "show-ref", "--verify", "--quiet", "refs/hibou/commits/"+sha).Run() == nil {
+		return
+	}
 	_ = gitCommand(ctx, home, nil, "-C", mirrorDir, "update-ref", "refs/hibou/commits/"+sha, sha).Run()
 }
 

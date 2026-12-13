@@ -16,10 +16,12 @@ import (
 	"github.com/hibouhq/hibou/internal/api"
 	"github.com/hibouhq/hibou/internal/depinventory"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/metrics"
 	"github.com/hibouhq/hibou/internal/secretscan"
 	"github.com/hibouhq/hibou/internal/store"
 	"github.com/hibouhq/hibou/internal/version"
 	"github.com/hibouhq/hibou/internal/worker"
+	"github.com/hibouhq/hibou/internal/workerbudget"
 )
 
 // Built-in dependency inventory (ADR-045 §4.1). A job per push to an eager
@@ -111,14 +113,40 @@ func (s *Server) startNextDepExtractionJob(ctx context.Context) (bool, error) {
 	}
 	release := func() { <-s.depExtractionSlots }
 
+	releaseBudget, err := s.reserveWorkerBudget(depExtractionBudgetRequest())
 	maxAttempts := int32(s.cfg.DepInventory.MaxAttempts) // #nosec G115 -- validated 1..100 at config load
-	job, err := s.queries.ClaimNextDepExtractionJob(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts)
-	if err != nil || job == nil {
+	if errors.Is(err, workerbudget.ErrNoCapacity) {
+		release()
+		return false, nil
+	}
+	if errors.Is(err, workerbudget.ErrTooLarge) {
+		job, claimErr := s.queries.ClaimNextDepExtractionJob(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts)
+		release()
+		if claimErr != nil || job == nil {
+			return false, claimErr
+		}
+		_, _ = s.queries.FailDepExtractionJob(ctx, job.ID, s.artifactWorkerID, err.Error(), true)
+		return false, err
+	}
+	if err != nil {
 		release()
 		return false, err
 	}
+
+	job, err := s.queries.ClaimNextDepExtractionJob(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts)
+	if err != nil || job == nil {
+		releaseBudget()
+		release()
+		return false, err
+	}
+	metrics.WorkerQueueWait.WithLabelValues("dep_extraction", job.Reason).Observe(time.Since(job.CreatedAt).Seconds())
 	go func() {
 		defer release()
+		defer releaseBudget()
+		started := time.Now()
+		defer func() {
+			metrics.WorkerJobDuration.WithLabelValues("dep_extraction", job.Reason).Observe(time.Since(started).Seconds())
+		}()
 		s.processClaimedDepExtractionJob(ctx, job)
 	}()
 	return true, nil
@@ -286,7 +314,15 @@ func (s *Server) executeDepExtractionJob(ctx context.Context, job *store.DepExtr
 		}
 		return true
 	}
-	checkout, err := secretscan.CheckoutManifests(ctx, s.cfg.DepInventory.TempDir, target.cloneURL, cloneRef, commit, token, selectPath)
+	// With a verified binding and an immutable commit, read manifests from
+	// the shared mirror (ADR-066). Otherwise keep the disposable clone,
+	// which can also resolve a ref head when no commit was recorded.
+	var checkout *secretscan.ManifestCheckout
+	if s.canUseGitMirror(binding, commit) {
+		checkout, err = s.mirrorManifests(ctx, gitMirrorKey(repo, binding), s.cfg.DepInventory.TempDir, target.cloneURL, token, commit, selectPath)
+	} else {
+		checkout, err = secretscan.CheckoutManifests(ctx, s.cfg.DepInventory.TempDir, target.cloneURL, cloneRef, commit, token, selectPath)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -16,6 +16,14 @@ ARG KINGFISHER_VERSION=2.22.0
 # GitHub release asset digests.
 ARG KINGFISHER_SHA256_AMD64=a2cbdddbff5d5e779ede609af477ddc517632f7cbc8dd9269b4bb4475f60e0f0
 ARG KINGFISHER_SHA256_ARM64=a1f9fc8adeac15dfda9925f92335eba1844a74b7cf4200c07c4d758fd1284d66
+# Fouine (ADR-066): static musl release archives and the first-party rule
+# pack from github.com/hibouhq/fouine. Off until a release is pinned: when
+# INCLUDE_FOUINE=true every digest must be set or the build fails closed.
+ARG INCLUDE_FOUINE=false
+ARG FOUINE_VERSION=0.1.0
+ARG FOUINE_SHA256_AMD64=
+ARG FOUINE_SHA256_ARM64=
+ARG FOUINE_RULES_SHA256=
 
 # --- Runtime (Wolfi-based, reproducible, 0 CVE) ---
 # Built from apko.yaml. CI publishes a multi-arch base image and passes BASE_IMAGE.
@@ -49,6 +57,40 @@ RUN set -eux; \
 	KF_RULE_CACHE_DIR=/var/cache/kingfisher /usr/local/bin/kingfisher scan /tmp/empty --git-history none --no-validate --no-update-check || true; \
 	chmod -R a+rX /var/cache/kingfisher
 
+# Both Linux architectures are staged next to the server binary so
+# GET /api/v1/bin/fouine/{os}/{arch} serves the same verified build the
+# worker runs; /usr/local/bin/fouine is the native one.
+FROM alpine:3@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS fouine
+ARG TARGETARCH
+ARG INCLUDE_FOUINE
+ARG FOUINE_VERSION
+ARG FOUINE_SHA256_AMD64
+ARG FOUINE_SHA256_ARM64
+ARG FOUINE_RULES_SHA256
+RUN set -eux; \
+	mkdir -p /out/bin /out/share/fouine; \
+	if [ "${INCLUDE_FOUINE}" != 'true' ]; then exit 0; fi; \
+	for v in "${FOUINE_SHA256_AMD64}" "${FOUINE_SHA256_ARM64}" "${FOUINE_RULES_SHA256}"; do \
+		echo "$v" | grep -Eq '^[0-9a-f]{64}$' || { echo 'INCLUDE_FOUINE=true requires pinned FOUINE_*SHA256 digests' >&2; exit 1; }; \
+	done; \
+	apk add --no-cache curl; \
+	base="https://github.com/hibouhq/fouine/releases/download/v${FOUINE_VERSION}"; \
+	for pair in "amd64:x86_64:${FOUINE_SHA256_AMD64}" "arm64:aarch64:${FOUINE_SHA256_ARM64}"; do \
+		goarch="${pair%%:*}"; rest="${pair#*:}"; triple="${rest%%:*}"; sum="${rest#*:}"; \
+		asset="fouine-v${FOUINE_VERSION}-${triple}-unknown-linux-musl.tar.gz"; \
+		curl -fsSLO "${base}/${asset}"; \
+		echo "${sum}  ${asset}" | sha256sum -c -; \
+		mkdir -p "/tmp/${goarch}"; \
+		tar -xzf "${asset}" -C "/tmp/${goarch}" fouine; \
+		install -m 0555 "/tmp/${goarch}/fouine" "/out/bin/fouine-linux-${goarch}"; \
+	done; \
+	install -m 0555 "/out/bin/fouine-linux-${TARGETARCH}" /out/bin/fouine; \
+	/out/bin/fouine --version; \
+	rules="fouine-rules-v${FOUINE_VERSION}.rpack"; \
+	curl -fsSLO "${base}/${rules}"; \
+	echo "${FOUINE_RULES_SHA256}  ${rules}" | sha256sum -c -; \
+	install -m 0444 "${rules}" /out/share/fouine/fouine-rules.rpack
+
 # Pinned to the multi-arch index digest; Renovate keeps the tag and digest current.
 FROM busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 AS prep
 ARG TARGETARCH
@@ -79,6 +121,8 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 COPY --from=prep /out/ /usr/local/bin/
 COPY --from=kingfisher /usr/local/bin/kingfisher /usr/local/bin/kingfisher
 COPY --from=kingfisher /var/cache/kingfisher /var/cache/kingfisher
+COPY --from=fouine /out/bin/ /usr/local/bin/
+COPY --from=fouine /out/share/fouine/ /usr/local/share/fouine/
 ENV KF_RULE_CACHE_DIR=/var/cache/kingfisher
 
 USER nonroot:nonroot

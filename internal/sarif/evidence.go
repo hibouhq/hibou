@@ -1,6 +1,7 @@
 package sarif
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -27,13 +28,27 @@ type SkippedFile struct {
 	Reason string
 }
 
+// CoverageBoundary records an external dependency/tooling gap (e.g.
+// unvendored terraform init or missing Helm subcharts) reported via
+// fouine.boundary.* notifications. Unlike SkippedFile, boundaries do not turn
+// a completed run into RunOutcomePartial (ADR-066 §2).
+type CoverageBoundary struct {
+	ID     string `json:"id"`
+	Path   string `json:"path,omitempty"`
+	Detail string `json:"detail"`
+}
+
 // RunEvidence is what a SARIF run says about its own execution: who ran,
 // which version, whether it finished, and what it skipped.
 type RunEvidence struct {
-	Producer string
-	Version  string
-	Outcome  string
-	Skipped  []SkippedFile
+	Producer       string
+	Version        string
+	Outcome        string
+	Skipped        []SkippedFile
+	Boundaries     []CoverageBoundary
+	EngineBlake3   string
+	RulepackBlake3 string
+	Deterministic  bool
 	// Detail joins diagnostics that name no file (a rule that failed to
 	// load, an engine crash); they make the run partial without saying where.
 	Detail       string
@@ -67,6 +82,7 @@ func ExtractRunEvidence(doc *Document) []RunEvidence {
 		if evidence.Version == "" {
 			evidence.Version = strings.TrimSpace(run.Tool.Driver.SemanticVersion)
 		}
+		evidence.EngineBlake3, evidence.RulepackBlake3, evidence.Deterministic = extractFouineCoverage(run)
 		seen := map[string]struct{}{}
 		details := make([]string, 0)
 		for _, invocation := range run.Invocations {
@@ -74,6 +90,22 @@ func ExtractRunEvidence(doc *Document) []RunEvidence {
 				evidence.Outcome = RunOutcomeFailed
 			}
 			for _, notification := range invocation.ToolExecutionNotifications {
+				descID := notificationDescriptorID(notification)
+				if strings.HasPrefix(descID, "fouine.info.") {
+					continue
+				}
+				if strings.HasPrefix(descID, "fouine.boundary.") {
+					bPath := ""
+					if paths := notificationPaths(notification); len(paths) > 0 {
+						bPath = paths[0]
+					}
+					evidence.Boundaries = append(evidence.Boundaries, CoverageBoundary{
+						ID:     descID,
+						Path:   bPath,
+						Detail: firstLine(notification.Message.Text),
+					})
+					continue
+				}
 				if !notificationMatters(notification.Level) {
 					continue
 				}
@@ -155,4 +187,53 @@ func firstLine(text string) string {
 		text = strings.TrimSpace(text[:i])
 	}
 	return strings.TrimSuffix(text, ":")
+}
+
+func notificationDescriptorID(n Notification) string {
+	if n.Descriptor == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(n.Descriptor.ID))
+}
+
+func extractFouineCoverage(run Run) (engineBlake3, rulepackBlake3 string, deterministic bool) {
+	if len(run.Tool.Driver.Properties) > 0 {
+		var dp struct {
+			EngineBlake3   string `json:"engineBlake3"`
+			RulepackBlake3 string `json:"rulepackBlake3"`
+		}
+		if json.Unmarshal(run.Tool.Driver.Properties, &dp) == nil {
+			engineBlake3 = trimBlake3Prefix(dp.EngineBlake3)
+			rulepackBlake3 = trimBlake3Prefix(dp.RulepackBlake3)
+		}
+	}
+	if len(run.Properties) > 0 {
+		var rp struct {
+			HibouCoverage *struct {
+				Mode           string `json:"mode"`
+				EffectiveScope string `json:"effectiveScope"`
+			} `json:"hibouCoverage"`
+		}
+		if json.Unmarshal(run.Properties, &rp) == nil && rp.HibouCoverage != nil {
+			if strings.EqualFold(strings.TrimSpace(rp.HibouCoverage.Mode), "incremental-equivalent") &&
+				engineBlake3 != "" && rulepackBlake3 != "" {
+				deterministic = true
+			}
+		}
+	}
+	return engineBlake3, rulepackBlake3, deterministic
+}
+
+func trimBlake3Prefix(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimPrefix(s, "blake3:")
+	if len(s) != 64 {
+		return ""
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return s
 }

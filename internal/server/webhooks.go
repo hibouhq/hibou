@@ -456,6 +456,9 @@ func (s *Server) handlePushWebhookEvent(r *http.Request, providerID string, even
 	if err := s.maybeEnqueueDepExtraction(r.Context(), repo, refType, refName, event); err != nil {
 		return err
 	}
+	if err := s.maybeEnqueueFouineScan(r.Context(), repo, refType, refName, event); err != nil {
+		return err
+	}
 	if refType == store.RefTypeBranch && s.db != nil {
 		s.refreshApplicabilityAsync(repo, refName)
 	}
@@ -661,6 +664,9 @@ func (s *Server) handlePullRequestWebhookEvent(r *http.Request, providerID, forg
 				return fmt.Errorf("create placeholder snapshot for PR head: %w", err)
 			}
 			if err := s.maybeEnqueuePRDepExtraction(r.Context(), repo, ref, headSHA); err != nil {
+				return err
+			}
+			if err := s.maybeEnqueuePRFouineScan(r.Context(), repo, ref, headSHA); err != nil {
 				return err
 			}
 		}

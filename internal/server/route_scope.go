@@ -195,6 +195,8 @@ var routeScopes = map[string]routeScope{
 	"POST " + orgRoute + "/coverage-exceptions/{exceptionID}/decision": needsOrgWide(apitoken.CapAdmin, apitoken.AccessWrite),
 	"GET " + orgRoute + "/settings":                                    needsOrgWide(apitoken.CapAdmin, apitoken.AccessRead),
 	"PUT " + orgRoute + "/settings":                                    needsOrgWide(apitoken.CapAdmin, apitoken.AccessWrite),
+	"GET " + orgRoute + "/sast-policy":                                 needsOrgWide(apitoken.CapAdmin, apitoken.AccessRead),
+	"PUT " + orgRoute + "/sast-policy":                                 needsOrgWide(apitoken.CapAdmin, apitoken.AccessWrite),
 	"GET " + orgRoute + "/audit-logs":                                  needsOrgWide(apitoken.CapAdmin, apitoken.AccessRead),
 
 	"GET " + orgRoute + "/api-keys/":                 sessionOnlyRoute(),
@@ -275,6 +277,9 @@ var routeScopes = map[string]routeScope{
 	"GET " + repoRoute + "/pr-checks":           needs(apitoken.CapAdmin, apitoken.AccessRead),
 	"PUT " + repoRoute + "/pr-checks":           needs(apitoken.CapAdmin, apitoken.AccessWrite),
 	"POST " + repoRoute + "/pr-checks/backfill": needs(apitoken.CapAdmin, apitoken.AccessWrite),
+	"GET " + repoRoute + "/sast-policy":         needs(apitoken.CapAdmin, apitoken.AccessRead),
+	"PUT " + repoRoute + "/sast-policy":         needs(apitoken.CapAdmin, apitoken.AccessWrite),
+	"POST " + repoRoute + "/sast-policy/resume": needs(apitoken.CapAdmin, apitoken.AccessWrite),
 
 	"GET " + repoRoute + "/config/effective": needs(apitoken.CapAdmin, apitoken.AccessRead),
 
@@ -405,6 +410,9 @@ var routeScopes = map[string]routeScope{
 	"POST " + repoRoute + "/secrets/{vulnID}/revoke":       needs(apitoken.CapSecrets, apitoken.AccessWrite),
 	// Dependency extraction (ADR-045) writes components, like a component scan.
 	"POST " + repoRoute + "/dependencies/extract":                            needs(apitoken.CapComponents, apitoken.AccessWrite),
+	"POST " + repoRoute + "/fouine-scan":                                     needs(apitoken.CapAdmin, apitoken.AccessWrite),
+	"GET " + repoRoute + "/fouine-cache/packs/{digest}":                      needs(apitoken.CapUploads, apitoken.AccessRead),
+	"PUT " + repoRoute + "/fouine-cache/packs/{digest}":                      needs(apitoken.CapUploads, apitoken.AccessWrite),
 	"GET " + repoRoute + "/dependencies/extraction":                          needs(apitoken.CapComponents, apitoken.AccessRead),
 	"GET " + repoRoute + "/dependencies/shipping":                            needs(apitoken.CapComponents, apitoken.AccessRead),
 	"POST " + repoRoute + "/dependencies/not-shipped":                        needs(apitoken.CapTriage, apitoken.AccessWrite),

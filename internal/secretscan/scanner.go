@@ -12,6 +12,7 @@ import (
 
 	"github.com/hibouhq/hibou/internal/audit"
 	"github.com/hibouhq/hibou/internal/events"
+	"github.com/hibouhq/hibou/internal/gitmirror"
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
@@ -78,6 +79,8 @@ type FullScanOptions struct {
 	DefaultBranch string
 	AuthToken     string
 	AllBranches   bool
+	MirrorCache   *gitmirror.Cache
+	MirrorKey     gitmirror.Key
 	// LastKnownCommit is scanned in place of Branch when the branch was
 	// deleted before the scan ran (see ScanRepoOptions.LastKnownCommit).
 	LastKnownCommit string
@@ -91,6 +94,8 @@ func (s *Scanner) RunFullScanWithOptions(ctx context.Context, repoID, snapshotID
 		DefaultBranch:   opts.DefaultBranch,
 		AuthToken:       opts.AuthToken,
 		TempDir:         s.tempDir,
+		MirrorCache:     opts.MirrorCache,
+		MirrorKey:       opts.MirrorKey,
 		AllBranches:     opts.AllBranches,
 		LastKnownCommit: opts.LastKnownCommit,
 	})
@@ -119,6 +124,8 @@ type IncrementalScanOptions struct {
 	FromCommit    string
 	ToCommit      string
 	AuthToken     string
+	MirrorCache   *gitmirror.Cache
+	MirrorKey     gitmirror.Key
 }
 
 func (s *Scanner) RunIncrementalScan(ctx context.Context, repoID, snapshotID uuid.UUID, cloneURL, branch, fromCommit, toCommit, authToken string) (int, error) {
@@ -143,6 +150,8 @@ func (s *Scanner) RunIncrementalScanWithOptions(ctx context.Context, repoID, sna
 		ToCommit:      opts.ToCommit,
 		AuthToken:     opts.AuthToken,
 		TempDir:       s.tempDir,
+		MirrorCache:   opts.MirrorCache,
+		MirrorKey:     opts.MirrorKey,
 	})
 	if errors.Is(err, ErrBaseCommitUnreachable) {
 		s.log.Warn().
@@ -160,6 +169,8 @@ func (s *Scanner) RunIncrementalScanWithOptions(ctx context.Context, repoID, sna
 			DefaultBranch:   opts.DefaultBranch,
 			AuthToken:       opts.AuthToken,
 			TempDir:         s.tempDir,
+			MirrorCache:     opts.MirrorCache,
+			MirrorKey:       opts.MirrorKey,
 			LastKnownCommit: opts.ToCommit,
 		})
 	}
@@ -234,6 +245,8 @@ func (s *Scanner) collectDiffFindings(ctx context.Context, opts ScanDiffOptions)
 				DefaultBranch: opts.DefaultBranch,
 				AuthToken:     opts.AuthToken,
 				TempDir:       opts.TempDir,
+				MirrorCache:   opts.MirrorCache,
+				MirrorKey:     opts.MirrorKey,
 			})
 		default:
 			continue

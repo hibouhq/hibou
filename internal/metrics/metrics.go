@@ -72,6 +72,51 @@ var (
 		Name:      "forge_unconfined_repositories",
 		Help:      "Repositories where Hibou's forge identity could write outside hibou/* branches, by forge.",
 	}, []string{"forge"})
+
+	// WorkerJobDuration records background engine job execution latency by engine and lane.
+	WorkerJobDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "hibou",
+		Name:      "worker_job_duration_seconds",
+		Help:      "Wall-clock execution time of background scan/extraction jobs, by engine and lane.",
+		Buckets:   []float64{0.1, 0.5, 1, 5, 15, 30, 60, 120, 300, 600},
+	}, []string{"engine", "lane"})
+
+	// WorkerQueueWait records queue wait from job creation to claim, by engine and lane.
+	WorkerQueueWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "hibou",
+		Name:      "worker_queue_wait_seconds",
+		Help:      "Queue wait latency before a worker claims a job, by engine and lane.",
+		Buckets:   []float64{0.1, 0.5, 1, 5, 15, 30, 60, 120, 300},
+	}, []string{"engine", "lane"})
+
+	// GitMirrorRequests counts mirror lookups by engine and outcome (hit, miss, error).
+	GitMirrorRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "hibou",
+		Name:      "git_mirror_requests_total",
+		Help:      "Shared git mirror lookups by engine and outcome.",
+	}, []string{"engine", "outcome"})
+
+	// GitMirrorLockWait records time spent waiting on mirror locks/population by engine.
+	GitMirrorLockWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "hibou",
+		Name:      "git_mirror_lock_wait_seconds",
+		Help:      "Time spent acquiring/populating the shared git mirror, by engine.",
+		Buckets:   []float64{0.005, 0.025, 0.1, 0.5, 1, 5, 15, 30, 60},
+	}, []string{"engine"})
+
+	// GitMirrorUsageBytes tracks current bytes stored in the pod's shared mirror cache.
+	GitMirrorUsageBytes = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "hibou",
+		Name:      "git_mirror_usage_bytes",
+		Help:      "Current bytes occupied by the pod's shared git mirror cache.",
+	})
+
+	// WorkerScratchHighWaterBytes tracks the observed peak scratch usage on the pod.
+	WorkerScratchHighWaterBytes = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "hibou",
+		Name:      "worker_scratch_high_water_bytes",
+		Help:      "Observed high-water mark of mirror + reserved scratch bytes on this worker.",
+	})
 )
 
 func init() {
@@ -86,5 +131,11 @@ func init() {
 		SecretScansTotal,
 		SecretScanDuration,
 		ForgeUnconfinedRepositories,
+		WorkerJobDuration,
+		WorkerQueueWait,
+		GitMirrorRequests,
+		GitMirrorLockWait,
+		GitMirrorUsageBytes,
+		WorkerScratchHighWaterBytes,
 	)
 }

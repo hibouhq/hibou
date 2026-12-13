@@ -158,8 +158,21 @@ func CheckoutManifests(ctx context.Context, parentDir, cloneURL, ref, commit, au
 // selectTreeEntries parses `git ls-tree -r -z` output ("<mode> <type>
 // <object>\t<path>\0") and returns the selected paths with their digest.
 func selectTreeEntries(listing string, selectPath func(string) bool) ([]string, string, bool) {
-	type entry struct{ path, blob string }
-	var selected []entry
+	selected, digest, truncated := selectTreeBlobs(listing, selectPath, false)
+	paths := make([]string, len(selected))
+	for i, e := range selected {
+		paths[i] = e.path
+	}
+	return paths, digest, truncated
+}
+
+type treeBlob struct{ path, blob string }
+
+// selectTreeBlobs is selectTreeEntries with object IDs. regularOnly drops
+// symlinks (mode 120000) before selection, so they are neither materialized
+// nor part of the digest.
+func selectTreeBlobs(listing string, selectPath func(string) bool, regularOnly bool) ([]treeBlob, string, bool) {
+	var selected []treeBlob
 	entries := 0
 	truncated := false
 	for _, record := range strings.Split(listing, "\x00") {
@@ -179,18 +192,19 @@ func selectTreeEntries(listing string, selectPath func(string) bool) ([]string, 
 		if len(fields) != 3 || fields[1] != "blob" {
 			continue
 		}
+		if regularOnly && fields[0] != "100644" && fields[0] != "100755" {
+			continue
+		}
 		if selectPath == nil || selectPath(p) {
-			selected = append(selected, entry{path: p, blob: fields[2]})
+			selected = append(selected, treeBlob{path: p, blob: fields[2]})
 		}
 	}
 	sort.Slice(selected, func(i, j int) bool { return selected[i].path < selected[j].path })
 	hasher := sha256.New()
-	paths := make([]string, 0, len(selected))
 	for _, e := range selected {
 		hasher.Write([]byte(e.blob + " " + e.path + "\n"))
-		paths = append(paths, e.path)
 	}
-	return paths, hex.EncodeToString(hasher.Sum(nil)), truncated
+	return selected, hex.EncodeToString(hasher.Sum(nil)), truncated
 }
 
 // gitOutput runs git in repoDir and returns stdout, with stderr folded into

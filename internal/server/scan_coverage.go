@@ -15,6 +15,7 @@ import (
 	"github.com/hibouhq/hibou/internal/api"
 	"github.com/hibouhq/hibou/internal/apitoken"
 	"github.com/hibouhq/hibou/internal/applicability"
+	"github.com/hibouhq/hibou/internal/forge"
 	"github.com/hibouhq/hibou/internal/scancoverage"
 	"github.com/hibouhq/hibou/internal/scanplan"
 	"github.com/hibouhq/hibou/internal/scanpolicy"
@@ -183,6 +184,21 @@ func (s *Server) prCoverageCheck(ctx context.Context, repoID, headSnapshotID uui
 	runs, err := s.queries.ListProducerRunsBySnapshot(ctx, headSnapshotID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if policy, polErr := s.queries.GetRepoSASTPolicy(ctx, repoID); polErr == nil {
+		if meta, metaErr := s.queries.ListProducerRunSourceMeta(ctx, headSnapshotID); metaErr == nil {
+			candidates := make([]forge.ProducerCandidate, len(runs))
+			for i, r := range runs {
+				c := forge.ProducerCandidate{Run: r, SourceKind: store.ProducerSourceCI}
+				if m, ok := meta[r.Producer]; ok {
+					c.SourceKind = m.SourceKind
+					c.BuildRunID = m.BuildRunID
+					c.BuildAttempt = m.BuildAttempt
+				}
+				candidates[i] = c
+			}
+			runs = forge.SelectEffectiveProducerRuns(candidates, policy.EffectiveMode)
+		}
 	}
 	withCommit := make([]store.RefProducerRun, len(runs))
 	for i, run := range runs {

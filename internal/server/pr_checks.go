@@ -104,6 +104,9 @@ func (s *Server) handlePRChecks(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = (&Server{queries: q, cfg: s.cfg, log: s.log}).maybeEnqueuePRDepExtraction(ctx, repo, &store.Ref{Name: refName}, head.HeadSHA)
 		}
+		if err == nil {
+			err = (&Server{queries: q, cfg: s.cfg, log: s.log}).maybeEnqueuePRFouineScan(ctx, repo, &store.Ref{Name: refName}, head.HeadSHA)
+		}
 	} else {
 		err = q.SetPRCheckMode(ctx, repo.ID, state, input.Mode)
 	}

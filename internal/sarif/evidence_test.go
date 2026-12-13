@@ -148,3 +148,66 @@ func TestOpenGrepCaptures(t *testing.T) {
 		t.Fatalf("interfile evidence = %+v", evidence[0])
 	}
 }
+
+func TestExtractRunEvidenceFouineBoundaryAndDeterministic(t *testing.T) {
+	eng := strings.Repeat("a", 64)
+	rpk := strings.Repeat("b", 64)
+	raw := `{
+	  "version": "2.1.0",
+	  "runs": [{
+	    "tool": {
+	      "driver": {
+	        "name": "fouine",
+	        "semanticVersion": "0.1.0",
+	        "properties": {
+	          "engineBlake3": "blake3:` + eng + `",
+	          "rulepackBlake3": "blake3:` + rpk + `"
+	        }
+	      }
+	    },
+	    "properties": {
+	      "hibouCoverage": {
+	        "mode": "incremental-equivalent",
+	        "effectiveScope": "full"
+	      }
+	    },
+	    "invocations": [{
+	      "executionSuccessful": true,
+	      "toolExecutionNotifications": [
+	        {
+	          "descriptor": {"id": "fouine.boundary.terraform_module"},
+	          "level": "warning",
+	          "message": {"text": "unvendored terraform module"},
+	          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "infra/main.tf"}}}]
+	        },
+	        {
+	          "descriptor": {"id": "fouine.info.managed_config_ignored"},
+	          "level": "note",
+	          "message": {"text": "managed mode"}
+	        }
+	      ]
+	    }],
+	    "results": []
+	  }]
+	}`
+	doc, err := Parse(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := ExtractRunEvidence(doc)
+	if len(ev) != 1 {
+		t.Fatalf("evidence len = %d", len(ev))
+	}
+	if ev[0].Outcome != RunOutcomeCompleted {
+		t.Fatalf("boundary/info notifications turned run outcome into %q, want completed", ev[0].Outcome)
+	}
+	if len(ev[0].Skipped) != 0 {
+		t.Fatalf("boundary turned into skipped file: %+v", ev[0].Skipped)
+	}
+	if len(ev[0].Boundaries) != 1 || ev[0].Boundaries[0].Path != "infra/main.tf" {
+		t.Fatalf("boundaries = %+v", ev[0].Boundaries)
+	}
+	if !ev[0].Deterministic || ev[0].EngineBlake3 != eng || ev[0].RulepackBlake3 != rpk {
+		t.Fatalf("deterministic coverage = %+v", ev[0])
+	}
+}

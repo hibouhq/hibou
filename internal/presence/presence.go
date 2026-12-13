@@ -360,6 +360,9 @@ func Plan(previous, current Snapshot, opts Options) ([]Carry, []Resolution) {
 		if policy.Kind == PolicyRetired {
 			policy.Kind = PolicyCoverage // it ran again: the usual rules
 		}
+		if policy.Kind == PolicyCoverage && deterministicFouineMatch(producer, previousRuns[producer], *run) {
+			policy.Threshold = 1
+		}
 		resolve := func(reason string) {
 			resolutions = append(resolutions, Resolution{Source: row, Producer: producer, Reason: reason})
 		}
@@ -452,6 +455,24 @@ func producerChanged(previous []store.ProducerRun, current store.ProducerRun) bo
 			continue
 		}
 		if differs(run.Version, current.Version) || differs(run.ConfigDigest, current.ConfigDigest) {
+			return true
+		}
+	}
+	return false
+}
+
+// deterministicFouineMatch returns true when a deterministic Fouine run
+// (ADR-066 §2) has the same engineBlake3 + rulepackBlake3 digest as the
+// previous completed run, allowing absent findings to resolve on scan #1.
+func deterministicFouineMatch(producer string, previous []store.ProducerRun, current store.ProducerRun) bool {
+	if producer != "fouine" && producer != "sast:fouine" && producer != "iac:fouine" {
+		return false
+	}
+	if current.Outcome != store.ProducerOutcomeCompleted || current.ConfigDigest == nil || !strings.HasPrefix(*current.ConfigDigest, "fouine-det:") {
+		return false
+	}
+	for _, run := range previous {
+		if run.Outcome == store.ProducerOutcomeCompleted && run.ConfigDigest != nil && *run.ConfigDigest == *current.ConfigDigest {
 			return true
 		}
 	}

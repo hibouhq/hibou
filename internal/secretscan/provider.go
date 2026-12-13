@@ -1,6 +1,10 @@
 package secretscan
 
-import "context"
+import (
+	"context"
+
+	"github.com/hibouhq/hibou/internal/gitmirror"
+)
 
 // SecretScanProvider is the interface secret scanning providers implement.
 type SecretScanProvider interface {
@@ -17,6 +21,10 @@ type ScanRepoOptions struct {
 	DefaultBranch string
 	AuthToken     string
 	TempDir       string
+	// MirrorCache and MirrorKey opt into the shared per-pod bare mirror cache
+	// (ADR-066) when the repository has a verified forge binding.
+	MirrorCache *gitmirror.Cache
+	MirrorKey   gitmirror.Key
 	// LastKnownCommit is the branch head recorded when the scan was queued.
 	// A branch-scoped scan whose branch has since been deleted scans this
 	// commit instead; empty disables the fallback (ErrBranchNotFound).
@@ -36,6 +44,8 @@ type ScanDiffOptions struct {
 	ToCommit      string
 	AuthToken     string
 	TempDir       string
+	MirrorCache   *gitmirror.Cache
+	MirrorKey     gitmirror.Key
 }
 
 type ProviderCapabilities struct {

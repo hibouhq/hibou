@@ -702,7 +702,8 @@ func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, 
 				continue
 			}
 			needsEnqueue := (s.cfg.SecretScan.Enabled && s.cfg.SecretScan.OnPush && kind == store.RefTypeBranch) ||
-				(s.cfg.DepInventory.Enabled && s.cfg.DepInventory.OnPush)
+				(s.cfg.DepInventory.Enabled && s.cfg.DepInventory.OnPush) ||
+				s.cfg.Background.FouineScanEnabled
 			if needsEnqueue && applied >= forgeRefApplyBatch {
 				deferred++
 				continue
@@ -712,6 +713,9 @@ func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, 
 				return false, 0, nil, err
 			}
 			if err := s.maybeEnqueueDepExtraction(ctx, repo, kind, ref.Name, event); err != nil {
+				return false, 0, nil, err
+			}
+			if err := s.maybeEnqueueFouineScan(ctx, repo, kind, ref.Name, event); err != nil {
 				return false, 0, nil, err
 			}
 			if needsEnqueue {

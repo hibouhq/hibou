@@ -18,6 +18,7 @@ type Run struct {
 	// results point into them through relationships and taxa.
 	Taxonomies                     []ToolComponent                 `json:"taxonomies"`
 	ExternalPropertyFileReferences *ExternalPropertyFileReferences `json:"externalPropertyFileReferences,omitempty"`
+	Properties                     json.RawMessage                 `json:"properties,omitempty"`
 }
 
 // ExternalPropertyFileReferences (§3.15) is only read for its taxonomy
@@ -46,6 +47,7 @@ type ToolComponent struct {
 	Rules               []ReportingDescriptor    `json:"rules"`
 	Taxa                []ReportingDescriptor    `json:"taxa"`
 	SupportedTaxonomies []ToolComponentReference `json:"supportedTaxonomies"`
+	Properties          json.RawMessage          `json:"properties,omitempty"`
 }
 
 type ReportingDescriptor struct {

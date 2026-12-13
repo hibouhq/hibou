@@ -47,59 +47,71 @@ func (p *HibouTokenProvider) Capabilities() ProviderCapabilities {
 }
 
 func (p *HibouTokenProvider) ScanRepo(ctx context.Context, opts ScanRepoOptions) ([]SecretFinding, error) {
-	mirrorDir, home, unlock, err := ensureBareMirror(ctx, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-
-	revRange := "--all"
+	var prepare func(context.Context, string, string) error
 	if !opts.AllBranches && strings.TrimSpace(opts.Branch) != "" {
-		target, err := resolveBranchScanTarget(ctx, mirrorDir, home, opts)
-		if err != nil {
-			return nil, err
-		}
-		revRange = target.Rev
-		if target.Base != "" {
-			revRange = target.Base + ".." + target.Rev
+		prepare = func(ctx context.Context, mirrorDir, home string) error {
+			_, err := resolveBranchScanTarget(ctx, mirrorDir, home, opts)
+			return err
 		}
 	}
-	return p.scanMirrorRevRange(ctx, mirrorDir, home, revRange, opts.AuthToken)
+	var out []SecretFinding
+	err := withRepoMirror(ctx, opts.MirrorCache, opts.MirrorKey, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken, prepare,
+		func(ctx context.Context, mirrorDir, home string) error {
+			revRange := "--all"
+			if !opts.AllBranches && strings.TrimSpace(opts.Branch) != "" {
+				target, err := resolveBranchScanTarget(ctx, mirrorDir, home, opts)
+				if err != nil {
+					return err
+				}
+				revRange = target.Rev
+				if target.Base != "" {
+					revRange = target.Base + ".." + target.Rev
+				}
+			}
+			var err error
+			out, err = p.scanMirrorRevRange(ctx, mirrorDir, home, revRange, opts.AuthToken)
+			return err
+		})
+	return out, err
 }
 
 func (p *HibouTokenProvider) ScanDiff(ctx context.Context, opts ScanDiffOptions) ([]SecretFinding, error) {
 	if err := validateCommitRange(opts.FromCommit, opts.ToCommit); err != nil {
 		return nil, err
 	}
-	mirrorDir, home, unlock, err := ensureBareMirror(ctx, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken)
-	if err != nil {
-		return nil, err
+	prepare := func(ctx context.Context, mirrorDir, home string) error {
+		return prepareMirrorDiffCommits(ctx, mirrorDir, home, opts)
 	}
-	defer unlock()
-
-	if err := prepareMirrorDiffCommits(ctx, mirrorDir, home, opts); err != nil {
-		return nil, err
-	}
-
-	target := strings.TrimSpace(opts.ToCommit)
-	if target == "" && strings.TrimSpace(opts.Branch) != "" {
-		branch := strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
-		if err := ensureMirrorBranchPresent(ctx, mirrorDir, home, branch); err != nil {
-			if errors.Is(err, errMirrorBranchAbsent) {
-				return nil, fmt.Errorf("%w: %s (no target commit recorded)", ErrBranchNotFound, truncateText(branch, 200))
+	var out []SecretFinding
+	err := withRepoMirror(ctx, opts.MirrorCache, opts.MirrorKey, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken, prepare,
+		func(ctx context.Context, mirrorDir, home string) error {
+			if err := prepareMirrorDiffCommits(ctx, mirrorDir, home, opts); err != nil {
+				return err
 			}
-			return nil, err
-		}
-		target = "refs/heads/" + branch
-	}
-	if target == "" {
-		target = "HEAD"
-	}
-	revRange := target
-	if from := strings.TrimSpace(opts.FromCommit); from != "" {
-		revRange = from + ".." + target
-	}
-	return p.scanMirrorRevRange(ctx, mirrorDir, home, revRange, opts.AuthToken)
+
+			target := strings.TrimSpace(opts.ToCommit)
+			if target == "" && strings.TrimSpace(opts.Branch) != "" {
+				branch := strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
+				if err := ensureMirrorBranchPresent(ctx, mirrorDir, home, branch); err != nil {
+					if errors.Is(err, errMirrorBranchAbsent) {
+						return fmt.Errorf("%w: %s (no target commit recorded)", ErrBranchNotFound, truncateText(branch, 200))
+					}
+					return err
+				}
+				target = "refs/heads/" + branch
+			}
+			if target == "" {
+				target = "HEAD"
+			}
+			revRange := target
+			if from := strings.TrimSpace(opts.FromCommit); from != "" {
+				revRange = from + ".." + target
+			}
+			var err error
+			out, err = p.scanMirrorRevRange(ctx, mirrorDir, home, revRange, opts.AuthToken)
+			return err
+		})
+	return out, err
 }
 
 func (p *HibouTokenProvider) scanMirrorRevRange(ctx context.Context, mirrorDir, home, revRange, authToken string) ([]SecretFinding, error) {

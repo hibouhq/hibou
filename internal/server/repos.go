@@ -211,6 +211,7 @@ func (s *Server) handleEnrollRepo(w http.ResponseWriter, r *http.Request) {
 	s.enqueueEnrollmentSecretScan(r.Context(), repo)
 	// And inventory the default branch, so dependencies exist before the first push.
 	s.enqueueEnrollmentDepExtraction(r.Context(), repo)
+	s.enqueueEnrollmentFouineScan(r.Context(), repo)
 
 	api.JSON(w, http.StatusCreated, repo)
 }

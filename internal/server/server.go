@@ -37,6 +37,8 @@ import (
 	"github.com/hibouhq/hibou/internal/delta"
 	"github.com/hibouhq/hibou/internal/events"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/fpackcas"
+	"github.com/hibouhq/hibou/internal/gitmirror"
 	"github.com/hibouhq/hibou/internal/kev"
 	"github.com/hibouhq/hibou/internal/notify"
 	"github.com/hibouhq/hibou/internal/objstore"
@@ -62,6 +64,7 @@ import (
 	"github.com/hibouhq/hibou/internal/toolcatalog"
 	"github.com/hibouhq/hibou/internal/updatecheck"
 	"github.com/hibouhq/hibou/internal/version"
+	"github.com/hibouhq/hibou/internal/workerbudget"
 	"github.com/hibouhq/hibou/internal/ws"
 )
 
@@ -103,6 +106,12 @@ type Server struct {
 	secretScanInteractiveSlots chan struct{}
 	secretScanBulkSlots        chan struct{}
 	depExtractionSlots         chan struct{}
+	fouineScanSlots            chan struct{}
+	// gitMirror is the shared per-pod mirror cache (ADR-066); nil keeps
+	// consumers on their disposable clone paths.
+	gitMirror    *gitmirror.Cache
+	workerBudget *workerbudget.Budget
+	fpackStore   *fpackcas.Store
 	// confinement holds this replica's latest forge confinement check
 	// (ADR-052).
 	confinement confinementState
@@ -325,6 +334,7 @@ func initializeControllerServices(s *Server, cfg config.Config, log zerolog.Logg
 	}
 	secretscan.SetDevelopment(cfg.IsDevelopment())
 	s.objStore = artifactStore
+	s.fpackStore = fpackcas.NewStore(artifactStore)
 	s.repoConfigLoader = repoconfig.NewLoader(forges, log)
 	s.packagePolicy = packagepolicy.New(s.queries, packagepolicy.Options{
 		FreshFor:           cfg.DepsDev.Interval,
@@ -435,6 +445,23 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 	secretscan.SetDevelopment(cfg.IsDevelopment())
 	if s.db != nil && cfg.DepInventory.Enabled {
 		s.depExtractionSlots = make(chan struct{}, cfg.DepInventory.MaxConcurrency)
+	}
+	if s.db != nil && cfg.Background.FouineScanEnabled {
+		s.fouineScanSlots = make(chan struct{}, cfg.FouineScan.MaxConcurrency)
+	}
+	if cfg.GitMirror.Dir != "" {
+		mirror, err := gitmirror.New(cfg.GitMirror.Dir)
+		if err != nil {
+			return fmt.Errorf("git mirror cache: %w", err)
+		}
+		s.gitMirror = mirror
+	}
+	if cfg.Worker.MaxMilliCPU > 0 || cfg.Worker.MaxMemBytes > 0 || cfg.Worker.ScratchBytes > 0 {
+		s.workerBudget = workerbudget.New(workerbudget.Limits{
+			MilliCPU:  cfg.Worker.MaxMilliCPU,
+			MemBytes:  cfg.Worker.MaxMemBytes,
+			DiskBytes: cfg.Worker.ScratchBytes,
+		}, s.gitMirror.UsageBytes)
 	}
 	if s.db != nil && s.queries != nil {
 		options := packagepolicy.Options{
@@ -809,6 +836,8 @@ func (s *Server) routes(siteFS fs.FS) {
 					r.Get("/compliance/soa", s.handleSoAExport)
 					r.Get("/settings", s.handleGetOrgSettings)
 					r.Put("/settings", s.handleUpdateOrgSettings)
+					r.Get("/sast-policy", s.handleOrgSASTPolicy)
+					r.Put("/sast-policy", s.handleOrgSASTPolicy)
 					r.Get("/audit-logs", s.handleListAuditLogs)
 					r.Route("/api-keys", func(r chi.Router) {
 						r.Get("/", s.handleListOrgAPIKeys)
@@ -975,6 +1004,9 @@ func (s *Server) routes(siteFS fs.FS) {
 						r.Get("/{repoSlug}/pr-checks", s.handlePRChecks)
 						r.Put("/{repoSlug}/pr-checks", s.handlePRChecks)
 						r.With(limitScans).Post("/{repoSlug}/pr-checks/backfill", s.handlePRChecks)
+						r.Get("/{repoSlug}/sast-policy", s.handleRepoSASTPolicy)
+						r.Put("/{repoSlug}/sast-policy", s.handleRepoSASTPolicy)
+						r.Post("/{repoSlug}/sast-policy/resume", s.handleResumeRepoSASTWorker)
 						r.Get("/{repoSlug}/scanner-settings", s.handleGetRepoScannerSettings)
 						r.Get("/{repoSlug}/scan-coverage", s.handleGetRepoScanCoverage)
 						r.Put("/{repoSlug}/scanner-settings", s.handleSetRepoScannerSetting)
@@ -1022,6 +1054,9 @@ func (s *Server) routes(siteFS fs.FS) {
 						r.Post("/{repoSlug}/secrets/{vulnID}/blast-radius", s.handleSecretBlastRadius)
 						r.Post("/{repoSlug}/secrets/{vulnID}/revoke", s.handleSecretRevoke)
 						r.With(limitScans).Post("/{repoSlug}/dependencies/extract", s.handleTriggerDepExtraction)
+						r.With(limitScans).Post("/{repoSlug}/fouine-scan", s.handleTriggerFouineScan)
+						r.Get("/{repoSlug}/fouine-cache/packs/{digest}", s.handleGetFouineCachePack)
+						r.Put("/{repoSlug}/fouine-cache/packs/{digest}", s.handlePutFouineCachePack)
 						r.Get("/{repoSlug}/dependencies/extraction", s.handleGetDepExtractionStatus)
 						// Shipped attribute and the repository not-shipped list (ADR-045 §6).
 						r.Get("/{repoSlug}/dependencies/shipping", s.handleGetDependencyShipping)
@@ -1243,6 +1278,14 @@ func (s *Server) startBackgroundLoops(runtimeCtx context.Context) {
 		go s.runDepExtractionUpgradeLoop(runtimeCtx)
 		go s.runSCABootstrapLoop(runtimeCtx)
 	}
+	if s.fouineScanSlots != nil && s.cfg.Background.FouineScanEnabled {
+		loops = append(loops, "fouine_scan")
+		go s.runFouineScanLoop(runtimeCtx)
+	}
+	if s.gitMirror != nil {
+		loops = append(loops, "git_mirror_maintain")
+		go s.runGitMirrorMaintenanceLoop(runtimeCtx)
+	}
 	if s.gatePublisher != nil {
 		loops = append(loops, "gate_reconcile")
 		go s.gatePublisher.StartReconcileLoop(runtimeCtx, 5*time.Minute)
@@ -1327,7 +1370,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), s.claimReleaseTimeout())
 	defer releaseCancel()
-	releaseErr := errors.Join(s.releaseArtifactClaims(releaseCtx), s.releaseSecretScanClaims(releaseCtx), s.releaseDepExtractionClaims(releaseCtx))
+	releaseErr := errors.Join(s.releaseArtifactClaims(releaseCtx), s.releaseSecretScanClaims(releaseCtx), s.releaseDepExtractionClaims(releaseCtx), s.releaseFouineScanClaims(releaseCtx))
 	if s.queries != nil && s.artifactWorkerID != "" {
 		if err := s.queries.MarkWorkerStopped(releaseCtx, s.artifactWorkerID); err != nil {
 			s.log.Warn().Err(err).Msg("marking worker stopped failed")

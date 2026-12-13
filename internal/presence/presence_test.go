@@ -447,3 +447,46 @@ func TestPlanResolvesFindingsOfComponentsGoneFromInventory(t *testing.T) {
 		t.Errorf("without an inventory: %d resolutions, %d carries; want 0 and 5", len(resolutions), len(carries))
 	}
 }
+
+func TestFouineDeterministicResolvesOnFirstScan(t *testing.T) {
+	file := "src/app.go"
+	digest := "fouine-det:" + "aaaa" + ":" + "bbbb"
+	vuln := store.Vulnerability{
+		ID:          uuid.New(),
+		Status:      "detected",
+		Presence:    store.PresenceReported,
+		ScannerName: "fouine",
+		Fingerprint: "fp-1",
+		FilePath:    &file,
+	}
+	prevRun := store.ProducerRun{
+		Producer:     "fouine",
+		Scope:        store.ProducerScopeFull,
+		Outcome:      store.ProducerOutcomeCompleted,
+		ConfigDigest: &digest,
+	}
+	currRun := store.ProducerRun{
+		Producer:     "fouine",
+		Scope:        store.ProducerScopeFull,
+		Outcome:      store.ProducerOutcomeCompleted,
+		ConfigDigest: &digest,
+	}
+
+	previous := Snapshot{ID: uuid.New(), CommitSHA: "c1", Rows: []store.Vulnerability{vuln}, Runs: []store.ProducerRun{prevRun}}
+	current := Snapshot{ID: uuid.New(), CommitSHA: "c2", Runs: []store.ProducerRun{currRun}}
+	unchanged := func(string, string) Change { return Change{Known: true, Changed: false} }
+
+	carries, resolutions := Plan(previous, current, Options{Changed: unchanged})
+	if len(carries) != 0 || len(resolutions) != 1 || resolutions[0].Reason != ResolvedNoLongerReported {
+		t.Fatalf("deterministic fouine: carries=%+v resolutions=%+v, want 1 ResolvedNoLongerReported on scan #1", carries, resolutions)
+	}
+
+	// Non-deterministic run stays unconfirmed until threshold (3).
+	nonDet := "custom-config"
+	previous.Runs[0].ConfigDigest = &nonDet
+	current.Runs[0].ConfigDigest = &nonDet
+	carries, resolutions = Plan(previous, current, Options{Changed: unchanged})
+	if len(resolutions) != 0 || len(carries) != 1 || carries[0].Presence != store.PresenceUnconfirmed {
+		t.Fatalf("non-deterministic run: carries=%+v resolutions=%+v", carries, resolutions)
+	}
+}

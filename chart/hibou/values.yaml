@@ -370,11 +370,18 @@ hibou:
       stalePending: true
       # -- Secret scanning worker loop. Off by default even on workers: it clones repositories, so enable it deliberately alongside worker.scratch and an ephemeral-storage limit.
       secretScan: false
+      # -- Server-side Fouine SAST/IaC worker loop (ADR-066). Off by default until worker.scratch and resources are sized for Fouine.
+      fouineScan: false
     # -- Writable scratch volume. The root filesystem is read-only, so any work that clones or unpacks to disk needs this. sizeLimit is what stops a runaway clone from filling the node — the omission that caused the Trivy-DB DiskPressure eviction storm.
     scratch:
       enabled: true
       mountPath: /var/tmp/hibou
       sizeLimit: 10Gi
+    # -- Shared per-pod Git mirror cache (ADR-066) under scratch.mountPath/gitmirror. Dependency extraction, secret scanning and Fouine read from it instead of cloning on every job. Requires scratch.enabled.
+    gitMirror:
+      enabled: false
+      # -- Idle mirror bytes kept after each job; 0 derives <=75% of worker.scratch.sizeLimit automatically.
+      maxBytes: 0
     resources:
       requests:
         cpu: 100m

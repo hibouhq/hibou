@@ -56,6 +56,7 @@ type GatePublisher struct {
 	// coverageCheck evaluates required scan coverage on the PR head
 	// (ADR-035 §5); nil on installations without scanner policy.
 	coverageCheck CoverageCheck
+	coexistence   GateCoexistenceStore
 	log           zerolog.Logger
 	// cooldownTimers holds one self-expiry timer per PR ref (ADR-048 §3).
 	cooldownTimers sync.Map
@@ -69,6 +70,13 @@ type CoverageCheck func(ctx context.Context, repoID, headSnapshotID uuid.UUID) (
 func (a *GatePublisher) SetCoverageCheck(check CoverageCheck) {
 	if a != nil {
 		a.coverageCheck = check
+	}
+}
+
+// SetCoexistenceStore wires persisted anti-flicker gate state and SAST policy.
+func (a *GatePublisher) SetCoexistenceStore(st GateCoexistenceStore) {
+	if a != nil {
+		a.coexistence = st
 	}
 }
 
@@ -124,8 +132,12 @@ func NewGatePublisher(forges map[string]Provider, deltaSvc *delta.Service, bus *
 		forges = map[string]Provider{}
 	}
 	var queries *store.Queries
+	var coex GateCoexistenceStore
 	if adapter, ok := backend.(*GatePublisherStoreAdapter); ok {
 		queries = adapter.queries
+		coex = adapter
+	} else if c, ok := backend.(GateCoexistenceStore); ok {
+		coex = c
 	}
 	return &GatePublisher{
 		activation:       queries,
@@ -137,6 +149,7 @@ func NewGatePublisher(forges map[string]Provider, deltaSvc *delta.Service, bus *
 		store:            backend,
 		repoConfigLoader: repoConfigLoader,
 		live:             live,
+		coexistence:      coex,
 		baseURL:          strings.TrimRight(baseURL, "/"),
 		log:              log.With().Str("component", "forge.gatePublisher").Logger(),
 	}
@@ -499,6 +512,13 @@ func (a *GatePublisher) evaluateRef(ctx context.Context, refID uuid.UUID) {
 		a.publishGateScanPending(ctx, snapshot, ref, snapshot.CommitSha, state)
 		return
 	}
+	if a.coexistence != nil {
+		decision, handled := a.evaluateCoexistencePhase(ctx, annotation)
+		if handled {
+			return
+		}
+		annotation.incompleteRequired = decision.IncompleteRequired
+	}
 	a.evaluateAndPublish(ctx, annotation)
 }
 
@@ -856,6 +876,9 @@ func (a *GatePublisher) buildGateCommentBody(annotation *gateContext, gateResult
 		b.WriteString(alert)
 		b.WriteString("\n")
 	}
+	if annotation != nil && annotation.fouineConfigChanged {
+		b.WriteString("> **Fouine policy files modified in this PR:** `.fouine.yaml`, `.fouineignore`, or `.fouine/` changed. Server-side worker scans ignore PR-head overrides and enforce target-branch exclusions and rules (ADR-066 / ADR-068 §3).\n\n")
+	}
 
 	// Remaining gate reasons — the malware alert already covers its own.
 	reasons := make([]string, 0)
@@ -1120,7 +1143,9 @@ type gateContext struct {
 	// claimsVerified: the delta base is the CURRENT base head, per the CI
 	// upload's recorded base commit — the precondition for recording "this PR
 	// fixes X" claims (PLAN §5).
-	claimsVerified bool
+	claimsVerified      bool
+	incompleteRequired  bool
+	fouineConfigChanged bool
 }
 
 func snapshotIDFromPayload(payload any) uuid.UUID {
@@ -1157,17 +1182,35 @@ func (a *GatePublisher) buildGateContext(ctx context.Context, snapshot dbgen.Sna
 	if err != nil {
 		a.log.Debug().Err(err).Str("org_id", repo.OrgID.String()).Msg("load org slug for gatePublisher deep link")
 	}
+	fouineConfigChanged := false
+	if provider != nil {
+		baseSpec := strings.TrimSpace(snapshot.BaseCommitSha)
+		if baseSpec == "" {
+			baseSpec = strings.TrimSpace(targetSnapshot.CommitSha)
+		}
+		headSpec := strings.TrimSpace(snapshot.CommitSha)
+		if baseSpec != "" && headSpec != "" {
+			if diff, diffErr := provider.ComparePatch(ctx, owner, name, baseSpec, headSpec); diffErr == nil && diff != nil {
+				paths := make([]string, 0, len(diff.Files))
+				for _, f := range diff.Files {
+					paths = append(paths, f.Path)
+				}
+				fouineConfigChanged = HasFouineConfigChanges(paths)
+			}
+		}
+	}
 	return &gateContext{
-		snapshot:       snapshot,
-		targetSnapshot: targetSnapshot,
-		prRef:          ref,
-		targetRef:      targetRef,
-		repo:           repo,
-		provider:       provider,
-		owner:          owner,
-		name:           name,
-		orgSlug:        orgSlug,
-		claimsVerified: claimsVerified,
+		snapshot:            snapshot,
+		targetSnapshot:      targetSnapshot,
+		prRef:               ref,
+		targetRef:           targetRef,
+		repo:                repo,
+		provider:            provider,
+		owner:               owner,
+		name:                name,
+		orgSlug:             orgSlug,
+		claimsVerified:      claimsVerified,
+		fouineConfigChanged: fouineConfigChanged,
 	}, true
 }
 
@@ -1276,6 +1319,11 @@ func (a *GatePublisher) evaluateGate(ctx context.Context, annotation *gateContex
 		return nil, nil, false
 	}
 	a.applyCoverageCheck(ctx, annotation, gateResult)
+	if annotation.incompleteRequired {
+		gateResult.Reasons = append(gateResult.Reasons, "Required CI analysis missing or timed out")
+		gateResult.Passed = false
+		gateResult.Configured = true
+	}
 	return gateResult, deltaResult, true
 }
 
@@ -1792,11 +1840,14 @@ func (a *GatePublisherStoreAdapter) GetSnapshotByID(ctx context.Context, id uuid
 		return dbgen.Snapshot{}, err
 	}
 	return dbgen.Snapshot{
-		ID:        snapshot.ID,
-		RefID:     snapshot.RefID,
-		CommitSha: snapshot.CommitSHA,
-		Status:    snapshot.Status,
-		CreatedAt: snapshot.CreatedAt,
+		ID:              snapshot.ID,
+		RefID:           snapshot.RefID,
+		CommitSha:       snapshot.CommitSHA,
+		Status:          snapshot.Status,
+		ReceivedUploads: int32(snapshot.ReceivedUploads),
+		RunID:           stringToNull(snapshot.RunID),
+		RunAttempt:      stringToNull(snapshot.RunAttempt),
+		CreatedAt:       snapshot.CreatedAt,
 	}, nil
 }
 
@@ -1842,12 +1893,35 @@ func (a *GatePublisherStoreAdapter) GetLatestSnapshotByRef(ctx context.Context, 
 		return dbgen.Snapshot{}, err
 	}
 	return dbgen.Snapshot{
-		ID:        snapshot.ID,
-		RefID:     snapshot.RefID,
-		CommitSha: snapshot.CommitSHA,
-		Status:    snapshot.Status,
-		CreatedAt: snapshot.CreatedAt,
+		ID:              snapshot.ID,
+		RefID:           snapshot.RefID,
+		CommitSha:       snapshot.CommitSHA,
+		Status:          snapshot.Status,
+		ReceivedUploads: int32(snapshot.ReceivedUploads),
+		RunID:           stringToNull(snapshot.RunID),
+		RunAttempt:      stringToNull(snapshot.RunAttempt),
+		CreatedAt:       snapshot.CreatedAt,
 	}, nil
+}
+
+func (a *GatePublisherStoreAdapter) GetRepoSASTPolicy(ctx context.Context, repoID uuid.UUID) (store.RepoSASTPolicy, error) {
+	return a.queries.GetRepoSASTPolicy(ctx, repoID)
+}
+
+func (a *GatePublisherStoreAdapter) RepoHasPRUploadActivity(ctx context.Context, repoID uuid.UUID) (bool, error) {
+	return a.queries.RepoHasPRUploadActivity(ctx, repoID)
+}
+
+func (a *GatePublisherStoreAdapter) GetPRGateState(ctx context.Context, repoID uuid.UUID, refName string) (*store.PRGateState, error) {
+	return a.queries.GetPRGateState(ctx, repoID, refName)
+}
+
+func (a *GatePublisherStoreAdapter) UpsertPRGateState(ctx context.Context, st store.PRGateState) (*store.PRGateState, error) {
+	return a.queries.UpsertPRGateState(ctx, st)
+}
+
+func (a *GatePublisherStoreAdapter) ListProducerRunSourceMeta(ctx context.Context, snapshotID uuid.UUID) (map[string]store.ProducerRunSourceMeta, error) {
+	return a.queries.ListProducerRunSourceMeta(ctx, snapshotID)
 }
 
 func (a *GatePublisherStoreAdapter) GetOrgSlug(ctx context.Context, orgID uuid.UUID) (string, error) {

@@ -95,9 +95,28 @@ spec:
               value: {{ .Values.hibou.worker.background.stalePending | quote }}
             - name: HIBOU_BACKGROUND_SECRET_SCAN_ENABLED
               value: {{ .Values.hibou.worker.background.secretScan | quote }}
+            - name: HIBOU_BACKGROUND_FOUINE_SCAN_ENABLED
+              value: {{ .Values.hibou.worker.background.fouineScan | quote }}
             {{- /* Always set, so a configmap value meant for the API pod cannot point the worker at a path that is not mounted here. */}}
             - name: HIBOU_SECRET_SCAN_TEMP_DIR
               value: {{ if .Values.hibou.worker.scratch.enabled }}{{ .Values.hibou.worker.scratch.mountPath | quote }}{{ else }}""{{ end }}
+            {{- if .Values.hibou.worker.scratch.enabled }}
+            {{- $scratchBytes := include "hibou.quantityBytes" .Values.hibou.worker.scratch.sizeLimit }}
+            {{- if $scratchBytes }}
+            - name: HIBOU_WORKER_SCRATCH_BYTES
+              value: {{ $scratchBytes | quote }}
+            {{- end }}
+            {{- end }}
+            {{- /* Always set, so a configmap value cannot enable the mirror cache on an unmounted path. */}}
+            {{- if and .Values.hibou.worker.gitMirror.enabled (not .Values.hibou.worker.scratch.enabled) }}
+            {{- fail "hibou.worker.gitMirror.enabled requires hibou.worker.scratch.enabled" }}
+            {{- end }}
+            - name: HIBOU_GIT_MIRROR_DIR
+              value: {{ if .Values.hibou.worker.gitMirror.enabled }}{{ printf "%s/gitmirror" (trimSuffix "/" .Values.hibou.worker.scratch.mountPath) | quote }}{{ else }}""{{ end }}
+            {{- if and .Values.hibou.worker.gitMirror.enabled (gt (int64 .Values.hibou.worker.gitMirror.maxBytes) 0) }}
+            - name: HIBOU_GIT_MIRROR_MAX_BYTES
+              value: {{ .Values.hibou.worker.gitMirror.maxBytes | int64 | toString | quote }}
+            {{- end }}
             {{- if .Values.hibou.worker.scratch.enabled }}
             {{- /* Read-only rootfs: /tmp is not writable; git and kingfisher both honor TMPDIR. */}}
             - name: TMPDIR

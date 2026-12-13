@@ -18,11 +18,13 @@ import (
 	"github.com/hibouhq/hibou/internal/audit"
 	"github.com/hibouhq/hibou/internal/config"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/gitmirror"
 	"github.com/hibouhq/hibou/internal/metrics"
 	"github.com/hibouhq/hibou/internal/secretscan"
 	"github.com/hibouhq/hibou/internal/store"
 	"github.com/hibouhq/hibou/internal/version"
 	"github.com/hibouhq/hibou/internal/worker"
+	"github.com/hibouhq/hibou/internal/workerbudget"
 )
 
 const (
@@ -152,15 +154,37 @@ func (s *Server) startNextSecretScanJob(ctx context.Context) (bool, error) {
 	}
 	releaseOverall := func() { <-s.secretScanSlots }
 
+	releaseBudget, err := s.reserveWorkerBudget(secretScanBudgetRequest())
 	maxAttempts := int32(s.cfg.SecretScan.MaxAttempts) // #nosec G115 -- validated 1..100 at config load
+	if errors.Is(err, workerbudget.ErrNoCapacity) {
+		releaseOverall()
+		return false, nil
+	}
+	if errors.Is(err, workerbudget.ErrTooLarge) {
+		job, claimErr := s.queries.ClaimNextSecretScanJob(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts)
+		releaseOverall()
+		if claimErr != nil || job == nil {
+			return false, claimErr
+		}
+		_, _ = s.queries.FailSecretScanJob(ctx, job.ID, s.artifactWorkerID, err.Error(), true)
+		return false, err
+	}
+	if err != nil {
+		releaseOverall()
+		return false, err
+	}
+
 	if s.secretScanInteractiveSlots == nil && s.secretScanBulkSlots == nil {
 		job, err := s.queries.ClaimNextSecretScanJob(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts)
 		if err != nil || job == nil {
+			releaseBudget()
 			releaseOverall()
 			return false, err
 		}
+		metrics.WorkerQueueWait.WithLabelValues("secret_scan", job.Mode).Observe(time.Since(job.CreatedAt).Seconds())
 		go func() {
 			defer releaseOverall()
+			defer releaseBudget()
 			s.processClaimedSecretScanJob(ctx, job)
 		}()
 		return true, nil
@@ -172,12 +196,15 @@ func (s *Server) startNextSecretScanJob(ctx context.Context) (bool, error) {
 			job, err := s.queries.ClaimNextSecretScanJobForMode(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts, store.SecretScanModeIncremental)
 			if err != nil {
 				<-s.secretScanInteractiveSlots
+				releaseBudget()
 				releaseOverall()
 				return false, err
 			}
 			if job != nil {
+				metrics.WorkerQueueWait.WithLabelValues("secret_scan", job.Mode).Observe(time.Since(job.CreatedAt).Seconds())
 				go func() {
 					defer releaseOverall()
+					defer releaseBudget()
 					defer func() { <-s.secretScanInteractiveSlots }()
 					s.processClaimedSecretScanJob(ctx, job)
 				}()
@@ -194,12 +221,15 @@ func (s *Server) startNextSecretScanJob(ctx context.Context) (bool, error) {
 			job, err := s.queries.ClaimNextSecretScanJobForMode(ctx, s.artifactWorkerID, time.Now().Add(s.artifactProcessingLeaseDuration()), maxAttempts, store.SecretScanModeFull)
 			if err != nil {
 				<-s.secretScanBulkSlots
+				releaseBudget()
 				releaseOverall()
 				return false, err
 			}
 			if job != nil {
+				metrics.WorkerQueueWait.WithLabelValues("secret_scan", job.Mode).Observe(time.Since(job.CreatedAt).Seconds())
 				go func() {
 					defer releaseOverall()
+					defer releaseBudget()
 					defer func() { <-s.secretScanBulkSlots }()
 					s.processClaimedSecretScanJob(ctx, job)
 				}()
@@ -210,6 +240,7 @@ func (s *Server) startNextSecretScanJob(ctx context.Context) (bool, error) {
 		}
 	}
 
+	releaseBudget()
 	releaseOverall()
 	return false, nil
 }
@@ -310,6 +341,21 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 		return err
 	}
 
+	var mirrorCache *gitmirror.Cache
+	var mirrorKey gitmirror.Key
+	if s.gitMirror != nil {
+		if bound, bindErr := s.queries.HasForgeRepositoryBinding(ctx, repo.ID); bindErr == nil && bound {
+			binding, bindErr := s.queries.VerifiedForgeRepositoryTarget(ctx, repo.ID)
+			if bindErr != nil {
+				return fmt.Errorf("verify secret scan repository identity: %w", bindErr)
+			}
+			if strings.TrimSpace(binding.AccountID) != "" && strings.TrimSpace(binding.RepositoryID) != "" {
+				mirrorCache = s.gitMirror
+				mirrorKey = gitMirrorKey(repo, binding)
+			}
+		}
+	}
+
 	branch := strings.TrimPrefix(normalizeStoredRefName(job.RefName), "refs/heads/")
 	incremental := job.Mode == store.SecretScanModeIncremental && job.FromCommit != "" && job.FromCommit != gitZeroSHA
 	var created int
@@ -321,6 +367,8 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 			FromCommit:    job.FromCommit,
 			ToCommit:      job.ToCommit,
 			AuthToken:     token,
+			MirrorCache:   mirrorCache,
+			MirrorKey:     mirrorKey,
 		})
 	} else {
 		// A full job with no commit range on the default branch is a baseline
@@ -341,8 +389,13 @@ func (s *Server) executeSecretScanJob(ctx context.Context, job *store.SecretScan
 			DefaultBranch:   repo.DefaultBranch,
 			AuthToken:       token,
 			AllBranches:     allBranches,
+			MirrorCache:     mirrorCache,
+			MirrorKey:       mirrorKey,
 			LastKnownCommit: snapshot.CommitSHA,
 		})
+	}
+	if mirrorCache != nil {
+		s.trimGitMirror(ctx)
 	}
 	s.recordSecretScanRun(ctx, snapshot.ID, job, incremental, created, err)
 	s.reconcileFindingPresenceLate(ctx, snapshot.ID)

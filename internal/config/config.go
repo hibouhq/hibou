@@ -88,6 +88,8 @@ type Config struct {
 	DepsDev                      DepsDevConfig
 	OpenSSF                      OpenSSFConfig
 	DepInventory                 DepInventoryConfig
+	GitMirror                    GitMirrorConfig
+	FouineScan                   FouineScanConfig
 	Worker                       WorkerConfig
 	SecretScan                   SecretScanConfig
 	// ScannerDistribution controls where CI fetches bundled scanners from
@@ -165,6 +167,9 @@ type BackgroundConfig struct {
 	// repositories, so a single-replica install must opt in knowingly rather
 	// than discover clone load on its API pod after an upgrade.
 	SecretScanEnabled bool
+	// FouineScanEnabled defaults to false for the same reason: the worker
+	// clones into scratch and runs the fouine subprocess.
+	FouineScanEnabled bool
 }
 
 type AdvisoryScanConfig struct {
@@ -263,6 +268,35 @@ type DepInventoryConfig struct {
 	PollInterval   time.Duration
 }
 
+// GitMirrorConfig enables the shared per-pod mirror cache (ADR-066). An
+// empty Dir keeps every consumer on its original disposable clone path.
+type GitMirrorConfig struct {
+	// Dir must be an absolute, worker-private path on a local filesystem.
+	Dir string
+	// MaxBytes caps idle mirror bytes; LRU entries above it are evicted
+	// after each use. Active checkouts are budgeted separately.
+	MaxBytes int64
+	// PinMaxAge expires refs/hibou/commits/* pins older than this before
+	// running git gc --auto.
+	PinMaxAge time.Duration
+}
+
+// FouineScanConfig configures server-side Fouine SAST/IaC execution (ADR-066).
+type FouineScanConfig struct {
+	BinaryPath       string
+	RulePackPath     string
+	TempDir          string
+	MaxConcurrency   int
+	Timeout          time.Duration
+	MaxAttempts      int
+	PollInterval     time.Duration
+	MaxMemory        string
+	Jobs             int
+	MaxCheckoutBytes int64
+	MaxFiles         int
+	MaxFileBytes     int64
+}
+
 // KEVSourceConfig is one catalog's switch and mirror override.
 type KEVSourceConfig struct {
 	// Enabled defaults to true.
@@ -275,6 +309,11 @@ type KEVSourceConfig struct {
 type WorkerConfig struct {
 	LeaseDuration     time.Duration
 	HeartbeatInterval time.Duration
+	// ScratchBytes, MaxMilliCPU and MaxMemBytes bound pod-wide background
+	// job reservations (ADR-066). Zero leaves that dimension unbudgeted.
+	ScratchBytes int64
+	MaxMilliCPU  int64
+	MaxMemBytes  int64
 }
 
 type ArtifactS3Config struct {
@@ -468,6 +507,20 @@ func Load() (Config, error) {
 	v.SetDefault("dep_inventory.timeout", "5m")
 	v.SetDefault("dep_inventory.max_attempts", 3)
 	v.SetDefault("dep_inventory.poll_interval", "15s")
+	v.SetDefault("git_mirror.dir", "")
+	v.SetDefault("git_mirror.pin_max_age", "168h")
+	v.SetDefault("fouine_scan.binary_path", "/usr/local/bin/fouine")
+	v.SetDefault("fouine_scan.rule_pack_path", "/usr/local/share/fouine/fouine-rules.rpack")
+	v.SetDefault("fouine_scan.temp_dir", "")
+	v.SetDefault("fouine_scan.max_concurrency", 1)
+	v.SetDefault("fouine_scan.timeout", "5m")
+	v.SetDefault("fouine_scan.max_attempts", 3)
+	v.SetDefault("fouine_scan.poll_interval", "15s")
+	v.SetDefault("fouine_scan.max_memory", "1GiB")
+	v.SetDefault("fouine_scan.jobs", 2)
+	v.SetDefault("fouine_scan.max_checkout_bytes", int64(256<<20))
+	v.SetDefault("fouine_scan.max_files", 50000)
+	v.SetDefault("fouine_scan.max_file_bytes", int64(2<<20))
 	v.SetDefault("metrics.enabled", true)
 	// A dedicated port keeps /metrics off whatever forwards the application
 	// port; 0 serves it there, which needs metrics.bearer_token outside
@@ -483,9 +536,13 @@ func Load() (Config, error) {
 	v.SetDefault("storage_usage.inventory.max_objects", int64(1000000))
 	v.SetDefault("worker.lease.duration", "5m")
 	v.SetDefault("worker.heartbeat.interval", "100s")
+	v.SetDefault("worker.scratch_bytes", int64(0))
+	v.SetDefault("worker.max_milli_cpu", int64(0))
+	v.SetDefault("worker.max_mem_bytes", int64(0))
 	v.SetDefault("retention.preset", "envelope")
 	v.SetDefault("retention.auto_purge", false)
 	v.SetDefault("background.secret_scan.enabled", false)
+	v.SetDefault("background.fouine_scan.enabled", false)
 	v.SetDefault("scanner_distribution.mode", scancatalog.ModeUpstream)
 	v.SetDefault("secret_scan.enabled", false)
 	v.SetDefault("secret_scan.providers", []string{})
@@ -642,6 +699,74 @@ func Load() (Config, error) {
 	if depInventoryMaxAttempts < 1 || depInventoryMaxAttempts > 100 {
 		return Config{}, errors.New("parsing dep_inventory.max_attempts: must be between 1 and 100")
 	}
+	workerScratchBytes := v.GetInt64("worker.scratch_bytes")
+	if workerScratchBytes < 0 {
+		return Config{}, errors.New("parsing worker.scratch_bytes: must be non-negative")
+	}
+	workerMaxMilliCPU := v.GetInt64("worker.max_milli_cpu")
+	if workerMaxMilliCPU < 0 {
+		return Config{}, errors.New("parsing worker.max_milli_cpu: must be non-negative")
+	}
+	workerMaxMemBytes := v.GetInt64("worker.max_mem_bytes")
+	if workerMaxMemBytes < 0 {
+		return Config{}, errors.New("parsing worker.max_mem_bytes: must be non-negative")
+	}
+	pinMaxAge, err := time.ParseDuration(v.GetString("git_mirror.pin_max_age"))
+	if err != nil || pinMaxAge <= 0 {
+		return Config{}, errors.New("parsing git_mirror.pin_max_age: must be a positive duration")
+	}
+	_, maxBytesEnvSet := os.LookupEnv("HIBOU_GIT_MIRROR_MAX_BYTES")
+	mirrorMaxBytes := int64(5 << 30)
+	if v.IsSet("git_mirror.max_bytes") || maxBytesEnvSet {
+		mirrorMaxBytes = v.GetInt64("git_mirror.max_bytes")
+	} else if workerScratchBytes > 0 {
+		mirrorMaxBytes = (workerScratchBytes * 75) / 100
+	}
+	gitMirror := GitMirrorConfig{
+		Dir:       strings.TrimSpace(v.GetString("git_mirror.dir")),
+		MaxBytes:  mirrorMaxBytes,
+		PinMaxAge: pinMaxAge,
+	}
+	if gitMirror.Dir != "" {
+		if !strings.HasPrefix(gitMirror.Dir, "/") {
+			return Config{}, errors.New("parsing git_mirror.dir: must be an absolute path")
+		}
+		if gitMirror.MaxBytes <= 0 {
+			return Config{}, errors.New("parsing git_mirror.max_bytes: must be positive when git_mirror.dir is set")
+		}
+	}
+	fouineTimeout, err := time.ParseDuration(v.GetString("fouine_scan.timeout"))
+	if err != nil || fouineTimeout <= 0 {
+		return Config{}, errors.New("parsing fouine_scan.timeout: must be a positive duration")
+	}
+	fouinePollInterval, err := time.ParseDuration(v.GetString("fouine_scan.poll_interval"))
+	if err != nil || fouinePollInterval <= 0 {
+		return Config{}, errors.New("parsing fouine_scan.poll_interval: must be a positive duration")
+	}
+	fouineMaxConcurrency := v.GetInt("fouine_scan.max_concurrency")
+	if fouineMaxConcurrency < 1 {
+		return Config{}, errors.New("parsing fouine_scan.max_concurrency: must be at least 1")
+	}
+	fouineMaxAttempts := v.GetInt("fouine_scan.max_attempts")
+	if fouineMaxAttempts < 1 || fouineMaxAttempts > 100 {
+		return Config{}, errors.New("parsing fouine_scan.max_attempts: must be between 1 and 100")
+	}
+	fouineJobs := v.GetInt("fouine_scan.jobs")
+	if fouineJobs < 1 {
+		fouineJobs = 1
+	}
+	fouineMaxCheckoutBytes := v.GetInt64("fouine_scan.max_checkout_bytes")
+	if fouineMaxCheckoutBytes <= 0 {
+		return Config{}, errors.New("parsing fouine_scan.max_checkout_bytes: must be positive")
+	}
+	fouineMaxFiles := v.GetInt("fouine_scan.max_files")
+	if fouineMaxFiles <= 0 {
+		return Config{}, errors.New("parsing fouine_scan.max_files: must be positive")
+	}
+	fouineMaxFileBytes := v.GetInt64("fouine_scan.max_file_bytes")
+	if fouineMaxFileBytes <= 0 {
+		return Config{}, errors.New("parsing fouine_scan.max_file_bytes: must be positive")
+	}
 	retentionPolicy, err := loadRetentionPolicy(v)
 	if err != nil {
 		return Config{}, fmt.Errorf("parsing retention policy: %w", err)
@@ -714,6 +839,7 @@ func Load() (Config, error) {
 			StaleScanEnabled:          v.GetBool("background.stale_scan.enabled"),
 			StalePendingEnabled:       v.GetBool("background.stale_pending.enabled"),
 			SecretScanEnabled:         v.GetBool("background.secret_scan.enabled"),
+			FouineScanEnabled:         v.GetBool("background.fouine_scan.enabled"),
 		},
 		CVEFeed: CVEFeedConfig{
 			Remote:   v.GetString("cve_feed.remote"),
@@ -757,6 +883,9 @@ func Load() (Config, error) {
 		Worker: WorkerConfig{
 			LeaseDuration:     workerLeaseDuration,
 			HeartbeatInterval: workerHeartbeatInterval,
+			ScratchBytes:      workerScratchBytes,
+			MaxMilliCPU:       workerMaxMilliCPU,
+			MaxMemBytes:       workerMaxMemBytes,
 		},
 		SecretScan: SecretScanConfig{
 			Enabled:                   v.GetBool("secret_scan.enabled"),
@@ -782,6 +911,21 @@ func Load() (Config, error) {
 			Timeout:        depInventoryTimeout,
 			MaxAttempts:    depInventoryMaxAttempts,
 			PollInterval:   depInventoryPollInterval,
+		},
+		GitMirror: gitMirror,
+		FouineScan: FouineScanConfig{
+			BinaryPath:       strings.TrimSpace(v.GetString("fouine_scan.binary_path")),
+			RulePackPath:     strings.TrimSpace(v.GetString("fouine_scan.rule_pack_path")),
+			TempDir:          strings.TrimSpace(v.GetString("fouine_scan.temp_dir")),
+			MaxConcurrency:   fouineMaxConcurrency,
+			Timeout:          fouineTimeout,
+			MaxAttempts:      fouineMaxAttempts,
+			PollInterval:     fouinePollInterval,
+			MaxMemory:        strings.TrimSpace(v.GetString("fouine_scan.max_memory")),
+			Jobs:             fouineJobs,
+			MaxCheckoutBytes: fouineMaxCheckoutBytes,
+			MaxFiles:         fouineMaxFiles,
+			MaxFileBytes:     fouineMaxFileBytes,
 		},
 		Metrics:      metricsCfg,
 		StorageUsage: storageUsage,

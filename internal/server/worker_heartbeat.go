@@ -71,6 +71,9 @@ func (s *Server) activeJobCount() int32 {
 	if s.depExtractionSlots != nil {
 		count += len(s.depExtractionSlots)
 	}
+	if s.fouineScanSlots != nil {
+		count += len(s.fouineScanSlots)
+	}
 
 	return int32(count) // #nosec G115 -- bounded by per-replica concurrency slots
 }

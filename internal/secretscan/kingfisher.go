@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/rs/zerolog"
+
+	"github.com/hibouhq/hibou/internal/gitmirror"
 )
 
 const defaultRuleCacheDir = "/var/cache/kingfisher"
@@ -86,62 +88,74 @@ func (p *KingfisherProvider) Capabilities() ProviderCapabilities {
 }
 
 func (p *KingfisherProvider) ScanRepo(ctx context.Context, opts ScanRepoOptions) ([]SecretFinding, error) {
-	mirrorDir, home, unlock, err := ensureBareMirror(ctx, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-
-	args := p.baseScanArgs(p.opts.Jobs)
-	args = append(args, "--git-history", "full", "--no-binary")
-
+	var prepare func(context.Context, string, string) error
 	if !opts.AllBranches && strings.TrimSpace(opts.Branch) != "" {
-		target, err := resolveBranchScanTarget(ctx, mirrorDir, home, opts)
-		if err != nil {
-			return nil, err
-		}
-		args = append(args, "--branch", target.Rev)
-		if target.Base != "" {
-			args = append(args, "--since-commit", target.Base)
+		prepare = func(ctx context.Context, mirrorDir, home string) error {
+			_, err := resolveBranchScanTarget(ctx, mirrorDir, home, opts)
+			return err
 		}
 	}
+	var out []SecretFinding
+	err := withRepoMirror(ctx, opts.MirrorCache, opts.MirrorKey, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken, prepare,
+		func(ctx context.Context, mirrorDir, home string) error {
+			args := p.baseScanArgs(p.opts.Jobs)
+			args = append(args, "--git-history", "full", "--no-binary")
 
-	return p.runScan(ctx, home, mirrorDir, args)
+			if !opts.AllBranches && strings.TrimSpace(opts.Branch) != "" {
+				target, err := resolveBranchScanTarget(ctx, mirrorDir, home, opts)
+				if err != nil {
+					return err
+				}
+				args = append(args, "--branch", target.Rev)
+				if target.Base != "" {
+					args = append(args, "--since-commit", target.Base)
+				}
+			}
+
+			var err error
+			out, err = p.runScan(ctx, home, mirrorDir, args)
+			return err
+		})
+	return out, err
 }
 
 func (p *KingfisherProvider) ScanDiff(ctx context.Context, opts ScanDiffOptions) ([]SecretFinding, error) {
 	if err := validateCommitRange(opts.FromCommit, opts.ToCommit); err != nil {
 		return nil, err
 	}
-	mirrorDir, home, unlock, err := ensureBareMirror(ctx, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken)
-	if err != nil {
-		return nil, err
+	prepare := func(ctx context.Context, mirrorDir, home string) error {
+		return prepareMirrorDiffCommits(ctx, mirrorDir, home, opts)
 	}
-	defer unlock()
-
-	if err := prepareMirrorDiffCommits(ctx, mirrorDir, home, opts); err != nil {
-		return nil, err
-	}
-
-	args := p.baseScanArgs(p.opts.Jobs)
-	args = append(args, "--git-history", "full", "--no-binary")
-	if toCommit := strings.TrimSpace(opts.ToCommit); toCommit != "" {
-		args = append(args, "--branch", toCommit)
-	} else if strings.TrimSpace(opts.Branch) != "" {
-		branch := strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
-		if err := ensureMirrorBranchPresent(ctx, mirrorDir, home, branch); err != nil {
-			if errors.Is(err, errMirrorBranchAbsent) {
-				return nil, fmt.Errorf("%w: %s (no target commit recorded)", ErrBranchNotFound, truncateText(branch, 200))
+	var out []SecretFinding
+	err := withRepoMirror(ctx, opts.MirrorCache, opts.MirrorKey, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken, prepare,
+		func(ctx context.Context, mirrorDir, home string) error {
+			if err := prepareMirrorDiffCommits(ctx, mirrorDir, home, opts); err != nil {
+				return err
 			}
-			return nil, err
-		}
-		args = append(args, "--branch", "refs/heads/"+branch)
-	}
-	if strings.TrimSpace(opts.FromCommit) != "" {
-		args = append(args, "--since-commit", strings.TrimSpace(opts.FromCommit))
-	}
 
-	return p.runScan(ctx, home, mirrorDir, args)
+			args := p.baseScanArgs(p.opts.Jobs)
+			args = append(args, "--git-history", "full", "--no-binary")
+			if toCommit := strings.TrimSpace(opts.ToCommit); toCommit != "" {
+				args = append(args, "--branch", toCommit)
+			} else if strings.TrimSpace(opts.Branch) != "" {
+				branch := strings.TrimPrefix(strings.TrimSpace(opts.Branch), "refs/heads/")
+				if err := ensureMirrorBranchPresent(ctx, mirrorDir, home, branch); err != nil {
+					if errors.Is(err, errMirrorBranchAbsent) {
+						return fmt.Errorf("%w: %s (no target commit recorded)", ErrBranchNotFound, truncateText(branch, 200))
+					}
+					return err
+				}
+				args = append(args, "--branch", "refs/heads/"+branch)
+			}
+			if strings.TrimSpace(opts.FromCommit) != "" {
+				args = append(args, "--since-commit", strings.TrimSpace(opts.FromCommit))
+			}
+
+			var err error
+			out, err = p.runScan(ctx, home, mirrorDir, args)
+			return err
+		})
+	return out, err
 }
 
 func (p *KingfisherProvider) ScanFilesystem(ctx context.Context, dir string) ([]SecretFinding, error) {
@@ -236,14 +250,16 @@ func (p *KingfisherProvider) runScan(ctx context.Context, home, target string, b
 var ErrSecretNotFoundInBlob = errors.New("matching secret not found in commit blob")
 
 type ExtractSecretOptions struct {
-	TempDir    string
-	RepoKey    string
-	CloneURL   string
-	AuthToken  string
-	CommitSHA  string
-	FilePath   string
-	RuleID     string
-	SecretHash string
+	TempDir     string
+	RepoKey     string
+	CloneURL    string
+	AuthToken   string
+	MirrorCache *gitmirror.Cache
+	MirrorKey   gitmirror.Key
+	CommitSHA   string
+	FilePath    string
+	RuleID      string
+	SecretHash  string
 }
 
 // ExtractSecretAtCommit ephemerally reads the file blob at CommitSHA from a
@@ -253,20 +269,20 @@ func (p *KingfisherProvider) ExtractSecretAtCommit(ctx context.Context, opts Ext
 	if strings.TrimSpace(opts.CommitSHA) == "" || strings.TrimSpace(opts.FilePath) == "" || strings.TrimSpace(opts.SecretHash) == "" {
 		return "", errors.New("commit_sha, file_path, and secret_hash are required for ephemeral secret extraction")
 	}
-	mirrorDir, home, unlock, err := ensureBareMirror(ctx, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-
 	commitSHA := strings.TrimSpace(opts.CommitSHA)
+	var prepare func(context.Context, string, string) error
 	if validCommitSHA(commitSHA) && strings.TrimSpace(opts.CloneURL) != "" {
-		if err := fetchMirrorCommit(ctx, mirrorDir, home, opts.CloneURL, opts.AuthToken, commitSHA); err != nil {
-			return "", err
+		prepare = func(ctx context.Context, mirrorDir, home string) error {
+			return fetchMirrorCommit(ctx, mirrorDir, home, opts.CloneURL, opts.AuthToken, commitSHA)
 		}
 	}
-
-	blob, err := ExtractBlobAtCommit(ctx, mirrorDir, home, commitSHA, opts.FilePath)
+	var blob []byte
+	err := withRepoMirror(ctx, opts.MirrorCache, opts.MirrorKey, opts.TempDir, opts.RepoKey, opts.CloneURL, opts.AuthToken, prepare,
+		func(ctx context.Context, mirrorDir, home string) error {
+			var err error
+			blob, err = ExtractBlobAtCommit(ctx, mirrorDir, home, commitSHA, opts.FilePath)
+			return err
+		})
 	if err != nil {
 		return "", err
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -661,8 +662,31 @@ func (s *Server) ingestSARIFArtifact(ctx context.Context, queries *store.Queries
 	if err != nil {
 		return fmt.Errorf("ingest sarif findings %s: %w", artifact.artifact.ID, err)
 	}
-	if err := queries.ReplaceArtifactProducerRuns(ctx, snapshot.ID, artifact.artifact.ID, sarifProducerRuns(doc, artifact.artifact, scopes)); err != nil {
+	runs := sarifProducerRuns(doc, artifact.artifact, scopes)
+	if err := queries.ReplaceArtifactProducerRuns(ctx, snapshot.ID, artifact.artifact.ID, runs); err != nil {
 		return fmt.Errorf("record producer runs %s: %w", artifact.artifact.ID, err)
+	}
+	sourceKind := store.ProducerSourceCI
+	if artifact.artifact.Origin == store.ArtifactOriginServer {
+		sourceKind = store.ProducerSourceWorker
+	}
+	var attemptPtr *int32
+	if snapshot.RunAttempt != nil {
+		if n, parseErr := strconv.ParseInt(strings.TrimSpace(*snapshot.RunAttempt), 10, 32); parseErr == nil {
+			a := int32(n)
+			attemptPtr = &a
+		}
+	}
+	for _, run := range runs {
+		if err := queries.SetProducerRunSourceMetadata(ctx, snapshot.ID, run.Producer, sourceKind, snapshot.RunID, attemptPtr); err != nil {
+			return fmt.Errorf("record producer source metadata %s: %w", artifact.artifact.ID, err)
+		}
+		if sourceKind == store.ProducerSourceCI && run.Outcome == store.ProducerOutcomeCompleted &&
+			(run.Producer == "fouine" || run.Producer == "sast:fouine" || run.Producer == "iac:fouine") {
+			if err := queries.RecordFouineCIActivity(ctx, ref.RepoID, ref.RefType == store.RefTypePullRequest, time.Now()); err != nil {
+				return fmt.Errorf("record fouine ci activity: %w", err)
+			}
+		}
 	}
 	if artifact.artifact.PlanID != nil && artifact.artifact.PlanJobID != nil {
 		if err := queries.BindArtifactToPlanJob(ctx, artifact.artifact.ID, *artifact.artifact.PlanID, *artifact.artifact.PlanJobID); err != nil {
@@ -706,6 +730,10 @@ func sarifProducerRuns(doc *sarif.Document, artifact store.SnapshotArtifact, sco
 		if run.Version != "" {
 			version := run.Version
 			input.Version = &version
+		}
+		if input.ConfigDigest == nil && run.Deterministic && run.EngineBlake3 != "" && run.RulepackBlake3 != "" {
+			digest := "fouine-det:" + run.EngineBlake3 + ":" + run.RulepackBlake3
+			input.ConfigDigest = &digest
 		}
 		if artifact.Scope != nil {
 			input.Scope = *artifact.Scope

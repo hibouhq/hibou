@@ -562,3 +562,20 @@ The MCP listener port, or 0 when MCP is off.
 {{- define "hibou.mcpPort" -}}
 {{- if dig "mcp" "enabled" false .Values.hibou -}}{{ dig "mcp" "port" 8081 .Values.hibou | int }}{{- else -}}0{{- end -}}
 {{- end -}}
+
+{{/*
+Convert a Kubernetes byte quantity (e.g. 10Gi, 512Mi, 1000000) to integer bytes.
+Returns empty string if empty or unsupported.
+*/}}
+{{- define "hibou.quantityBytes" -}}
+{{- $q := toString (. | default "") | trim -}}
+{{- if $q -}}
+{{- $number := regexFind "^[0-9]+(\\.[0-9]+)?" $q -}}
+{{- $unit := trimPrefix $number $q -}}
+{{- $multipliers := dict "" 1.0 "Ki" 1024.0 "Mi" 1048576.0 "Gi" 1073741824.0 "Ti" 1099511627776.0 "k" 1000.0 "K" 1000.0 "M" 1000000.0 "G" 1000000000.0 "T" 1000000000000.0 -}}
+{{- if and $number (hasKey $multipliers $unit) -}}
+{{- mulf ($number | float64) (index $multipliers $unit) | floor | int64 -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+

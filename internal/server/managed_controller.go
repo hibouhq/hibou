@@ -609,7 +609,17 @@ func (s *Server) managedCheckout(ctx context.Context, repo *store.Repository, jo
 			return nil, err
 		}
 	}
-	checkout, err := secretscan.CheckoutManifests(ctx, scratch, cloneURL, job.SourceRef, job.BaseSHA, token, remediation.IsInputPath)
+	var checkout *secretscan.ManifestCheckout
+	if bound, bindErr := s.queries.HasForgeRepositoryBinding(ctx, repo.ID); bindErr == nil && bound {
+		binding, bindErr := s.queries.VerifiedForgeRepositoryTarget(ctx, repo.ID)
+		if bindErr == nil && s.canUseGitMirror(binding, job.BaseSHA) {
+			checkout, err = s.mirrorManagedRepo(ctx, gitMirrorKey(repo, binding), scratch, cloneURL, token, job.BaseSHA, remediation.IsInputPath)
+		} else {
+			checkout, err = secretscan.CheckoutManifests(ctx, scratch, cloneURL, job.SourceRef, job.BaseSHA, token, remediation.IsInputPath)
+		}
+	} else {
+		checkout, err = secretscan.CheckoutManifests(ctx, scratch, cloneURL, job.SourceRef, job.BaseSHA, token, remediation.IsInputPath)
+	}
 	if err != nil {
 		return nil, err
 	}
