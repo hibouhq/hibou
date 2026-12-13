@@ -8,7 +8,7 @@ import (
 	"net/url"
 )
 
-const retiredGateSummary = "PR reporting is not configured for this repository. Dependency monitoring does not require CI uploads. No quality-gate verdict was computed. Configure repository quality gates or a CI upload integration to enable PR reporting."
+const retiredGateSummary = "PR reporting is not configured for this repository. Dependency monitoring does not require CI uploads. No quality-gate verdict was computed. Enable PR checks or configure repository quality gates to enable PR reporting."
 
 // RetirePendingGate completes only existing pending checks from this App.
 // Completed verdicts and checks belonging to other Apps are left untouched.

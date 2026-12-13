@@ -188,6 +188,7 @@ func (PushEvent) EventType() string {
 }
 
 type PullRequestEvent struct {
+	CreatedAt    time.Time
 	Action       string
 	Merged       bool
 	Number       int

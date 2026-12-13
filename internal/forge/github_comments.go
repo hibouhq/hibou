@@ -57,7 +57,7 @@ func (g *GitHub) findMarkedComment(ctx context.Context, owner, repo string, prNu
 		if err != nil {
 			return nil, err
 		}
-		found := commentWithMarker(comments, marker)
+		found := commentWithMarker(comments, marker, g.appID, func(c markedComment) int64 { return c.App.ID })
 		path = nextPagePath(resp)
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()

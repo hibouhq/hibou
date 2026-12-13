@@ -230,6 +230,7 @@ func (g *GitHub) ReadRefs(ctx context.Context, owner, repo string) ([]RefObserva
 }
 
 type githubObservedPR struct {
+	CreatedAt time.Time  `json:"created_at"`
 	Number    int        `json:"number"`
 	Title     string     `json:"title"`
 	State     string     `json:"state"`
@@ -251,7 +252,7 @@ func (p githubObservedPR) observation() PullRequestEvent {
 	if p.State == "closed" {
 		action = "closed"
 	}
-	return PullRequestEvent{Number: p.Number, Title: p.Title, Action: action,
+	return PullRequestEvent{CreatedAt: p.CreatedAt, Number: p.Number, Title: p.Title, Action: action,
 		Merged: p.MergedAt != nil, SourceBranch: p.Head.Ref, TargetBranch: p.Base.Ref,
 		HeadSHA: p.Head.SHA, BaseSHA: p.Base.SHA, UpdatedAt: p.UpdatedAt,
 		ClosedAt: p.ClosedAt, MergedAt: p.MergedAt}

@@ -270,6 +270,7 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 	var repo *store.Repository
 	var pending []store.PendingForgeBuild
 	var runs []forge.WorkflowRun
+	var reportingState store.PRCheckState
 	if job.Kind == "inventory" {
 		reader, ok := provider.(forge.InstallationRepositoryReader)
 		if !ok {
@@ -335,6 +336,12 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 			if !ok {
 				return errors.New("forge lacks pull request reads")
 			}
+			if s.gatePublisher != nil {
+				ctx, reportingState, err = s.gatePublisher.PrepareReporting(ctx, repo.ID)
+				if err != nil {
+					return err
+				}
+			}
 			next.PRs, err = reader.ReadOpenPullRequests(ctx, owner, name)
 			if err != nil {
 				return err
@@ -351,7 +358,7 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 				if ref.RefType != store.RefTypePullRequest || ref.PrState != nil && *ref.PrState != "open" {
 					continue
 				}
-				number, e := strconv.Atoi(strings.TrimPrefix(ref.Name, "refs/pull/"))
+				number, e := strconv.Atoi(strings.TrimPrefix(strings.TrimPrefix(ref.Name, "refs/pull/"), "refs/merge-requests/"))
 				if e != nil {
 					return fmt.Errorf("invalid canonical PR ref %q", ref.Name)
 				}
@@ -456,6 +463,23 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 			next.Note = fmt.Sprintf("Ref reconciliation is paged; %d refs are scheduled for the next cycles", deferred)
 		}
 	case "pull_requests":
+		var admitted map[string]bool
+		if reportingState.EnabledAt != nil {
+			heads, opened := map[string]string{}, map[string]bool{}
+			for _, pr := range next.PRs {
+				if pr.Merged || pr.Action == "closed" {
+					continue
+				}
+				key := forge.PRRefName(provider.ID(), pr.Number)
+				heads[key] = pr.HeadSHA
+				opened[key] = pr.CreatedAt.After(*reportingState.EnabledAt)
+			}
+			admitted, err = q.ObservePRHeads(ctx, repo.ID, reportingState.Generation, heads, opened)
+			if err != nil {
+				return err
+			}
+		}
+		ctx = context.WithValue(ctx, observedPRKey{}, admitted)
 		for i := range next.PRs {
 			pr := next.PRs[i]
 			pr.Repo = forge.Repository{ProviderID: repo.ProviderID, FullName: repo.ProviderID}
@@ -560,11 +584,11 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 		}
 	}
 	if (next.GatePending || job.Kind == "pull_requests") && repo != nil && s.gatePublisher != nil {
-		reporting, err := s.gatePublisher.RepositoryReportingEnabled(ctx, repo.ID)
+		ctx, state, err := s.gatePublisher.PrepareReporting(ctx, repo.ID)
 		if err != nil {
 			return &forgePostCommitError{err}
 		}
-		if !reporting {
+		if state.EnabledAt == nil {
 			if err := s.gatePublisher.RetireUnintegratedChecks(ctx, repo.ID); err != nil {
 				return &forgePostCommitError{err}
 			}
@@ -577,14 +601,8 @@ func (s *Server) reconcileForgeScope(ctx context.Context, job *store.ForgeReconc
 			return nil
 		}
 		started := time.Now().UTC()
-		refs, err := s.allReconciliationRefs(ctx, repo.ID)
-		if err != nil {
-			return err
-		}
-		for _, ref := range refs {
-			if ref.RefType == store.RefTypePullRequest && (ref.PrState == nil || *ref.PrState == "open") {
-				s.gatePublisher.PublishGateForRef(ctx, ref.ID)
-			}
+		if err := s.gatePublisher.RecomputeEligible(ctx, repo.ID, uuid.Nil); err != nil {
+			return &forgePostCommitError{err}
 		}
 		// Clear the durable intent only after the publisher's persisted
 		// acknowledgement. A crash or denied check write retries next cycle.

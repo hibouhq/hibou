@@ -2164,6 +2164,16 @@ type PrCheck struct {
 	ClaimsBaseSha string          `json:"claims_base_sha"`
 }
 
+type PrCheckHead struct {
+	RepoID     uuid.UUID      `json:"repo_id"`
+	RefName    string         `json:"ref_name"`
+	HeadSha    string         `json:"head_sha"`
+	Generation int64          `json:"generation"`
+	Admitted   bool           `json:"admitted"`
+	PendingSha sql.NullString `json:"pending_sha"`
+	SyncedAt   sql.NullTime   `json:"synced_at"`
+}
+
 type PrCheckResolvedFingerprint struct {
 	PrCheckID   uuid.UUID `json:"pr_check_id"`
 	Fingerprint string    `json:"fingerprint"`
@@ -2392,6 +2402,9 @@ type Repository struct {
 	CreatedAt              time.Time     `json:"created_at"`
 	UpdatedAt              time.Time     `json:"updated_at"`
 	RetentionArtifactBytes int64         `json:"retention_artifact_bytes"`
+	PrChecksMode           string        `json:"pr_checks_mode"`
+	PrChecksEnabledAt      sql.NullTime  `json:"pr_checks_enabled_at"`
+	PrChecksGeneration     int64         `json:"pr_checks_generation"`
 }
 
 type Scan struct {

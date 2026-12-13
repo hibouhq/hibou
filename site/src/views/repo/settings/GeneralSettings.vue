@@ -113,6 +113,75 @@
       </div>
     </section>
 
+    <section>
+      <h2 class="border-b border-surface-border pb-2 text-base font-semibold text-white">
+        Pull request checks
+      </h2>
+      <p class="my-2 text-xs text-gray-400">
+        Auto publishes checks only for repository quality gates. Uploads alone never enable reporting.
+        Existing pull requests wait for a new commit or a manual evaluation.
+      </p>
+      <div
+        v-if="checks"
+        class="flex flex-wrap items-center gap-3 text-sm text-gray-200"
+      >
+        <select
+          aria-label="PR checks mode"
+          class="rounded border border-surface-border bg-surface-overlay p-2"
+          :value="checks.lock || checks.pr_checks_mode"
+          :disabled="!isOrgAdmin || syncing || !!checks.lock"
+          @change="updateChecks({ pr_checks_mode: ($event.target as HTMLSelectElement).value })"
+        >
+          <option value="auto">
+            Auto
+          </option>
+          <option value="enabled">
+            Enabled
+          </option>
+          <option value="disabled">
+            Disabled
+          </option>
+        </select>
+        <span v-if="checks.lock">Locked by organization</span>
+        <form
+          v-if="isOrgAdmin && checks.pr_checks_enabled_at && checks.lock !== 'disabled'"
+          class="flex gap-2"
+          @submit.prevent="updateChecks({ number: Number(prNumber) })"
+        >
+          <input
+            v-model="prNumber"
+            required
+            min="1"
+            type="number"
+            aria-label="Pull request number"
+            placeholder="PR number"
+            class="w-32 rounded bg-surface-overlay px-2"
+          >
+          <button
+            type="submit"
+            class="text-accent"
+            :disabled="syncing"
+          >
+            Evaluate PR
+          </button>
+        </form>
+      </div>
+      <p
+        v-if="checksError"
+        role="alert"
+        class="text-xs text-danger"
+      >
+        {{ checksError }}
+      </p>
+      <p
+        v-else-if="checksMessage"
+        role="status"
+        class="text-xs text-gray-400"
+      >
+        {{ checksMessage }}
+      </p>
+    </section>
+
     <!-- Danger zone -->
     <section v-if="isOrgAdmin">
       <h2 class="border-b border-danger/30 pb-2 text-base font-semibold text-danger">
@@ -168,6 +237,36 @@ const repoSlug = computed(() => route.params.repoSlug as string)
 const repo = inject<Ref<Repository | null>>('repo', ref(null))
 const { isOrgAdmin } = useOrgRole()
 const { confirmDialog } = useDialog()
+
+const checks = ref<Awaited<ReturnType<typeof api.repoPRChecks>>['data']>()
+const syncing = ref(false)
+const checksError = ref('')
+const checksMessage = ref('')
+const prNumber = ref('')
+let loadID = 0
+
+async function updateChecks(input?: { pr_checks_mode: string } | { number: number }) {
+  const request = ++loadID
+  syncing.value = true
+  checksError.value = ''
+  checksMessage.value = ''
+  try {
+    const { data } = await api.repoPRChecks(provider.value, slug.value, repoSlug.value, input)
+    if (request !== loadID) return
+    checks.value = data
+    if (input) checksMessage.value = 'number' in input ? 'Evaluation requested.' : 'PR check settings saved.'
+  } catch (error) {
+    if (request === loadID) checksError.value = error instanceof Error ? error.message : 'Failed to load PR checks'
+  } finally {
+    if (request === loadID) syncing.value = false
+  }
+}
+
+watch([provider, slug, repoSlug], () => {
+  checks.value = undefined
+  prNumber.value = ''
+  void updateChecks()
+}, { immediate: true })
 
 const defaultBranch = ref('')
 const saving = ref(false)

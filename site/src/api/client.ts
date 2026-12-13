@@ -3336,6 +3336,14 @@ class ApiClient {
     return this.request<void>(`/orgs/${provider}/${slug}/repos/${repoSlug}/scope-overrides?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 
+  repoPRChecks(provider: string, slug: string, repoSlug: string, input?: { pr_checks_mode: string } | { number: number }) {
+    const backfill = input && 'number' in input
+    return this.request<ApiResponse<{ pr_checks_mode: string; lock?: string; pr_checks_enabled_at: string | null }>>(
+      `/orgs/${provider}/${slug}/repos/${repoSlug}/pr-checks${backfill ? '/backfill' : ''}`,
+      input ? { method: backfill ? 'POST' : 'PUT', body: JSON.stringify(input) } : {},
+    )
+  }
+
   getRepoScannerSettings(provider: string, slug: string, repoSlug: string) {
     return this.request<ApiResponse<{ decisions: ScannerDecision[]; requirements: ScannerRequirement[]; exceptions: CoverageException[] }>>(
       `/orgs/${provider}/${slug}/repos/${repoSlug}/scanner-settings`,

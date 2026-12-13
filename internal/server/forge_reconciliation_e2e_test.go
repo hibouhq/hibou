@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -29,7 +30,15 @@ func TestPollModeUploadThroughPublishedGate(t *testing.T) {
 	}
 	srv.deltaSvc = delta.NewService(delta.NewStoreAdapter(srv.queries), srv.log)
 	srv.gatePublisher = forge.NewGatePublisher(srv.forges, srv.deltaSvc, srv.bus, forge.NewGatePublisherStoreAdapter(srv.queries), nil, nil, "https://private.example", srv.log)
-	remote.prs = []forge.PullRequestEvent{{Number: 42, Action: "opened", HeadSHA: headSHA, BaseSHA: baseSHA, SourceBranch: "feature", TargetBranch: "main"}}
+	// Uploads do not imply consent. Activate against an empty baseline first.
+	if err := srv.queries.SetPRCheckMode(ctx, repo.ID, store.PRCheckState{Mode: "auto"}, "enabled"); err != nil {
+		t.Fatal(err)
+	}
+	_, state, err := srv.gatePublisher.PrepareReporting(ctx, repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote.prs = []forge.PullRequestEvent{{CreatedAt: state.EnabledAt.Add(time.Second), Number: 42, Action: "opened", HeadSHA: headSHA, BaseSHA: baseSHA, SourceBranch: "feature", TargetBranch: "main"}}
 	if err := reconcileTestScope(t, srv, repo, "pull_requests"); err != nil {
 		t.Fatal(err)
 	}

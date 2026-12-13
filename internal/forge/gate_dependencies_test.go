@@ -22,9 +22,9 @@ func TestDependenciesMarkdown(t *testing.T) {
 	body := dependenciesMarkdown(result)
 	for _, want := range []string{
 		"**Dependencies:** 2 added, 1 updated, 1 removed · 1 in cooldown, 1 refused",
-		"⏳ `fresh-thing` 1.0.0 (added) — in cooldown until 2026-10-24",
-		"🚫 `evil-thing` 0.0.1 (added) — flagged as malicious",
-		"✓ `express` 4.18.2 → 4.21.2 (updated) — allowed: fixes CVE-2026-1234 · ⚠ deprecated: use v5",
+		"⏳ `fresh-thing` `1.0.0` (added) — `in cooldown until 2026-10-24`",
+		"🚫 `evil-thing` `0.0.1` (added) — `flagged as malicious`",
+		"✓ `express` `4.18.2 → 4.21.2` (updated) — `allowed: fixes CVE-2026-1234` · ⚠ deprecated upstream",
 		"A cooldown ends on its own",
 	} {
 		if !strings.Contains(body, want) {

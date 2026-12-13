@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -36,6 +38,10 @@ type LiveGateNotifier interface {
 }
 
 type GatePublisher struct {
+	activation       *store.Queries
+	workMu           sync.Mutex
+	work             map[uuid.UUID]context.Context
+	workers          chan struct{}
 	forges           map[string]Provider
 	delta            *delta.Service
 	bus              *events.Bus
@@ -113,15 +119,22 @@ const (
 	enforcementBlocking = "blocking"
 )
 
-func NewGatePublisher(forges map[string]Provider, deltaSvc *delta.Service, bus *events.Bus, store GatePublisherStore, repoConfigLoader RepoConfigLoader, live LiveGateNotifier, baseURL string, log zerolog.Logger) *GatePublisher {
+func NewGatePublisher(forges map[string]Provider, deltaSvc *delta.Service, bus *events.Bus, backend GatePublisherStore, repoConfigLoader RepoConfigLoader, live LiveGateNotifier, baseURL string, log zerolog.Logger) *GatePublisher {
 	if forges == nil {
 		forges = map[string]Provider{}
 	}
+	var queries *store.Queries
+	if adapter, ok := backend.(*GatePublisherStoreAdapter); ok {
+		queries = adapter.queries
+	}
 	return &GatePublisher{
+		activation:       queries,
+		work:             make(map[uuid.UUID]context.Context),
+		workers:          make(chan struct{}, 4),
 		forges:           forges,
 		delta:            deltaSvc,
 		bus:              bus,
-		store:            store,
+		store:            backend,
 		repoConfigLoader: repoConfigLoader,
 		live:             live,
 		baseURL:          strings.TrimRight(baseURL, "/"),
@@ -187,6 +200,15 @@ func (a *GatePublisher) publishForSnapshotID(ctx context.Context, snapshotID uui
 
 	switch ref.RefType {
 	case dbgen.RefTypePullRequest:
+		if a.activation != nil {
+			a.PublishGateForRef(ctx, ref.ID)
+			return
+		}
+		var eligible bool
+		ctx, eligible = a.authorizedHead(ctx, ref)
+		if !eligible {
+			return
+		}
 		if snapshot.Status != dbgen.SnapshotStatusComplete && snapshot.Status != dbgen.SnapshotStatusActive {
 			// Only analyzed snapshots may be gate input — a pending/failed one
 			// evaluates as empty ("0 findings — passed"). Show the waiting
@@ -315,6 +337,12 @@ func gatePendingStatus() gateStatus {
 }
 
 func (a *GatePublisher) recomputeOpenPRsForTargetRef(ctx context.Context, repoID, targetRefID uuid.UUID) {
+	if a.activation != nil {
+		if err := a.RecomputeEligible(ctx, repoID, targetRefID); err != nil {
+			a.log.Error().Err(err).Msg("recompute admitted PRs")
+		}
+		return
+	}
 	refs, err := a.store.ListOpenPRRefs(ctx, repoID)
 	if err != nil {
 		a.log.Error().Err(err).Str("repo_id", repoID.String()).Msg("list open PR refs for base-branch recompute")
@@ -363,6 +391,12 @@ func (a *GatePublisher) handleRecomputeRequested(ctx context.Context, payload an
 }
 
 func (a *GatePublisher) recomputeOpenPRsForRepo(ctx context.Context, repoID uuid.UUID) {
+	if a.activation != nil {
+		if err := a.RecomputeEligible(ctx, repoID, uuid.Nil); err != nil {
+			a.log.Error().Err(err).Msg("recompute admitted PRs")
+		}
+		return
+	}
 	refs, err := a.store.ListOpenPRRefs(ctx, repoID)
 	if err != nil {
 		a.log.Error().Err(err).Str("repo_id", repoID.String()).Msg("list open PR refs for gate recompute")
@@ -382,12 +416,52 @@ func (a *GatePublisher) PublishGateForRef(ctx context.Context, refID uuid.UUID) 
 	if a == nil || a.store == nil || a.delta == nil || refID == uuid.Nil {
 		return
 	}
+	if a.activation == nil {
+		a.evaluateRef(ctx, refID)
+		return
+	}
+	// A ref identifies one repository and PR. Always reload its current
+	// head, collapsing concurrent requests into one trailing evaluation.
+	a.workMu.Lock()
+	if _, running := a.work[refID]; running {
+		a.work[refID] = context.WithoutCancel(ctx)
+		a.workMu.Unlock()
+		return
+	}
+	a.work[refID] = nil
+	a.workMu.Unlock()
+	for {
+		select {
+		case a.workers <- struct{}{}:
+			a.evaluateRef(ctx, refID)
+			<-a.workers
+		case <-ctx.Done():
+		}
+		a.workMu.Lock()
+		ctx = a.work[refID]
+		if ctx == nil {
+			delete(a.work, refID)
+		} else {
+			a.work[refID] = nil
+		}
+		a.workMu.Unlock()
+		if ctx == nil {
+			return
+		}
+	}
+}
+
+func (a *GatePublisher) evaluateRef(ctx context.Context, refID uuid.UUID) {
 	ref, err := a.store.GetRefByID(ctx, refID)
 	if err != nil {
 		a.log.Error().Err(err).Str("ref_id", refID.String()).Msg("load ref for gate recompute")
 		return
 	}
 	if ref.ID == uuid.Nil || ref.RefType != dbgen.RefTypePullRequest {
+		return
+	}
+	ctx, eligible := a.authorizedHead(ctx, ref)
+	if !eligible {
 		return
 	}
 	snapshot, err := a.store.GetLatestSnapshotByRef(ctx, ref.ID)
@@ -586,7 +660,6 @@ func (a *GatePublisher) evaluateAndPublish(ctx context.Context, annotation *gate
 	enforcement := a.loadEnforcementMode(ctx, annotation)
 	status := gateForgeStatus(gateResult, deltaResult, enforcement)
 	a.publishGate(ctx, annotation, gateResult, deltaResult, status)
-	a.upsertGateComment(ctx, annotation, gateResult, deltaResult, status)
 	a.publishGateEvent(ctx, status.eventType, annotation.repo, annotation.snapshot, gateResult)
 	a.broadcastGateUpdate(ctx, annotation, gateResult, status)
 }
@@ -649,19 +722,24 @@ type CommentProvider interface {
 	UpsertPRComment(ctx context.Context, owner, repo string, prNumber int, marker, body string) error
 }
 
-func (a *GatePublisher) upsertGateComment(ctx context.Context, annotation *gateContext, gateResult *delta.GateResult, deltaResult *delta.DeltaResult, status gateStatus) {
+func (a *GatePublisher) upsertGateComment(ctx context.Context, annotation *gateContext, gateResult *delta.GateResult, deltaResult *delta.DeltaResult, status gateStatus) error {
 	provider, ok := annotation.provider.(CommentProvider)
 	if !ok || !provider.SupportsPRComments() {
-		return
+		return nil
 	}
 	prNumber, err := strconv.Atoi(prNumberFromRefName(annotation.prRef.Name))
 	if err != nil {
-		return
+		return nil
+	}
+	if !a.currentHead(ctx, annotation.prRef, annotation.snapshot.CommitSha) {
+		return nil
 	}
 	body := a.buildGateCommentBody(annotation, gateResult, deltaResult, status)
 	if err := provider.UpsertPRComment(ctx, annotation.owner, annotation.name, prNumber, gateCommentMarker, body); err != nil {
 		a.log.Warn().Err(err).Str("repo_id", annotation.repo.ID.String()).Msg("upsert PR quality-gate comment")
+		return err
 	}
+	return nil
 }
 
 // malwareFindings returns the PR's new findings that are known-malicious
@@ -693,7 +771,7 @@ func malwareAlertMarkdown(malware []store.Vulnerability) string {
 	b.WriteString("> This pull request introduces known-malicious packages. **Do not merge.** Remove these packages entirely — do not upgrade them, and rotate any credentials exposed to environments where they were installed.\n")
 	b.WriteString(">\n> | Package | Advisory | Severity |\n> | --- | --- | --- |\n")
 	for _, finding := range malware {
-		fmt.Fprintf(&b, "> | `%s` | %s | %s |\n", componentLabel(finding), advisoryMarkdownLink(finding.PrimaryIdentifierValue), string(finding.Severity))
+		fmt.Fprintf(&b, "> | %s | %s | %s |\n", safeInlineCode(componentLabel(finding)), advisoryMarkdownLink(finding.PrimaryIdentifierValue), string(finding.Severity))
 	}
 	return b.String()
 }
@@ -717,6 +795,11 @@ func advisoryMarkdownLink(identifier string) string {
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" {
 		return "—"
+	}
+	if strings.IndexFunc(identifier, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+	}) >= 0 {
+		return safeInlineCode(identifier)
 	}
 	upper := strings.ToUpper(identifier)
 	switch {
@@ -785,7 +868,7 @@ func (a *GatePublisher) buildGateCommentBody(annotation *gateContext, gateResult
 	if len(reasons) > 0 {
 		b.WriteString("**Gate findings**\n\n")
 		for _, reason := range reasons {
-			fmt.Fprintf(&b, "- %s\n", reason)
+			fmt.Fprintf(&b, "- %s\n", safeInlineCode(reason))
 		}
 		b.WriteString("\n")
 	}
@@ -844,7 +927,7 @@ func dependenciesMarkdown(gateResult *delta.GateResult) string {
 	var b strings.Builder
 	if !deps.Evaluated {
 		if deps.Note != "" {
-			fmt.Fprintf(&b, "**Dependencies:** %s\n", deps.Note)
+			fmt.Fprintf(&b, "**Dependencies:** %s\n", safeInlineCode(deps.Note))
 		}
 		b.WriteString(installGapsMarkdown(deps))
 		return b.String()
@@ -882,12 +965,16 @@ func dependenciesMarkdown(gateResult *delta.GateResult) string {
 		if change.Change == delta.DependencyUpdated && change.PreviousVersion != "" {
 			version = change.PreviousVersion + " → " + change.Version
 		}
-		fmt.Fprintf(&b, "- %s `%s` %s (%s)", icon, change.Name, version, change.Change)
+		fmt.Fprintf(&b, "- %s %s %s (%s)", icon, safeInlineCode(change.Name), safeInlineCode(version), change.Change)
 		if detail != "" {
-			fmt.Fprintf(&b, " — %s", detail)
+			fmt.Fprintf(&b, " — %s", safeInlineCode(detail))
 		}
 		for _, warning := range change.Warnings {
-			fmt.Fprintf(&b, " · ⚠ %s", warning)
+			if strings.HasPrefix(warning, "deprecated") {
+				b.WriteString(" · ⚠ deprecated upstream")
+				continue
+			}
+			fmt.Fprintf(&b, " · ⚠ %s", safeInlineCode(warning))
 		}
 		b.WriteString("\n")
 	}
@@ -952,7 +1039,7 @@ func notRecheckedSummary(vulns []store.Vulnerability) []string {
 	lines := make([]string, 0, len(order))
 	for _, key := range order {
 		g := groups[key]
-		lines = append(lines, fmt.Sprintf("`%s` — %s (%d)", g.producer, presence.ReasonText(g.reason), g.count))
+		lines = append(lines, fmt.Sprintf("%s — %s (%d)", safeInlineCode(g.producer), safeInlineCode(presence.ReasonText(g.reason)), g.count))
 	}
 	return lines
 }
@@ -964,9 +1051,9 @@ func notRecheckedSummary(vulns []store.Vulnerability) []string {
 // them short, which gives working links on self-hosted instances without this
 // side knowing any web URL.
 func provenanceLine(annotation *gateContext) string {
-	head := strings.TrimSpace(annotation.snapshot.CommitSha)
-	merge := strings.TrimSpace(annotation.snapshot.MergeCommitSha)
-	base := strings.TrimSpace(annotation.snapshot.BaseCommitSha)
+	head := neutralizeBotTriggers(strings.TrimSpace(annotation.snapshot.CommitSha))
+	merge := neutralizeBotTriggers(strings.TrimSpace(annotation.snapshot.MergeCommitSha))
+	base := neutralizeBotTriggers(strings.TrimSpace(annotation.snapshot.BaseCommitSha))
 	if merge == "" && base == "" {
 		return "evaluated commit " + head
 	}
@@ -979,7 +1066,7 @@ func provenanceLine(annotation *gateContext) string {
 		if merge == "" {
 			joiner = " — tested against "
 		}
-		line += joiner + annotation.targetRef.Name + " @ " + base
+		line += joiner + safeInlineCode(annotation.targetRef.Name) + " @ " + base
 	}
 	return line
 }
@@ -992,10 +1079,10 @@ func (a *GatePublisher) repoOverviewURL(annotation *gateContext) string {
 }
 
 func shortCommit(sha string) string {
-	if len(sha) > 7 {
-		return sha[:7]
+	if utf8.RuneCountInString(sha) > 7 {
+		sha = string([]rune(sha)[:7])
 	}
-	return sha
+	return neutralizeBotTriggers(sha)
 }
 
 // broadcastGateUpdate pushes a live PR-gate refresh to subscribed browsers over
@@ -1114,6 +1201,9 @@ func (a *GatePublisher) loadGateRepository(ctx context.Context, ref dbgen.Ref) (
 	repo, provider, owner, name, ok := a.loadGateRepositoryIdentity(ctx, ref)
 	if !ok {
 		return repo, provider, owner, name, false
+	}
+	if a.activation != nil {
+		return repo, provider, owner, name, a.currentHead(ctx, ref, ref.LatestCommitSha.String)
 	}
 	enabled, err := a.repositoryReportingEnabled(ctx, repo)
 	if err != nil {
@@ -1348,7 +1438,7 @@ func gateAnnotations(deltaResult *delta.DeltaResult) []CheckRunAnnotation {
 			EndLine:   end,
 			Level:     annotationLevel(string(finding.Severity)),
 			Title:     "hibou: new " + strings.ToLower(string(finding.Severity)) + " finding",
-			Message:   message,
+			Message:   truncate(neutralizeBotTriggers(message), 140),
 		})
 		if len(out) >= maxCheckRunAnnotations {
 			break
@@ -1379,7 +1469,7 @@ func gateReasons(gateResult *delta.GateResult) []string {
 
 func gateFailureDescription(reasons []string, deltaResult *delta.DeltaResult) string {
 	if len(reasons) > 0 {
-		return truncate(strings.Join(reasons, "; "), 140)
+		return truncate(neutralizeBotTriggers(strings.Join(reasons, "; ")), 140)
 	}
 	count := 0
 	if deltaResult != nil {
@@ -1405,7 +1495,7 @@ func gateFailureSummary(reasons []string, enforcement string, malware []store.Vu
 			continue
 		}
 		b.WriteString("- ")
-		b.WriteString(reason)
+		b.WriteString(safeInlineCode(reason))
 		b.WriteString("\n")
 		listed++
 	}
@@ -1457,7 +1547,11 @@ type CheckRunAnnotation struct {
 // are decoupled: a failed post is recorded (forge_synced_at NULL + last_error) for
 // the reconcile loop to retry.
 func (a *GatePublisher) publishGate(ctx context.Context, annotation *gateContext, gateResult *delta.GateResult, deltaResult *delta.DeltaResult, status gateStatus) {
+	if !a.currentHead(ctx, annotation.prRef, annotation.snapshot.CommitSha) {
+		return
+	}
 	targetURL, externalID, syncErr := a.pushGateToForge(ctx, annotation, status)
+	syncErr = errors.Join(syncErr, a.upsertGateComment(ctx, annotation, gateResult, deltaResult, status))
 	a.persistGate(ctx, annotation, gateResult, status, targetURL, externalID, syncErr, deltaResult)
 }
 
@@ -1466,7 +1560,22 @@ func (a *GatePublisher) publishGate(ctx context.Context, annotation *gateContext
 func (a *GatePublisher) publishGateStatusOnly(ctx context.Context, annotation *gateContext, status gateStatus) {
 	// Errors are already logged inside; a failed in-progress post is not worth
 	// escalating since the next recompute overwrites it.
-	_, _, _ = a.pushGateToForge(ctx, annotation, status)
+	if !a.currentHead(ctx, annotation.prRef, annotation.snapshot.CommitSha) {
+		return
+	}
+	if _, _, err := a.pushGateToForge(ctx, annotation, status); err == nil {
+		a.acknowledgePR(ctx, annotation, true)
+	}
+}
+
+func (a *GatePublisher) acknowledgePR(ctx context.Context, annotation *gateContext, pending bool) {
+	run, ok := ctx.Value(reportingKey{}).(reportingRun)
+	if !ok || a.activation == nil {
+		return
+	}
+	if err := a.activation.RecordPRPublication(ctx, annotation.repo.ID, annotation.prRef.Name, annotation.snapshot.CommitSha, run.state.Generation, pending); err != nil {
+		a.log.Error().Err(err).Msg("record PR publication")
+	}
 }
 
 func (a *GatePublisher) pushGateToForge(ctx context.Context, annotation *gateContext, status gateStatus) (string, string, error) {
@@ -1554,6 +1663,9 @@ func (a *GatePublisher) persistGate(ctx context.Context, annotation *gateContext
 		return
 	}
 
+	if syncErr == nil {
+		a.acknowledgePR(ctx, annotation, status.state == "pending")
+	}
 	// Best-effort: the resolved set powers the "fix in #N" chip, never the
 	// gate verdict, so a failure here must not fail the publish. Recorded ONLY
 	// when verified against the current base head (PLAN §5): without that, a
@@ -1579,13 +1691,13 @@ func (a *GatePublisher) persistGate(ctx context.Context, annotation *gateContext
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
+	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
 	if max <= 1 {
-		return s[:max]
+		return string([]rune(s)[:max])
 	}
-	return s[:max-1] + "…"
+	return string([]rune(s)[:max-1]) + "…"
 }
 
 // gateTargetURL builds the deep link to the Hibou PR gate page, where a user can
@@ -1853,7 +1965,7 @@ func installGapsMarkdown(deps *delta.DependencyDelta) string {
 	var b strings.Builder
 	b.WriteString("\n**Install-time cooldown:**\n")
 	for _, gap := range deps.InstallGaps {
-		fmt.Fprintf(&b, "- ⚠ %s\n", gap)
+		fmt.Fprintf(&b, "- ⚠ %s\n", safeInlineCode(gap))
 	}
 	return b.String()
 }

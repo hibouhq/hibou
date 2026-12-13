@@ -422,9 +422,8 @@ func (q *Queries) RecordForgeReconciliationChange(ctx context.Context, provider,
 func (q *Queries) ForgeGatePublicationFresh(ctx context.Context, repoID uuid.UUID, since time.Time) (bool, error) {
 	var fresh bool
 	err := q.rawDB().QueryRowContext(ctx, `SELECT NOT EXISTS(
-	SELECT 1 FROM refs r WHERE r.repo_id=$1 AND r.ref_type='pull_request' AND COALESCE(r.pr_state,'open')='open'
-	AND NOT EXISTS(SELECT 1 FROM pr_checks c WHERE c.ref_id=r.id AND c.head_sha=r.latest_commit_sha
-	AND c.context='hibou/security' AND c.forge_synced_at >= $2))`, repoID, since).Scan(&fresh)
+	SELECT 1 FROM refs r`+eligiblePRJoin+` WHERE r.repo_id=$1 AND r.ref_type='pull_request' AND COALESCE(r.pr_state,'open')='open'
+	AND (h.synced_at IS NULL OR h.synced_at < $2))`, repoID, since).Scan(&fresh)
 	return fresh, err
 }
 

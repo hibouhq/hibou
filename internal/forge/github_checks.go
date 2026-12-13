@@ -130,8 +130,8 @@ func githubAnnotations(annotations []CheckRunAnnotation) []map[string]any {
 // the commit, or 0 when none exists.
 func (g *GitHub) findCheckRunID(ctx context.Context, token, owner, repo, sha, name string) (int64, error) {
 	path := fmt.Sprintf(
-		"/repos/%s/%s/commits/%s/check-runs?check_name=%s&per_page=100",
-		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha), url.QueryEscape(name),
+		"/repos/%s/%s/commits/%s/check-runs?check_name=%s&app_id=%d&filter=latest&per_page=100",
+		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha), url.QueryEscape(name), g.appID,
 	)
 	req, err := g.newRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -143,13 +143,17 @@ func (g *GitHub) findCheckRunID(ctx context.Context, token, owner, repo, sha, na
 		CheckRuns []struct {
 			ID   int64  `json:"id"`
 			Name string `json:"name"`
+			App  struct {
+				ID int64 `json:"id"`
+			} `json:"app"`
+			HeadSHA string `json:"head_sha"`
 		} `json:"check_runs"`
 	}
 	if _, err := g.doWithStatus(req, &payload); err != nil {
 		return 0, fmt.Errorf("list check runs: %w", err)
 	}
 	for _, cr := range payload.CheckRuns {
-		if cr.Name == name {
+		if cr.Name == name && cr.App.ID == g.appID && cr.HeadSHA == sha && cr.ID > 0 {
 			return cr.ID, nil
 		}
 	}

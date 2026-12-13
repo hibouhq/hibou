@@ -98,8 +98,8 @@ func TestSCAIntegrationRequiresUploadsNotServerInventory(t *testing.T) {
 	if err != nil || coverage.Integration != "ci_integrated" || coverage.InventorySource != "repository" {
 		t.Fatalf("CI integration and inventory provenance conflated: %+v err=%v", coverage, err)
 	}
-	if enabled, err := publisher.RepositoryReportingEnabled(ctx, repo.ID); !enabled || err != nil {
-		t.Fatalf("existing upload integration lost PR reporting: %v %v", enabled, err)
+	if enabled, err := publisher.RepositoryReportingEnabled(ctx, repo.ID); enabled || err != nil {
+		t.Fatalf("upload alone enabled PR reporting: %v %v", enabled, err)
 	}
 }
 

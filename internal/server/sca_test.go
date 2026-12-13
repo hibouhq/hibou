@@ -239,6 +239,13 @@ type scaPRContentForge struct {
 	statuses []forge.CommitStatus
 }
 
+func (p *scaPRContentForge) ReadOpenPullRequests(context.Context, string, string) ([]forge.PullRequestEvent, error) {
+	return nil, nil
+}
+func (p *scaPRContentForge) ReadPullRequest(context.Context, string, string, int) (forge.PullRequestEvent, error) {
+	return forge.PullRequestEvent{}, forge.ErrFileNotFound
+}
+
 func (p *scaPRContentForge) ComparePatch(context.Context, string, string, string, string) (*forge.PatchDiff, error) {
 	return &forge.PatchDiff{Files: []forge.PatchFile{{Path: "README.md", Status: "modified"}}}, nil
 }
@@ -410,6 +417,13 @@ func TestSCAWithoutUploadExtractsAndMatches(t *testing.T) {
 		publisher := forge.NewGatePublisher(s.forges, delta.NewService(deltaStore, s.log, deltaStore), s.bus,
 			forge.NewGatePublisherStoreAdapter(s.queries), repoConfigGateLoader{loader: s.repoConfigLoader}, nil, "", s.log)
 		publisher.SetAdvisoryScanEnabled(true)
+		_, state, err := publisher.PrepareReporting(ctx, repo.ID)
+		if err != nil || state.EnabledAt == nil {
+			t.Fatalf("explicit gate failed to activate: %+v %v", state, err)
+		}
+		if _, err := s.queries.ObservePRHeads(ctx, repo.ID, state.Generation, map[string]string{ref.Name: head}, map[string]bool{ref.Name: true}); err != nil {
+			t.Fatal(err)
+		}
 		publisher.PublishGateForRef(ctx, ref.ID)
 		if len(prProvider.statuses) != 1 || prProvider.statuses[0].State != "pending" {
 			t.Fatalf("pending head guard lost: %+v", prProvider.statuses)

@@ -272,6 +272,10 @@ var routeScopes = map[string]routeScope{
 	"GET " + repoRoute + "/config":          anyGrantRoute(),
 	// Effective config exposes org-inherited thresholds, so it needs the admin
 	// read grant rather than the any-grant treatment the raw file gets.
+	"GET " + repoRoute + "/pr-checks":           needs(apitoken.CapAdmin, apitoken.AccessRead),
+	"PUT " + repoRoute + "/pr-checks":           needs(apitoken.CapAdmin, apitoken.AccessWrite),
+	"POST " + repoRoute + "/pr-checks/backfill": needs(apitoken.CapAdmin, apitoken.AccessWrite),
+
 	"GET " + repoRoute + "/config/effective": needs(apitoken.CapAdmin, apitoken.AccessRead),
 
 	"GET " + repoRoute + "/refs":          anyGrantRoute(),

@@ -311,7 +311,7 @@ func (l repoConfigGateLoader) LoadGateConfig(ctx context.Context, providerID, ow
 	if l.loader == nil {
 		return nil, nil
 	}
-	cfg, err := l.loader.Load(ctx, providerID, owner, repo, defaultBranch)
+	cfg, err := l.loadReportingConfig(ctx, providerID, owner, repo, defaultBranch)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +324,7 @@ func (l repoConfigGateLoader) LoadEnforcement(ctx context.Context, providerID, o
 	if l.loader == nil {
 		return repoconfig.EnforcementAdvisory, nil
 	}
-	cfg, err := l.loader.Load(ctx, providerID, owner, repo, defaultBranch)
+	cfg, err := l.loadReportingConfig(ctx, providerID, owner, repo, defaultBranch)
 	if err != nil {
 		return repoconfig.EnforcementAdvisory, err
 	}

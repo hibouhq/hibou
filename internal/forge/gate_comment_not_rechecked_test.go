@@ -27,8 +27,8 @@ func TestGateCommentListsNotRechecked(t *testing.T) {
 	for _, want := range []string{
 		"| 0 | 1 | 3 | 4 |",
 		"3 not re-checked — still counted, not fixed",
-		"`gosec` — did not run on this build (2)",
-		"`opengrep oss` — skipped the file (timeout) (1)",
+		"`gosec` — `did not run on this build` (2)",
+		"`opengrep oss` — `skipped the file (timeout)` (1)",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("comment missing %q:\n%s", want, body)

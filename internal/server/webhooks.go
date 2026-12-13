@@ -605,6 +605,23 @@ func (s *Server) handlePullRequestWebhookEvent(r *http.Request, providerID, forg
 		return nil
 	}
 
+	refName := pullRequestRefName(forgeType, event.Number)
+	authoritativeState := "open"
+	if event.Merged {
+		authoritativeState = "merged"
+	} else if strings.EqualFold(event.Action, "closed") {
+		authoritativeState = "closed"
+	}
+	admitted := false
+	if authoritativeState == "open" && event.HeadSHA != "" {
+		admitted, err = s.admitWebhookPR(r.Context(), repo, event, refName)
+		if errors.Is(err, errStalePREvent) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("resolve PR reporting: %w", err)
+		}
+	}
 	var mergeTargetRefID *uuid.UUID
 	if targetBranch := strings.TrimSpace(event.TargetBranch); targetBranch != "" {
 		targetRef, err := s.queries.UpsertRef(r.Context(), repo.ID, targetBranch, refTypeFromName(targetBranch), store.UpsertRefOptions{LatestCommitSHA: stringPtr(event.BaseSHA)})
@@ -616,13 +633,6 @@ func (s *Server) handlePullRequestWebhookEvent(r *http.Request, providerID, forg
 		}
 	}
 
-	refName := pullRequestRefName(forgeType, event.Number)
-	authoritativeState := "open"
-	if event.Merged {
-		authoritativeState = "merged"
-	} else if strings.EqualFold(event.Action, "closed") {
-		authoritativeState = "closed"
-	}
 	ref, err := s.queries.UpsertRef(r.Context(), repo.ID, refName, refTypeFromName(refName), store.UpsertRefOptions{
 		PRState:          &authoritativeState,
 		MergeTargetRefID: mergeTargetRefID,
@@ -643,7 +653,7 @@ func (s *Server) handlePullRequestWebhookEvent(r *http.Request, providerID, forg
 	// pending "waiting for upload" check on it, so the PR immediately shows a
 	// Hibou check that blocks the merge (under branch protection) until the
 	// real verdict replaces it.
-	if !event.Merged && !strings.Contains(strings.ToLower(event.Action), "clos") {
+	if admitted {
 		// Pre-create the head's pending snapshot so the UI shows the commit as
 		// awaited and the CI upload adopts the row rather than racing it.
 		if headSHA := strings.TrimSpace(event.HeadSHA); headSHA != "" {

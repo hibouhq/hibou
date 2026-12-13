@@ -18,6 +18,7 @@ import (
 )
 
 type OrgSettings struct {
+	PRChecksLock            string `json:"pr_checks_lock,omitempty"`
 	VEXAutoPropagate        bool   `json:"vex_auto_propagate"`
 	VEXReachabilityAnalysis bool   `json:"vex_reachability_analysis"`
 	DefaultTLPLabel         string `json:"default_tlp_label"`
@@ -140,6 +141,7 @@ var (
 )
 
 var orgSettingsPatchKeys = map[string]struct{}{
+	"pr_checks_lock":                  {},
 	"vex_auto_propagate":              {},
 	"vex_reachability_analysis":       {},
 	"default_tlp_label":               {},
@@ -199,6 +201,9 @@ func mergeOrgSettingsPatch(existingRaw json.RawMessage, patch map[string]json.Ra
 	}
 	if !isValidTLPLabel(merged.DefaultTLPLabel) {
 		return OrgSettings{}, nil, errInvalidTLPLabel
+	}
+	if merged.PRChecksLock != "" && merged.PRChecksLock != "enabled" && merged.PRChecksLock != "disabled" {
+		return OrgSettings{}, nil, errInvalidOrgSettingsPatch
 	}
 	if !isValidLoginTokens(merged.LoginTokens) {
 		return OrgSettings{}, nil, errInvalidLoginTokens
