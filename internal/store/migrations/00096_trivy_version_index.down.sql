@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY affected_ranges_trivy_version_idx;

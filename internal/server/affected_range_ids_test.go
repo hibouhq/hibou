@@ -2,7 +2,12 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -203,5 +208,94 @@ func TestPartialRangeConcurrentReferences(t *testing.T) {
 	}
 	if linked != 6 || rows != 3 {
 		t.Fatalf("got %d links and %d ranges, want 6 and 3", linked, rows)
+	}
+}
+
+func TestRangeBatchRoundTripAndRollback(t *testing.T) {
+	srv, _, _, _ := newDiscoveryTestServer(t)
+	ctx := t.Context()
+	ing := advisory.NewIngester(srv.queries, srv.log)
+	name := "ranges-" + uuid.NewString()
+	key := name + "-alias"
+	other := name + "-other"
+	t.Cleanup(func() {
+		if _, err := srv.db.Exec("DELETE FROM advisories WHERE canonical_id IN ($1,$2)", name, other); err != nil {
+			t.Error(err)
+		}
+	})
+	// Exercise a partial final batch and two versions sharing an index prefix.
+	rows := make([]advisory.AffectedRange, 257)
+	for i := range rows {
+		rows[i] = advisory.AffectedRange{Ecosystem: "npm", PackageName: name, Introduced: "1." + strconv.Itoa(i), Fixed: "2.0"}
+	}
+	prefix := strings.Repeat("x", 130)
+	rows[0].Introduced = prefix + "a"
+	rows[1].Introduced = prefix + "b"
+	rows[0].VulnerableSymbols = []string{"a,b", "quoted \"name\""}
+	rows[256].VulnerableSymbols = []string{"one"}
+	write := func(ranges []advisory.AffectedRange, alias string) (uuid.UUID, error) {
+		ids, err := ing.Ingest(ctx, "trivy", []advisory.IngestResult{{ProviderID: name, Aliases: []string{key, alias}, Title: name, RawData: json.RawMessage(`{}`), AffectedRanges: ranges}})
+		return ids[name], err
+	}
+	id, err := write(append(slices.Clone(rows), rows[0]), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]dbgen.AffectedRange {
+		t.Helper()
+		got, err := srv.queries.ListAffectedRangesByAdvisoryAndSource(ctx, dbgen.ListAffectedRangesByAdvisoryAndSourceParams{AdvisoryID: id, Source: "trivy"})
+		if err != nil || len(got) != len(rows) {
+			t.Fatalf("rows=%d err=%v", len(got), err)
+		}
+		out := map[string]dbgen.AffectedRange{}
+		for _, row := range got {
+			out[row.Introduced] = row
+		}
+		for _, r := range rows {
+			row, ok := out[r.Introduced]
+			if !ok || !slices.Equal(row.VulnerableSymbols, r.VulnerableSymbols) {
+				t.Fatalf("round trip: %+v", row)
+			}
+		}
+		return out
+	}
+	before := read()
+	single, err := srv.queries.ListAffectedRangesByAdvisoryAndSource(ctx, dbgen.ListAffectedRangesByAdvisoryAndSourceParams{AdvisoryID: id, Source: "trivy", IntroducedVersions: []string{prefix + "a"}})
+	if err != nil || len(single) != 1 || single[0].ID != before[prefix+"a"].ID {
+		t.Fatalf("prefix collision: rows=%v err=%v", single, err)
+	}
+	// PostgreSQL rejects NUL in text. The second batch must roll back the
+	// previous inserts, the range deletions and the new alias together.
+	invalid := slices.Clone(rows)
+	for i := range invalid {
+		invalid[i].Fixed = "3.0"
+	}
+	invalid[256].Fixed = "invalid\x00"
+	if _, err := write(invalid, other); err == nil {
+		t.Fatal("expected second batch to fail")
+	}
+	for version, row := range read() {
+		if row.ID != before[version].ID {
+			t.Fatalf("row replaced on rollback: %s", version)
+		}
+	}
+	if _, err := srv.queries.GetAdvisoryByAlias(ctx, other); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("alias survived rollback: %v", err)
+	}
+	ids, err := ing.Ingest(ctx, "osv", []advisory.IngestResult{{ProviderID: other, Title: other, RawData: json.RawMessage(`{}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		aliases []string
+		want    uuid.UUID
+	}{
+		{[]string{"missing-" + name, key, other}, id},
+		{[]string{other, key}, ids[other]},
+	} {
+		got, err := srv.queries.GetFirstAdvisoryByAliases(ctx, tc.aliases)
+		if err != nil || got.ID != tc.want {
+			t.Fatalf("first alias %v: got %s want %s err=%v", tc.aliases, got.ID, tc.want, err)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -143,6 +144,28 @@ func (q *Queries) CreateAffectedRange(ctx context.Context, arg dbgen.CreateAffec
 	return q.db.CreateAffectedRange(ctx, arg)
 }
 
+// CreateAffectedRanges inserts missing rows in bounded batches under the
+// caller's advisory transaction. Keep the one-row path free of JSON encoding.
+func (q *Queries) CreateAffectedRanges(ctx context.Context, rows []dbgen.CreateAffectedRangeParams) error {
+	if len(rows) == 1 {
+		_, err := q.CreateAffectedRange(ctx, rows[0])
+		return err
+	}
+	for batch := range slices.Chunk(rows, 256) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(batch)
+		if err != nil {
+			return err
+		}
+		if err := q.db.InsertAffectedRanges(ctx, payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (q *Queries) ListAffectedRangesByAdvisoryIDs(ctx context.Context, advisoryIDs []uuid.UUID) ([]dbgen.AffectedRange, error) {
 	return q.db.ListAffectedRangesByAdvisoryIDs(ctx, advisoryIDs)
 }
@@ -157,6 +180,17 @@ func (q *Queries) DeleteAffectedRangesByIDs(ctx context.Context, ids []uuid.UUID
 
 func (q *Queries) ListAffectedRangesByPackage(ctx context.Context, arg dbgen.ListAffectedRangesByPackageParams) ([]dbgen.AffectedRange, error) {
 	return q.db.ListAffectedRangesByPackage(ctx, arg)
+}
+
+func (q *Queries) GetFirstAdvisoryByAliases(ctx context.Context, aliases []string) (dbgen.Advisory, error) {
+	switch len(aliases) {
+	case 0:
+		return dbgen.Advisory{}, sql.ErrNoRows
+	case 1:
+		return q.db.GetAdvisoryByAlias(ctx, aliases[0])
+	default:
+		return q.db.GetFirstAdvisoryByAliases(ctx, aliases)
+	}
 }
 
 func (q *Queries) GetAdvisoryByAlias(ctx context.Context, alias string) (dbgen.Advisory, error) {

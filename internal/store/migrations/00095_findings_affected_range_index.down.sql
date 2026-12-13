@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY findings_affected_range_idx;

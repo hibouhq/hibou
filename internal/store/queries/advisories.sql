@@ -69,6 +69,13 @@ SELECT a.* FROM advisories a
 JOIN advisory_aliases aa ON aa.advisory_id = a.id
 WHERE aa.alias = $1;
 
+-- name: GetFirstAdvisoryByAliases :one
+-- Preserve provider order when aliases point to multiple records.
+SELECT a.* FROM unnest(sqlc.arg(aliases)::text[]) WITH ORDINALITY AS input(alias, pos)
+JOIN advisory_aliases aa ON aa.alias = input.alias
+JOIN advisories a ON a.id = aa.advisory_id
+ORDER BY input.pos LIMIT 1;
+
 -- name: ListAdvisoriesByPackage :many
 SELECT DISTINCT a.* FROM advisories a
 JOIN affected_ranges ar ON ar.advisory_id = a.id
@@ -90,6 +97,13 @@ SELECT * FROM advisory_aliases WHERE advisory_id = ANY($1::uuid[]);
 SELECT advisory_id FROM advisory_aliases WHERE alias = $1;
 
 -- name: UpsertAdvisorySource :one
+-- Acquire unique alias keys in a consistent order across writers.
+WITH linked AS (
+    INSERT INTO advisory_aliases (advisory_id, alias)
+    SELECT $1::uuid, alias FROM unnest(sqlc.arg(aliases)::text[]) AS names(alias)
+    ORDER BY alias
+    ON CONFLICT (alias) DO NOTHING
+)
 INSERT INTO advisory_sources (advisory_id, provider, provider_id, raw_data, fetched_at, ratings_version)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (advisory_id, provider) DO UPDATE SET
@@ -110,6 +124,13 @@ INSERT INTO affected_ranges (advisory_id, ecosystem, package_name, introduced, f
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING *;
 
+-- name: InsertAffectedRanges :exec
+-- Preserve each row's own symbol array, including ragged and empty lists.
+INSERT INTO affected_ranges (advisory_id, ecosystem, package_name, introduced, fixed, last_affected, source, release, vulnerable_symbols)
+SELECT r.advisory_id, r.ecosystem, r.package_name, r.introduced, r.fixed, r.last_affected, r.source, r.release,
+       COALESCE(r.vulnerable_symbols, '{}'::text[])
+FROM jsonb_populate_recordset(NULL::affected_ranges, sqlc.arg(batch)::jsonb) AS r;
+
 -- name: ListAffectedRangesByAdvisory :many
 SELECT * FROM affected_ranges WHERE advisory_id = $1;
 
@@ -127,7 +148,10 @@ SELECT * FROM affected_ranges WHERE ecosystem = $1 AND package_name = $2;
 SELECT * FROM affected_ranges
 WHERE advisory_id = $1 AND source = $2
   AND (sqlc.narg(introduced_versions)::text[] IS NULL
-       OR introduced = ANY(sqlc.narg(introduced_versions)::text[]))
+       OR (introduced = ANY(sqlc.narg(introduced_versions)::text[])
+           AND left(introduced, 128) = ANY(ARRAY(
+               SELECT left(v, 128) FROM unnest(sqlc.narg(introduced_versions)::text[]) AS versions(v)
+           ))))
 ORDER BY created_at, id;
 
 -- name: DeleteAffectedRangesByIDs :exec

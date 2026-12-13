@@ -140,12 +140,13 @@ func (m *mockIngesterStore) recordTxScopedCall() {
 	}
 }
 
-func (m *mockIngesterStore) GetAdvisoryByAlias(_ context.Context, alias string) (dbgen.Advisory, error) {
-	id, ok := m.aliases[alias]
-	if !ok {
-		return dbgen.Advisory{}, sql.ErrNoRows
+func (m *mockIngesterStore) GetFirstAdvisoryByAliases(_ context.Context, aliases []string) (dbgen.Advisory, error) {
+	for _, alias := range aliases {
+		if id, ok := m.aliases[alias]; ok {
+			return m.advisories[id], nil
+		}
 	}
-	return m.advisories[id], nil
+	return dbgen.Advisory{}, sql.ErrNoRows
 }
 
 func (m *mockIngesterStore) BeginTx(context.Context) (*sql.Tx, error) {
@@ -214,14 +215,13 @@ func (m *mockIngesterStore) UpdateAdvisoryCanonicalID(_ context.Context, arg dbg
 	return nil
 }
 
-func (m *mockIngesterStore) UpsertAdvisoryAlias(_ context.Context, arg dbgen.UpsertAdvisoryAliasParams) error {
-	m.recordTxScopedCall()
-	m.aliases[arg.Alias] = arg.AdvisoryID
-	return nil
-}
-
 func (m *mockIngesterStore) UpsertAdvisorySource(_ context.Context, arg dbgen.UpsertAdvisorySourceParams) (uuid.UUID, error) {
 	m.recordTxScopedCall()
+	for _, alias := range arg.Aliases {
+		if _, exists := m.aliases[alias]; !exists {
+			m.aliases[alias] = arg.AdvisoryID
+		}
+	}
 	if _, ok := m.sources[arg.AdvisoryID]; !ok {
 		m.sources[arg.AdvisoryID] = map[string]dbgen.AdvisorySource{}
 	}
@@ -239,24 +239,26 @@ func (m *mockIngesterStore) UpsertAdvisorySource(_ context.Context, arg dbgen.Up
 	return current.ID, nil
 }
 
-func (m *mockIngesterStore) CreateAffectedRange(_ context.Context, arg dbgen.CreateAffectedRangeParams) (dbgen.AffectedRange, error) {
+func (m *mockIngesterStore) CreateAffectedRanges(_ context.Context, rows []dbgen.CreateAffectedRangeParams) error {
 	m.recordTxScopedCall()
-	created := dbgen.AffectedRange{
-		ID:           uuid.New(),
-		AdvisoryID:   arg.AdvisoryID,
-		Ecosystem:    arg.Ecosystem,
-		PackageName:  arg.PackageName,
-		Introduced:   arg.Introduced,
-		Fixed:        arg.Fixed,
-		LastAffected: arg.LastAffected,
-		Source:       arg.Source,
-		CreatedAt:    time.Now().UTC(),
+	for _, arg := range rows {
+		created := dbgen.AffectedRange{
+			ID:           uuid.New(),
+			AdvisoryID:   arg.AdvisoryID,
+			Ecosystem:    arg.Ecosystem,
+			PackageName:  arg.PackageName,
+			Introduced:   arg.Introduced,
+			Fixed:        arg.Fixed,
+			LastAffected: arg.LastAffected,
+			Source:       arg.Source,
+			CreatedAt:    time.Now().UTC(),
 
-		Release:           arg.Release,
-		VulnerableSymbols: arg.VulnerableSymbols,
+			Release:           arg.Release,
+			VulnerableSymbols: arg.VulnerableSymbols,
+		}
+		m.ranges[arg.AdvisoryID] = append(m.ranges[arg.AdvisoryID], created)
 	}
-	m.ranges[arg.AdvisoryID] = append(m.ranges[arg.AdvisoryID], created)
-	return created, nil
+	return nil
 }
 
 func (m *mockIngesterStore) ListAffectedRangesByAdvisoryAndSource(_ context.Context, arg dbgen.ListAffectedRangesByAdvisoryAndSourceParams) ([]dbgen.AffectedRange, error) {
@@ -596,7 +598,7 @@ type erroringAliasStore struct {
 	*mockIngesterStore
 }
 
-func (e erroringAliasStore) GetAdvisoryByAlias(context.Context, string) (dbgen.Advisory, error) {
+func (e erroringAliasStore) GetFirstAdvisoryByAliases(context.Context, []string) (dbgen.Advisory, error) {
 	return dbgen.Advisory{}, errAliasLookup
 }
 
@@ -924,5 +926,30 @@ func TestTrivyRangeReplacementScope(t *testing.T) {
 		} else if after[start].ID != row.ID {
 			t.Errorf("unrelated range changed: %+v", start)
 		}
+	}
+}
+
+func TestPartialReplaysKeepLegacyDuplicateIDs(t *testing.T) {
+	st := newMockIngesterStore()
+	ing := NewIngester(st, zerolog.Nop())
+	id := uuid.New()
+	r := AffectedRange{Ecosystem: "npm", PackageName: "example", Introduced: "1", Fixed: "2"}
+	for _, n := range []int{3, 1, 2} {
+		if err := ing.replaceAffectedRanges(t.Context(), st, id, "trivy", slices.Repeat([]AffectedRange{r}, n)); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.ranges[id]) != 1 {
+			t.Fatalf("replayed partial rows: %v", st.ranges[id])
+		}
+	}
+	legacy := st.ranges[id][0]
+	legacy.ID = uuid.New()
+	st.ranges[id] = append(st.ranges[id], legacy)
+	before := slices.Clone(st.ranges[id])
+	if err := ing.replaceAffectedRanges(t.Context(), st, id, "trivy", []AffectedRange{r}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(st.ranges[id], before) {
+		t.Fatalf("existing duplicate IDs changed: %v", st.ranges[id])
 	}
 }

@@ -262,6 +262,50 @@ func (q *Queries) GetComponentsByIDs(ctx context.Context, dollar_1 []uuid.UUID) 
 	return items, nil
 }
 
+const getFirstAdvisoryByAliases = `-- name: GetFirstAdvisoryByAliases :one
+SELECT a.id, a.canonical_id, a.title, a.description, a.severity, a.cvss_score, a.cvss_version, a.cvss_vector, a.is_malware, a.malware_type, a.published_at, a.withdrawn_at, a.created_at, a.updated_at, a.rated_by FROM unnest($1::text[]) WITH ORDINALITY AS input(alias, pos)
+JOIN advisory_aliases aa ON aa.alias = input.alias
+JOIN advisories a ON a.id = aa.advisory_id
+ORDER BY input.pos LIMIT 1
+`
+
+// Preserve provider order when aliases point to multiple records.
+func (q *Queries) GetFirstAdvisoryByAliases(ctx context.Context, aliases []string) (Advisory, error) {
+	row := q.db.QueryRowContext(ctx, getFirstAdvisoryByAliases, pq.Array(aliases))
+	var i Advisory
+	err := row.Scan(
+		&i.ID,
+		&i.CanonicalID,
+		&i.Title,
+		&i.Description,
+		&i.Severity,
+		&i.CvssScore,
+		&i.CvssVersion,
+		&i.CvssVector,
+		&i.IsMalware,
+		&i.MalwareType,
+		&i.PublishedAt,
+		&i.WithdrawnAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RatedBy,
+	)
+	return i, err
+}
+
+const insertAffectedRanges = `-- name: InsertAffectedRanges :exec
+INSERT INTO affected_ranges (advisory_id, ecosystem, package_name, introduced, fixed, last_affected, source, release, vulnerable_symbols)
+SELECT r.advisory_id, r.ecosystem, r.package_name, r.introduced, r.fixed, r.last_affected, r.source, r.release,
+       COALESCE(r.vulnerable_symbols, '{}'::text[])
+FROM jsonb_populate_recordset(NULL::affected_ranges, $1::jsonb) AS r
+`
+
+// Preserve each row's own symbol array, including ragged and empty lists.
+func (q *Queries) InsertAffectedRanges(ctx context.Context, batch json.RawMessage) error {
+	_, err := q.db.ExecContext(ctx, insertAffectedRanges, batch)
+	return err
+}
+
 const listAdvisoriesByPackage = `-- name: ListAdvisoriesByPackage :many
 SELECT DISTINCT a.id, a.canonical_id, a.title, a.description, a.severity, a.cvss_score, a.cvss_version, a.cvss_vector, a.is_malware, a.malware_type, a.published_at, a.withdrawn_at, a.created_at, a.updated_at, a.rated_by FROM advisories a
 JOIN affected_ranges ar ON ar.advisory_id = a.id
@@ -396,7 +440,10 @@ const listAffectedRangesByAdvisoryAndSource = `-- name: ListAffectedRangesByAdvi
 SELECT id, advisory_id, ecosystem, package_name, introduced, fixed, last_affected, source, created_at, release, vulnerable_symbols FROM affected_ranges
 WHERE advisory_id = $1 AND source = $2
   AND ($3::text[] IS NULL
-       OR introduced = ANY($3::text[]))
+       OR (introduced = ANY($3::text[])
+           AND left(introduced, 128) = ANY(ARRAY(
+               SELECT left(v, 128) FROM unnest($3::text[]) AS versions(v)
+           ))))
 ORDER BY created_at, id
 `
 
@@ -825,6 +872,12 @@ func (q *Queries) UpsertAdvisoryAlias(ctx context.Context, arg UpsertAdvisoryAli
 }
 
 const upsertAdvisorySource = `-- name: UpsertAdvisorySource :one
+WITH linked AS (
+    INSERT INTO advisory_aliases (advisory_id, alias)
+    SELECT $1::uuid, alias FROM unnest($7::text[]) AS names(alias)
+    ORDER BY alias
+    ON CONFLICT (alias) DO NOTHING
+)
 INSERT INTO advisory_sources (advisory_id, provider, provider_id, raw_data, fetched_at, ratings_version)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (advisory_id, provider) DO UPDATE SET
@@ -842,8 +895,10 @@ type UpsertAdvisorySourceParams struct {
 	RawData        json.RawMessage `json:"raw_data"`
 	FetchedAt      time.Time       `json:"fetched_at"`
 	RatingsVersion int16           `json:"ratings_version"`
+	Aliases        []string        `json:"aliases"`
 }
 
+// Acquire unique alias keys in a consistent order across writers.
 func (q *Queries) UpsertAdvisorySource(ctx context.Context, arg UpsertAdvisorySourceParams) (uuid.UUID, error) {
 	row := q.db.QueryRowContext(ctx, upsertAdvisorySource,
 		arg.AdvisoryID,
@@ -852,6 +907,7 @@ func (q *Queries) UpsertAdvisorySource(ctx context.Context, arg UpsertAdvisorySo
 		arg.RawData,
 		arg.FetchedAt,
 		arg.RatingsVersion,
+		pq.Array(arg.Aliases),
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)

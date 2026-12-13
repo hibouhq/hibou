@@ -24,13 +24,12 @@ var cveAliasPattern = regexp.MustCompile(`(?i)^CVE-\d{4}-\d+$`)
 
 type IngesterStore interface {
 	BeginTx(ctx context.Context) (*sql.Tx, error)
-	GetAdvisoryByAlias(ctx context.Context, alias string) (dbgen.Advisory, error)
+	GetFirstAdvisoryByAliases(ctx context.Context, aliases []string) (dbgen.Advisory, error)
 	UpsertAdvisory(ctx context.Context, arg dbgen.UpsertAdvisoryParams) (dbgen.Advisory, error)
 	UpdateAdvisoryCanonicalID(ctx context.Context, arg dbgen.UpdateAdvisoryCanonicalIDParams) error
-	UpsertAdvisoryAlias(ctx context.Context, arg dbgen.UpsertAdvisoryAliasParams) error
 	UpsertAdvisorySource(ctx context.Context, arg dbgen.UpsertAdvisorySourceParams) (uuid.UUID, error)
 	RatingStore
-	CreateAffectedRange(ctx context.Context, arg dbgen.CreateAffectedRangeParams) (dbgen.AffectedRange, error)
+	CreateAffectedRanges(ctx context.Context, rows []dbgen.CreateAffectedRangeParams) error
 	ListAffectedRangesByAdvisoryAndSource(ctx context.Context, arg dbgen.ListAffectedRangesByAdvisoryAndSourceParams) ([]dbgen.AffectedRange, error)
 	DeleteAffectedRangesByIDs(ctx context.Context, ids []uuid.UUID) error
 	AddAdvisoryCWEs(ctx context.Context, advisoryID uuid.UUID, ids []int) error
@@ -105,6 +104,7 @@ func (ing *Ingester) Ingest(ctx context.Context, providerName string, results []
 }
 
 func (ing *Ingester) ingestOne(ctx context.Context, providerName string, result IngestResult) (dbgen.Advisory, error) {
+	aliases := uniqueAliases(result.ProviderID, result.Aliases)
 	tx, queries, committed, err := ing.beginIngestTx(ctx, providerName, result)
 	if err != nil {
 		return dbgen.Advisory{}, err
@@ -112,9 +112,10 @@ func (ing *Ingester) ingestOne(ctx context.Context, providerName string, result 
 	defer rollbackAdvisoryTx(tx, &committed)
 
 	canonicalID := preferredCanonicalID(result)
-	existing, found, err := ing.findExistingAdvisory(ctx, queries, result)
-	if err != nil {
-		return dbgen.Advisory{}, err
+	existing, err := queries.GetFirstAdvisoryByAliases(ctx, aliases)
+	found := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return dbgen.Advisory{}, fmt.Errorf("lookup advisory aliases for %s: %w", result.ProviderID, err)
 	}
 	canonicalID, existing, err = ing.reconcileCanonicalID(ctx, queries, existing, found, canonicalID)
 	if err != nil {
@@ -127,7 +128,7 @@ func (ing *Ingester) ingestOne(ctx context.Context, providerName string, result 
 		return dbgen.Advisory{}, fmt.Errorf("upsert advisory %s: %w", canonicalID, err)
 	}
 
-	if err := ing.syncAdvisorySources(ctx, queries, advisoryRecord.ID, providerName, result); err != nil {
+	if err := ing.syncAdvisorySources(ctx, queries, advisoryRecord.ID, providerName, result, aliases); err != nil {
 		return dbgen.Advisory{}, err
 	}
 	finalRecord, err := ing.finalizeAdvisoryRecord(ctx, queries, advisoryRecord, canonicalID, result)
@@ -190,10 +191,7 @@ func (ing *Ingester) reconcileCanonicalID(ctx context.Context, queries IngesterS
 	return canonicalID, existing, nil
 }
 
-func (ing *Ingester) syncAdvisorySources(ctx context.Context, queries IngesterStore, advisoryID uuid.UUID, providerName string, result IngestResult) error {
-	if err := ing.upsertAdvisoryAliases(ctx, queries, advisoryID, result); err != nil {
-		return err
-	}
+func (ing *Ingester) syncAdvisorySources(ctx context.Context, queries IngesterStore, advisoryID uuid.UUID, providerName string, result IngestResult, aliases []string) error {
 	sourceID, err := queries.UpsertAdvisorySource(ctx, dbgen.UpsertAdvisorySourceParams{
 		AdvisoryID:     advisoryID,
 		Provider:       providerName,
@@ -201,6 +199,8 @@ func (ing *Ingester) syncAdvisorySources(ctx context.Context, queries IngesterSt
 		RawData:        result.RawData,
 		FetchedAt:      time.Now().UTC(),
 		RatingsVersion: RatingsVersion,
+		// Provider aliases cannot claim Hibou-reserved identifiers.
+		Aliases: rejectReservedAliases(aliases),
 	})
 	if err != nil {
 		return fmt.Errorf("upsert advisory source %s/%s: %w", providerName, result.ProviderID, err)
@@ -210,20 +210,6 @@ func (ing *Ingester) syncAdvisorySources(ctx context.Context, queries IngesterSt
 	}
 	if err := ing.replaceAffectedRanges(ctx, queries, advisoryID, providerName, result.AffectedRanges); err != nil {
 		return err
-	}
-	return nil
-}
-
-func (ing *Ingester) upsertAdvisoryAliases(ctx context.Context, queries IngesterStore, advisoryID uuid.UUID, result IngestResult) error {
-	// hibou's own identifier namespace is closed to providers — see
-	// advisory.ReservedPrefix. Letting an external record claim one would join
-	// an arbitrary advisory to a name we intend to make authoritative, and the
-	// collision would only surface once we started issuing them.
-	aliases := rejectReservedAliases(uniqueAliases(result.ProviderID, result.Aliases))
-	for _, alias := range aliases {
-		if err := queries.UpsertAdvisoryAlias(ctx, dbgen.UpsertAdvisoryAliasParams{AdvisoryID: advisoryID, Alias: alias}); err != nil {
-			return fmt.Errorf("upsert advisory alias %s: %w", alias, err)
-		}
 	}
 	return nil
 }
@@ -282,8 +268,8 @@ func (ing *Ingester) replaceAffectedRanges(ctx context.Context, queries Ingester
 	if err != nil {
 		return fmt.Errorf("list affected ranges for %s/%s: %w", providerName, advisoryID, err)
 	}
-	// A provider may return the same range twice, so each key holds a list
-	// and every returned range claims one stored row.
+	// Complete sources retain their reported multiplicity. Partial observations
+	// may repeat the same key across versions or snapshots.
 	unclaimed := make(map[affectedRangeKey][]uuid.UUID, len(stored))
 	for _, row := range stored {
 		if covered != nil {
@@ -294,14 +280,32 @@ func (ing *Ingester) replaceAffectedRanges(ctx context.Context, queries Ingester
 		key := keyOfAffectedRange(row.Ecosystem, row.PackageName, row.Introduced, row.Fixed, row.LastAffected, row.Release, row.VulnerableSymbols)
 		unclaimed[key] = append(unclaimed[key], row.ID)
 	}
-	missing := make([]AffectedRange, 0, len(ranges))
+	var missing []dbgen.CreateAffectedRangeParams
 	for _, affectedRange := range ranges {
 		key := keyOfAffectedRange(affectedRange.Ecosystem, affectedRange.PackageName, affectedRange.Introduced, affectedRange.Fixed, affectedRange.LastAffected, affectedRange.Release, affectedRange.VulnerableSymbols)
-		if ids := unclaimed[key]; len(ids) > 0 {
+		ids, seen := unclaimed[key]
+		if covered != nil {
+			// A nil entry marks a claimed observation. Keep all existing IDs
+			// for that key, including duplicates referenced by older rows.
+			unclaimed[key] = nil
+			if seen {
+				continue
+			}
+		} else if len(ids) > 0 {
 			unclaimed[key] = ids[1:]
 			continue
 		}
-		missing = append(missing, affectedRange)
+		missing = append(missing, dbgen.CreateAffectedRangeParams{
+			AdvisoryID:        advisoryID,
+			Ecosystem:         affectedRange.Ecosystem,
+			PackageName:       affectedRange.PackageName,
+			Introduced:        affectedRange.Introduced,
+			Fixed:             affectedRange.Fixed,
+			LastAffected:      affectedRange.LastAffected,
+			Source:            providerName,
+			Release:           affectedRange.Release,
+			VulnerableSymbols: nonNilSymbols(affectedRange.VulnerableSymbols),
+		})
 	}
 
 	stale := make([]uuid.UUID, 0)
@@ -313,19 +317,9 @@ func (ing *Ingester) replaceAffectedRanges(ctx context.Context, queries Ingester
 			return fmt.Errorf("delete affected ranges for %s/%s: %w", providerName, advisoryID, err)
 		}
 	}
-	for _, affectedRange := range missing {
-		if _, err := queries.CreateAffectedRange(ctx, dbgen.CreateAffectedRangeParams{
-			AdvisoryID:        advisoryID,
-			Ecosystem:         affectedRange.Ecosystem,
-			PackageName:       affectedRange.PackageName,
-			Introduced:        affectedRange.Introduced,
-			Fixed:             affectedRange.Fixed,
-			LastAffected:      affectedRange.LastAffected,
-			Source:            providerName,
-			Release:           affectedRange.Release,
-			VulnerableSymbols: nonNilSymbols(affectedRange.VulnerableSymbols),
-		}); err != nil {
-			return fmt.Errorf("create affected range for %s/%s: %w", providerName, advisoryID, err)
+	if len(missing) > 0 {
+		if err := queries.CreateAffectedRanges(ctx, missing); err != nil {
+			return fmt.Errorf("create affected ranges for %s/%s: %w", providerName, advisoryID, err)
 		}
 	}
 	return nil
@@ -352,19 +346,6 @@ func (ing *Ingester) finalizeAdvisoryRecord(ctx context.Context, queries Ingeste
 		return dbgen.Advisory{}, fmt.Errorf("rate advisory %s: %w", canonicalID, err)
 	}
 	return finalRecord, nil
-}
-
-func (ing *Ingester) findExistingAdvisory(ctx context.Context, queries IngesterStore, result IngestResult) (dbgen.Advisory, bool, error) {
-	for _, alias := range uniqueAliases(result.ProviderID, result.Aliases) {
-		advisoryRecord, err := queries.GetAdvisoryByAlias(ctx, alias)
-		if err == nil {
-			return advisoryRecord, true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return dbgen.Advisory{}, false, fmt.Errorf("lookup advisory by alias %s: %w", alias, err)
-		}
-	}
-	return dbgen.Advisory{}, false, nil
 }
 
 func preferredCanonicalID(result IngestResult) string {
