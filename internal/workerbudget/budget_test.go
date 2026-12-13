@@ -2,9 +2,11 @@ package workerbudget
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestBudgetReserveReleaseAndLimits(t *testing.T) {
@@ -66,5 +68,53 @@ func TestBudgetConcurrency(t *testing.T) {
 	used, _ := b.Snapshot()
 	if used.MilliCPU != 0 || used.MemBytes != 0 || used.DiskBytes != 0 {
 		t.Fatalf("leaked reservation: %+v", used)
+	}
+}
+
+func TestBudgetReleaseDuringDiskMeasurement(t *testing.T) {
+	started, resume := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	b := New(Limits{DiskBytes: 100}, func() int64 {
+		if calls.Add(1) == 2 {
+			close(started)
+			<-resume
+			return 20
+		}
+		return 0
+	})
+	first, err := b.TryReserve(Request{DiskBytes: 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		release, err := b.TryReserve(Request{DiskBytes: 60})
+		if err == nil {
+			release()
+		}
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("no measurement: %v", err)
+	}
+	released := make(chan struct{})
+	go func() { first(); close(released) }()
+	select {
+	case <-released:
+	case <-time.After(time.Second):
+		t.Error("disk measurement blocked release")
+	}
+	close(resume)
+	if err := <-done; err != nil {
+		t.Errorf("reservation after release: %v", err)
+	}
+}
+
+func TestBudgetOverflow(t *testing.T) {
+	b := New(Limits{DiskBytes: math.MaxInt64}, func() int64 { return math.MaxInt64 - 1 })
+	if _, err := b.TryReserve(Request{DiskBytes: 2}); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("overflow accepted: %v", err)
 	}
 }

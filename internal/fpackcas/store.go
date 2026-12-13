@@ -60,7 +60,7 @@ type Store struct {
 	backend objstore.Store
 	sem     chan struct{}
 	sf      singleflight.Group
-	indexMu sync.Mutex
+	merges  sync.Map // index key -> completion channel for the current writer
 }
 
 func NewStore(backend objstore.Store) *Store {
@@ -82,43 +82,65 @@ func (s *Store) Get(ctx context.Context, key, expectedDigest string) ([]byte, er
 	if !isHexDigest(expectedDigest) {
 		return nil, fmt.Errorf("%w: invalid pack digest", ErrInvalidKey)
 	}
-	resCh := s.sf.DoChan(key, func() (any, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		resCh := s.sf.DoChan(expectedDigest+key, func() (any, error) {
+			data, err := s.download(ctx, key, expectedDigest)
+			if err != nil && ctx.Err() != nil {
+				// Signal that the initiating caller lost its own deadline.
+				return nil, errCallerGone
+			}
+			return data, err
+		})
 		select {
-		case s.sem <- struct{}{}:
-			defer func() { <-s.sem }()
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		}
-		reader, err := s.backend.Get(ctx, key)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || strings.Contains(strings.ToLower(err.Error()), "not found") || strings.Contains(strings.ToLower(err.Error()), "no such key") {
-				return nil, ErrNotFound
+		case res := <-resCh:
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			return nil, err
+			if res.Err == errCallerGone {
+				continue
+			}
+			if res.Err != nil {
+				return nil, res.Err
+			}
+			data := res.Val.([]byte)
+			if res.Shared {
+				return bytes.Clone(data), nil
+			}
+			return data, nil
 		}
-		defer reader.Close()
-		data, err := readBoundedPack(reader)
-		if err != nil {
-			return nil, err
-		}
-		if err := VerifyPack(data, expectedDigest); err != nil {
-			return nil, err
-		}
-		return data, nil
-	})
+	}
+}
+
+var errCallerGone = errors.New("initiating download caller canceled")
+
+func (s *Store) download(ctx context.Context, key, expectedDigest string) ([]byte, error) {
 	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case res := <-resCh:
-		if res.Err != nil {
-			return nil, res.Err
-		}
-		data := res.Val.([]byte)
-		// Return a copy so callers cannot mutate shared singleflight bytes.
-		out := make([]byte, len(data))
-		copy(out, data)
-		return out, nil
 	}
+	reader, err := s.backend.Get(ctx, key)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || strings.Contains(strings.ToLower(err.Error()), "not found") || strings.Contains(strings.ToLower(err.Error()), "no such key") {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	defer reader.Close()
+	data, err := readBoundedPack(reader)
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifyPack(data, expectedDigest); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 // Put streams up to MaxPackBytes+1 from r, verifies digest + FPK1 structure,
@@ -127,6 +149,16 @@ func (s *Store) Put(ctx context.Context, key, expectedDigest string, r io.Reader
 	if s == nil || s.backend == nil {
 		return "", errors.New("objstore unavailable")
 	}
+	// Bound buffering and verification as well as network I/O.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	data, err := readBoundedPack(r)
 	if err != nil {
 		return "", err
@@ -134,14 +166,11 @@ func (s *Store) Put(ctx context.Context, key, expectedDigest string, r io.Reader
 	if err := VerifyPack(data, expectedDigest); err != nil {
 		return "", err
 	}
-	digest := PackDigestHex(data)
-
-	select {
-	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
-	case <-ctx.Done():
-		return "", ctx.Err()
+	digest := expectedDigest
+	if digest == "" {
+		digest = PackDigestHex(data)
 	}
+
 	if exists, err := s.backend.Exists(ctx, key); err == nil && exists {
 		return digest, nil
 	}
@@ -177,17 +206,35 @@ func (s *Store) HydrateDir(ctx context.Context, orgID, repoID uuid.UUID, engineB
 	if err != nil {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.sem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	digests, err := s.loadIndex(ctx, idxKey)
-	if err != nil || len(digests) == 0 {
+	<-s.sem
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
 	for _, digest := range digests {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		key, err := ObjectKey(orgID, repoID, engineBlake3, rulepackBlake3, digest)
 		if err != nil {
 			continue
 		}
 		pack, err := s.Get(ctx, key, digest)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			continue
 		}
 		dstDir := filepath.Join(cacheDir, "packs", digest[:2])
@@ -212,6 +259,9 @@ func (s *Store) PersistDir(ctx context.Context, orgID, repoID uuid.UUID, engineB
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	packsDir := filepath.Join(cacheDir, "packs")
 	buckets, err := os.ReadDir(packsDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -230,6 +280,9 @@ func (s *Store) PersistDir(ctx context.Context, orgID, repoID uuid.UUID, engineB
 			return err
 		}
 		for _, f := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".fpack") {
 				continue
 			}
@@ -265,9 +318,12 @@ func (s *Store) loadIndex(ctx context.Context, idxKey string) ([]string, error) 
 		return nil, err
 	}
 	defer r.Close()
-	raw, err := io.ReadAll(io.LimitReader(r, maxIndexBytes))
+	raw, err := io.ReadAll(io.LimitReader(r, maxIndexBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > maxIndexBytes {
+		return nil, fmt.Errorf("pack index exceeds %d bytes", maxIndexBytes)
 	}
 	var idx cacheIndex
 	if err := json.Unmarshal(raw, &idx); err != nil {
@@ -277,19 +333,51 @@ func (s *Store) loadIndex(ctx context.Context, idxKey string) ([]string, error) 
 }
 
 func (s *Store) mergeIndex(ctx context.Context, idxKey string, added []string) error {
-	s.indexMu.Lock()
-	defer s.indexMu.Unlock()
-	existing, _ := s.loadIndex(ctx, idxKey)
+	// Serialize read-modify-write per namespace in this process. Unrelated
+	// repositories must not wait behind a slow object-store request.
+	done := make(chan struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		other, busy := s.merges.LoadOrStore(idxKey, done)
+		if !busy {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-other.(chan struct{}):
+		}
+	}
+	defer func() {
+		s.merges.Delete(idxKey)
+		close(done)
+	}()
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	existing, err := s.loadIndex(ctx, idxKey)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	set := make(map[string]struct{}, len(existing)+len(added))
 	for _, d := range existing {
 		if isHexDigest(d) {
 			set[d] = struct{}{}
 		}
 	}
+	previousCount := len(set)
 	for _, d := range added {
 		if isHexDigest(d) {
 			set[d] = struct{}{}
 		}
+	}
+	if len(set) == previousCount {
+		return nil
 	}
 	merged := make([]string, 0, len(set))
 	for d := range set {
@@ -299,6 +387,9 @@ func (s *Store) mergeIndex(ctx context.Context, idxKey string, added []string) e
 	raw, err := json.Marshal(cacheIndex{Packs: merged})
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxIndexBytes {
+		return fmt.Errorf("pack index exceeds %d bytes", maxIndexBytes)
 	}
 	return s.backend.Put(ctx, idxKey, bytes.NewReader(raw), "application/json")
 }

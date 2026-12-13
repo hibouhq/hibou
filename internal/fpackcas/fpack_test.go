@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/google/uuid"
 	"github.com/klauspost/compress/zstd"
@@ -196,4 +197,158 @@ func TestStoreHydratePersistAndSingleflightSharing(t *testing.T) {
 	if gets := cb.gets.Load(); gets > 2 {
 		t.Logf("backend gets under concurrency = %d", gets)
 	}
+}
+
+func TestQueuedPutDoesNotBufferInput(t *testing.T) {
+	fs, err := objstore.NewFilesystemStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(fs)
+	for range cap(s.sem) {
+		s.sem <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	input := strings.NewReader("unread")
+	if _, err := s.Put(ctx, "unused", "", input); !errors.Is(err, context.Canceled) || input.Len() != 6 {
+		t.Fatalf("queued request read %d bytes, err=%v", 6-input.Len(), err)
+	}
+}
+
+func TestIndexReadFailurePreservesData(t *testing.T) {
+	fs, err := objstore.NewFilesystemStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(fs)
+	ctx := t.Context()
+	const key = "namespace/index.json"
+	if err := fs.Put(ctx, key, strings.NewReader("incomplete"), "application/json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.mergeIndex(ctx, key, []string{ZeroDigest}); err == nil {
+		t.Fatal("overwrote unreadable index")
+	}
+}
+
+type delayedStore struct {
+	objstore.Store
+	gets   atomic.Int32
+	data   []byte
+	resume chan struct{}
+}
+
+func (d *delayedStore) Get(ctx context.Context, _ string) (io.ReadCloser, error) {
+	d.gets.Add(1)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-d.resume:
+		return io.NopCloser(bytes.NewReader(d.data)), nil
+	}
+}
+
+func TestSharedDownloadCancellation(t *testing.T) {
+	pack, digest := samplePack(t, false)
+	synctest.Test(t, func(t *testing.T) {
+		backend := &delayedStore{data: pack, resume: make(chan struct{})}
+		st := NewStore(backend)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		leader := make(chan error, 1)
+		go func() { _, err := st.Get(ctx, "key", digest); leader <- err }()
+		synctest.Wait()
+		follower := make(chan error, 1)
+		go func() { _, err := st.Get(t.Context(), "key", digest); follower <- err }()
+		synctest.Wait()
+		if backend.gets.Load() != 1 {
+			t.Fatal("same object downloaded twice")
+		}
+		cancel()
+		synctest.Wait()
+		close(backend.resume)
+		if err := <-leader; !errors.Is(err, context.Canceled) {
+			t.Fatalf("leader: %v", err)
+		}
+		if err := <-follower; err != nil {
+			t.Fatalf("unrelated caller canceled: %v", err)
+		}
+	})
+}
+
+func BenchmarkVerifyCompressedPack(b *testing.B) {
+	entries := map[[32]byte][]byte{}
+	for i := range 256 {
+		data := bytes.Repeat([]byte{byte(i)}, 8192)
+		entries[ObjectDigest(data)] = data
+	}
+	pack, err := EncodePack(entries, true)
+	if err != nil {
+		b.Fatal(err)
+	}
+	digest := PackDigestHex(pack)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := VerifyPack(pack, digest); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+type blockedIndex struct {
+	objstore.Store
+	resume chan struct{}
+}
+
+func (b *blockedIndex) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if key == "slow" {
+		select {
+		case <-b.resume:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return b.Store.Get(ctx, key)
+}
+
+func TestIndependentIndexWriters(t *testing.T) {
+	fs, err := objstore.NewFilesystemStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		b := &blockedIndex{Store: fs, resume: make(chan struct{})}
+		st := NewStore(b)
+		start := func(ctx context.Context, key, digest string) <-chan error {
+			done := make(chan error, 1)
+			go func() { done <- st.mergeIndex(ctx, key, []string{digest}) }()
+			synctest.Wait()
+			return done
+		}
+		first := start(t.Context(), "slow", ZeroDigest)
+		second := start(t.Context(), "slow", strings.Repeat("a", 64))
+		fast := start(t.Context(), "fast", ZeroDigest)
+		ctx, cancel := context.WithCancel(t.Context())
+		waiter := start(ctx, "slow", ZeroDigest)
+		cancel()
+		synctest.Wait()
+		if len(fast) != 1 || len(waiter) != 1 || len(second) != 0 {
+			t.Error("wrong index writer blocked")
+		}
+		close(b.resume)
+		if err := <-waiter; !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled writer: %v", err)
+		}
+		for _, done := range []<-chan error{first, second, fast} {
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}
+		got, err := st.loadIndex(t.Context(), "slow")
+		if err != nil || len(got) != 2 {
+			t.Fatalf("concurrent merge: %v %v", got, err)
+		}
+	})
 }

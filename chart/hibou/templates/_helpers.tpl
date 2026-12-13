@@ -578,4 +578,3 @@ Returns empty string if empty or unsupported.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-

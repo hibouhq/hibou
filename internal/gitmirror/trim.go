@@ -23,23 +23,30 @@ type candidate struct {
 // Trim evicts idle mirrors in least-recently-used order. The caller budgets
 // active scratch separately. Concurrent writes can increase usage again.
 func (c *Cache) Trim(ctx context.Context, limit int64) error {
+	_, err := c.TrimWithUsage(ctx, limit)
+	return err
+}
+
+// TrimWithUsage returns the remaining byte estimate from the eviction pass.
+// The estimate is valid on success and when busy entries cause ErrCapacity.
+func (c *Cache) TrimWithUsage(ctx context.Context, limit int64) (int64, error) {
 	if limit < 0 {
-		return ErrCapacity
+		return 0, ErrCapacity
 	}
 	guard, err := c.lock(ctx, "trim", true, true)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer guard.Close()
 	entries, err := os.ReadDir(filepath.Join(c.root, "entries"))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var total int64
 	var candidates []candidate
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return err
+			return 0, err
 		}
 		name := entry.Name()
 		if _, err := hex.DecodeString(name); err != nil || len(name) != 64 || !entry.IsDir() {
@@ -47,7 +54,7 @@ func (c *Cache) Trim(ctx context.Context, limit int64) error {
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return err
+			return 0, err
 		}
 		item := candidate{name: name, last: info.ModTime()}
 		err = filepath.WalkDir(c.entry(name), func(_ string, d fs.DirEntry, err error) error {
@@ -70,29 +77,32 @@ func (c *Cache) Trim(ctx context.Context, limit int64) error {
 			return ctx.Err()
 		})
 		if err != nil {
-			return err
+			return 0, err
 		}
 		candidates = append(candidates, item)
 		total += item.size
 	}
+	if total <= limit {
+		return total, ctx.Err()
+	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].last.Before(candidates[j].last) })
 	for _, item := range candidates {
 		if total <= limit {
-			return nil
+			return total, nil
 		}
 		err := c.evict(ctx, item)
 		if errors.Is(err, errBusy) {
 			continue
 		}
 		if err != nil {
-			return err
+			return 0, err
 		}
 		total -= item.size
 	}
 	if total > limit {
-		return ErrCapacity
+		return total, ErrCapacity
 	}
-	return ctx.Err()
+	return total, ctx.Err()
 }
 
 func (c *Cache) evict(ctx context.Context, item candidate) error {

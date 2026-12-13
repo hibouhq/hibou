@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"sort"
 
 	"github.com/klauspost/compress/zstd"
@@ -111,10 +110,11 @@ func VerifyPack(pack []byte, expectedDigestHex string) error {
 
 	var prevDigest []byte
 	expectedOffset := headerLen
+	var decoded []byte
 	var dec *zstd.Decoder
 	if flags == flagZstd {
 		var err error
-		dec, err = zstd.NewReader(nil)
+		dec, err = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(MaxUncompressedFrameBytes))
 		if err != nil {
 			return err
 		}
@@ -145,18 +145,16 @@ func VerifyPack(pack []byte, expectedDigestHex string) error {
 		if flags == flagRaw {
 			raw = slice
 		} else {
-			if err := dec.Reset(bytes.NewReader(slice)); err != nil {
-				return fmt.Errorf("%w: %v", ErrDecompressFailed, err)
-			}
-			var out bytes.Buffer
-			n, copyErr := io.Copy(&out, io.LimitReader(dec, MaxUncompressedFrameBytes+1))
-			if copyErr != nil {
-				return fmt.Errorf("%w: %v", ErrDecompressFailed, copyErr)
-			}
-			if n > MaxUncompressedFrameBytes {
+			// Only the current frame is needed. Reuse its capacity across the pack.
+			var err error
+			decoded, err = dec.DecodeAll(slice, decoded[:0])
+			if errors.Is(err, zstd.ErrDecoderSizeExceeded) || errors.Is(err, zstd.ErrWindowSizeExceeded) || len(decoded) > MaxUncompressedFrameBytes {
 				return fmt.Errorf("%w: uncompressed frame exceeds %d bytes", ErrPackTooLarge, MaxUncompressedFrameBytes)
 			}
-			raw = out.Bytes()
+			if err != nil {
+				return fmt.Errorf("%w: %v", ErrDecompressFailed, err)
+			}
+			raw = decoded
 		}
 		actualObj := ObjectDigest(raw)
 		if subtle.ConstantTimeCompare(actualObj[:], digest) != 1 {

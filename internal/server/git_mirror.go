@@ -118,7 +118,8 @@ func (s *Server) trimGitMirror(ctx context.Context) {
 	}
 	trimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mirrorTrimTimeout)
 	defer cancel()
-	if err := s.gitMirror.Trim(trimCtx, s.cfg.GitMirror.MaxBytes); err != nil {
+	usage, err := s.gitMirror.TrimWithUsage(trimCtx, s.cfg.GitMirror.MaxBytes)
+	if err != nil {
 		event := s.log.Warn().Err(err).Int64("max_bytes", s.cfg.GitMirror.MaxBytes)
 		if errors.Is(err, gitmirror.ErrCapacity) {
 			event.Msg("git mirror cache above budget; busy entries were kept")
@@ -126,7 +127,9 @@ func (s *Server) trimGitMirror(ctx context.Context) {
 			event.Msg("git mirror cache trim failed")
 		}
 	}
-	metrics.GitMirrorUsageBytes.Set(float64(s.gitMirror.UsageBytes()))
+	if err == nil || errors.Is(err, gitmirror.ErrCapacity) {
+		metrics.GitMirrorUsageBytes.Set(float64(usage))
+	}
 }
 
 func (s *Server) runGitMirrorMaintenanceLoop(ctx context.Context) {
@@ -157,12 +160,10 @@ func (s *Server) reserveWorkerBudget(req workerbudget.Request) (func(), error) {
 	if s.workerBudget == nil {
 		return func() {}, nil
 	}
-	rel, err := s.workerBudget.TryReserve(req)
+	rel, totalDisk, err := s.workerBudget.ReserveWithUsage(req)
 	if err != nil {
 		return nil, err
 	}
-	used, _ := s.workerBudget.Snapshot()
-	totalDisk := used.DiskBytes + s.gitMirror.UsageBytes()
 	for {
 		prev := scratchHighWaterBytes.Load()
 		if totalDisk <= prev || scratchHighWaterBytes.CompareAndSwap(prev, totalDisk) {

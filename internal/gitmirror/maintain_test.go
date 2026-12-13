@@ -4,6 +4,8 @@ package gitmirror
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +33,20 @@ func TestMaintainExpiresPinsAndRunsGC(t *testing.T) {
 	name, _ := key.name()
 	entryDir := cache.entry(name)
 	pinFile := filepath.Join(entryDir, "refs", "hibou", "commits", commitA)
+	if _, err := gitexec.Run(t.Context(), localConfig(entryDir), nil, "update-ref", pinRefPrefix+"fresh", commitA); err != nil {
+		t.Fatal(err)
+	}
 	old := time.Now().Add(-10 * 24 * time.Hour)
+	// Cross a full batch and a final partial batch with loose pins.
+	for i := range 130 {
+		path := filepath.Join(entryDir, pinRefPrefix, fmt.Sprintf("expired-%03d", i))
+		if err := os.WriteFile(path, []byte(commitA+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Chtimes(pinFile, old, old); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +75,10 @@ func TestMaintainExpiresPinsAndRunsGC(t *testing.T) {
 	}
 	if _, err := os.Stat(pinFile); !os.IsNotExist(err) {
 		t.Fatalf("expired pin still exists: %v", err)
+	}
+	refs, err := gitexec.Run(t.Context(), localConfig(entryDir), nil, "for-each-ref", "--format=%(refname)", pinRefPrefix)
+	if err != nil || strings.TrimSpace(string(refs)) != pinRefPrefix+"fresh" {
+		t.Fatalf("remaining pins %q, err=%v", refs, err)
 	}
 	info, err := os.Lstat(entryDir)
 	if err != nil {
@@ -113,5 +132,23 @@ func TestWithHistoryMirrorConcurrentReadersAndIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestTrimReportsRemainingUsage(t *testing.T) {
+	c, k, sha, fill := fixture(t)
+	ctx := t.Context()
+	err := c.WithCommit(ctx, k, sha, fill, func(ctx context.Context, _ gitexec.Config) error {
+		used, err := c.TrimWithUsage(ctx, 0)
+		if !errors.Is(err, ErrCapacity) || used == 0 || used != c.UsageBytes() {
+			t.Fatalf("busy usage %d, err=%v", used, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used, err := c.TrimWithUsage(ctx, 0); err != nil || used != 0 || c.UsageBytes() != 0 {
+		t.Fatalf("idle usage %d, err=%v", used, err)
 	}
 }

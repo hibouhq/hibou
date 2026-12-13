@@ -102,7 +102,24 @@ func (c *Cache) maintainEntry(ctx context.Context, name string, now time.Time, m
 			t := pInfo.ModTime()
 			packedModTime = &t
 		}
+		// Git can hold one lock file per ref during a transaction. Bound
+		// the batch size even when thousands of pins expire together.
+		const batchSize = 128
+		var deletes strings.Builder
+		pending := 0
+		flush := func() error {
+			if pending == 0 {
+				return nil
+			}
+			_, err := gitexec.Run(ctx, cfg, []byte(deletes.String()), "update-ref", "--stdin")
+			deletes.Reset()
+			pending = 0
+			return err
+		}
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			ref := strings.TrimSpace(line)
 			if !strings.HasPrefix(ref, pinRefPrefix) {
 				continue
@@ -117,12 +134,22 @@ func (c *Cache) maintainEntry(ctx context.Context, name string, now time.Time, m
 				continue
 			}
 			if now.Sub(pinTime) > maxPinAge {
-				if _, err := gitexec.Run(ctx, cfg, nil, "update-ref", "-d", ref); err != nil {
-					return err
+				deletes.WriteString("delete ")
+				deletes.WriteString(ref)
+				deletes.WriteByte('\n')
+				pending++
+				if pending == batchSize {
+					if err := flush(); err != nil {
+						return err
+					}
 				}
 			}
 		}
+		if err := flush(); err != nil {
+			return err
+		}
 	}
-	_, err = gitexec.Run(ctx, cfg, nil, "gc", "--auto")
+	// Background GC would outlive the exclusive file lock.
+	_, err = gitexec.Run(ctx, cfg, nil, "-c", "gc.autoDetach=false", "gc", "--auto")
 	return err
 }

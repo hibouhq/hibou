@@ -42,6 +42,18 @@ func TestLoadGitMirror(t *testing.T) {
 		}
 	})
 
+	t.Run("large_scratch_budget", func(t *testing.T) {
+		t.Setenv("HIBOU_GIT_MIRROR_DIR", "/scratch/gitmirror")
+		t.Setenv("HIBOU_WORKER_SCRATCH_BYTES", "9223372036854775807")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.GitMirror.MaxBytes; got != 6917529027641081855 {
+			t.Fatalf("75%% of MaxInt64 = %d", got)
+		}
+	})
+
 	for env, value := range map[string]string{
 		"HIBOU_GIT_MIRROR_DIR":       "relative/mirror",
 		"HIBOU_GIT_MIRROR_MAX_BYTES": "0",

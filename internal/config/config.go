@@ -720,7 +720,8 @@ func Load() (Config, error) {
 	if v.IsSet("git_mirror.max_bytes") || maxBytesEnvSet {
 		mirrorMaxBytes = v.GetInt64("git_mirror.max_bytes")
 	} else if workerScratchBytes > 0 {
-		mirrorMaxBytes = (workerScratchBytes * 75) / 100
+		// Compute floor(3*n/4) without overflowing the intermediate product.
+		mirrorMaxBytes = workerScratchBytes/4*3 + workerScratchBytes%4*3/4
 	}
 	gitMirror := GitMirrorConfig{
 		Dir:       strings.TrimSpace(v.GetString("git_mirror.dir")),

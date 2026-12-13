@@ -1,7 +1,9 @@
 package server
 
 import (
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 
 	"github.com/hibouhq/hibou/internal/gitmirror"
 	"github.com/hibouhq/hibou/internal/store"
+	"github.com/hibouhq/hibou/internal/workerbudget"
 )
 
 func TestCanUseGitMirrorRequiresCacheBindingAndFullCommit(t *testing.T) {
@@ -54,5 +57,33 @@ func TestGitMirrorKeySeparatesBindings(t *testing.T) {
 	}
 	if a.Organization != repo.OrgID || a.Repository != repo.ID {
 		t.Fatalf("key = %+v", a)
+	}
+}
+
+func BenchmarkWorkerMirrorReservation(b *testing.B) {
+	root := filepath.Join(b.TempDir(), "mirror")
+	cache, err := gitmirror.New(root)
+	if err != nil {
+		b.Fatal(err)
+	}
+	entry := filepath.Join(root, "entries", strings.Repeat("a", 64))
+	if err := os.Mkdir(entry, 0700); err != nil {
+		b.Fatal(err)
+	}
+	for i := range 1000 {
+		if err := os.WriteFile(filepath.Join(entry, strconv.Itoa(i)), []byte("object"), 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	s := &Server{gitMirror: cache, workerBudget: workerbudget.New(workerbudget.Limits{DiskBytes: 1 << 30}, cache.UsageBytes)}
+	req := workerbudget.Request{DiskBytes: 1 << 20}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		release, err := s.reserveWorkerBudget(req)
+		if err != nil {
+			b.Fatal(err)
+		}
+		release()
 	}
 }

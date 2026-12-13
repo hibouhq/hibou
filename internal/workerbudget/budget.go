@@ -7,7 +7,10 @@ package workerbudget
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // ErrNoCapacity means the request fits the configured totals but not the
@@ -41,8 +44,9 @@ type Budget struct {
 	used   Request
 	// diskUsed reports bytes held outside reservations (mirror cache,
 	// shared CAS), so free disk reflects what is really on the volume.
-	diskUsed func() int64
-	active   map[string]int
+	diskUsed    func() int64
+	measurement singleflight.Group
+	active      map[string]int
 }
 
 func New(limits Limits, diskUsed func() int64) *Budget {
@@ -52,23 +56,37 @@ func New(limits Limits, diskUsed func() int64) *Budget {
 // TryReserve returns a release function, ErrNoCapacity or ErrTooLarge.
 // Release is idempotent and must run after the job's cleanup.
 func (b *Budget) TryReserve(req Request) (func(), error) {
+	release, _, err := b.ReserveWithUsage(req)
+	return release, err
+}
+
+// ReserveWithUsage also reports estimated scratch use at admission, including
+// the external usage sampled for this reservation.
+func (b *Budget) ReserveWithUsage(req Request) (func(), int64, error) {
 	if req.MilliCPU < 0 || req.MemBytes < 0 || req.DiskBytes < 0 {
-		return nil, errors.New("negative reservation")
+		return nil, 0, errors.New("negative reservation")
 	}
 	if over(b.limits.MilliCPU, req.MilliCPU) || over(b.limits.MemBytes, req.MemBytes) || over(b.limits.DiskBytes, req.DiskBytes) {
-		return nil, fmt.Errorf("%w: %s needs cpu=%dm mem=%d disk=%d, limits cpu=%dm mem=%d disk=%d", ErrTooLarge,
+		return nil, 0, fmt.Errorf("%w: %s needs cpu=%dm mem=%d disk=%d, limits cpu=%dm mem=%d disk=%d", ErrTooLarge,
 			req.Engine, req.MilliCPU, req.MemBytes, req.DiskBytes, b.limits.MilliCPU, b.limits.MemBytes, b.limits.DiskBytes)
+	}
+	// Do not hold the reservation lock across filesystem I/O. Share an
+	// in-flight measurement, then recheck all limits against live reservations.
+	var external int64
+	if b.diskUsed != nil {
+		b.mu.Lock()
+		fits := b.fits(req, 0)
+		b.mu.Unlock()
+		if !fits {
+			return nil, 0, ErrNoCapacity
+		}
+		n, _, _ := b.measurement.Do("disk", func() (any, error) { return b.diskUsed(), nil })
+		external = n.(int64)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	external := int64(0)
-	if b.diskUsed != nil {
-		external = b.diskUsed()
-	}
-	if over(b.limits.MilliCPU, b.used.MilliCPU+req.MilliCPU) ||
-		over(b.limits.MemBytes, b.used.MemBytes+req.MemBytes) ||
-		over(b.limits.DiskBytes, b.used.DiskBytes+external+req.DiskBytes) {
-		return nil, ErrNoCapacity
+	if !b.fits(req, external) {
+		return nil, 0, ErrNoCapacity
 	}
 	b.used.MilliCPU += req.MilliCPU
 	b.used.MemBytes += req.MemBytes
@@ -84,7 +102,22 @@ func (b *Budget) TryReserve(req Request) (func(), error) {
 			b.used.DiskBytes -= req.DiskBytes
 			b.active[req.Engine]--
 		})
-	}, nil
+	}, b.used.DiskBytes + external, nil
+}
+
+// Caller holds b.mu. Subtract from remaining capacity to avoid wrapping
+// large counters, even when the configured limit is unlimited.
+func (b *Budget) fits(req Request, external int64) bool {
+	remaining := func(limit, used int64) int64 {
+		if limit == 0 {
+			limit = math.MaxInt64
+		}
+		return limit - used
+	}
+	return external >= 0 &&
+		req.MilliCPU <= remaining(b.limits.MilliCPU, b.used.MilliCPU) &&
+		req.MemBytes <= remaining(b.limits.MemBytes, b.used.MemBytes) &&
+		external <= remaining(b.limits.DiskBytes, b.used.DiskBytes)-req.DiskBytes
 }
 
 // Snapshot reports current reservations for metrics and heartbeats.
