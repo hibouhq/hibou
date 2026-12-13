@@ -1,0 +1,319 @@
+---
+interface ScannerBar {
+  name: string;
+  tier: string;
+  timeSec: number;
+  timeLabel: string;
+  prepNote?: string;
+  coverage: string;
+  rssLabel: string;
+  barClass: "lsc-emerald" | "lsc-blue" | "lsc-amber" | "lsc-red";
+  pillClass: "pill-emerald" | "pill-blue" | "pill-amber" | "pill-red";
+}
+
+interface Props {
+  title?: string;
+  subtitle?: string;
+  maxSec?: number;
+  rows?: ScannerBar[];
+}
+
+const defaultRows: ScannerBar[] = [
+  {
+    name: "Fouine Live LSP (didChange)",
+    tier: "IDE keystroke",
+    timeSec: 0.1961,
+    timeLabel: "196.1 ms",
+    coverage: "789 / 789 (100%)",
+    rssLabel: "incremental AST+FlowIR",
+    barClass: "lsc-emerald",
+    pillClass: "pill-emerald",
+  },
+  {
+    name: "Fouine Warm CAS",
+    tier: "Pre-commit / CLI",
+    timeSec: 0.202,
+    timeLabel: "202.0 ms",
+    coverage: "789 / 789 (100%)",
+    rssLabel: "16.9 MB RSS",
+    barClass: "lsc-emerald",
+    pillClass: "pill-emerald",
+  },
+  {
+    name: "Fouine Warm (1-file edit)",
+    tier: "hub.c modified",
+    timeSec: 2.0041,
+    timeLabel: "2.00 s",
+    coverage: "789 / 789 (100%)",
+    rssLabel: "34.5 MB CAS",
+    barClass: "lsc-emerald",
+    pillClass: "pill-emerald",
+  },
+  {
+    name: "weggli 0.2.4 (6 queries)",
+    tier: "Unbuilt AST (C only)",
+    timeSec: 3.2223,
+    timeLabel: "3.22 s",
+    coverage: "C intra-func only",
+    rssLabel: "61.5 MB RSS",
+    barClass: "lsc-amber",
+    pillClass: "pill-amber",
+  },
+  {
+    name: "Fouine Cold (Taint + CST)",
+    tier: "Cross-file FlowIR",
+    timeSec: 3.6164,
+    timeLabel: "3.62 s",
+    coverage: "789 / 789 (100%)",
+    rssLabel: "485.0 MB RSS",
+    barClass: "lsc-blue",
+    pillClass: "pill-blue",
+  },
+  {
+    name: "Coccinelle (3-rule .cocci)",
+    tier: "Unbuilt AST (C only)",
+    timeSec: 4.2182,
+    timeLabel: "4.22 s",
+    coverage: "C intra-file only",
+    rssLabel: "59.6 MB RSS",
+    barClass: "lsc-amber",
+    pillClass: "pill-amber",
+  },
+  {
+    name: "OpenGrep v2.1.0 (8 CST rules)",
+    tier: "Single-pass CST",
+    timeSec: 16.0563,
+    timeLabel: "16.06 s",
+    coverage: "789 files (no taint)",
+    rssLabel: "1,304.1 MB RSS",
+    barClass: "lsc-amber",
+    pillClass: "pill-amber",
+  },
+  {
+    name: "Sparse 0.6.4 (make C=2)",
+    tier: "Preprocessed Kbuild",
+    timeSec: 96.9699,
+    timeLabel: "96.97 s",
+    prepNote: "+9.02 s prep",
+    coverage: "508 / 789 (64.4%)",
+    rssLabel: "200.6 MB RSS",
+    barClass: "lsc-red",
+    pillClass: "pill-red",
+  },
+  {
+    name: "Clang scan-build (LLVM=1)",
+    tier: "Preprocessed Kbuild",
+    timeSec: 122.7464,
+    timeLabel: "122.75 s",
+    prepNote: "+11.22 s prep",
+    coverage: "508 / 789 (64.4%)",
+    rssLabel: "184.5 MB RSS",
+    barClass: "lsc-red",
+    pillClass: "pill-red",
+  },
+  {
+    name: "GCC 13 -fanalyzer",
+    tier: "Preprocessed Kbuild",
+    timeSec: 152.7535,
+    timeLabel: "152.75 s",
+    prepNote: "+9.02 s prep",
+    coverage: "508 / 789 (64.4%)",
+    rssLabel: "2,039.6 MB RSS",
+    barClass: "lsc-red",
+    pillClass: "pill-red",
+  },
+  {
+    name: "Smatch 0.6.4 (-p=kernel)",
+    tier: "Preprocessed Kbuild",
+    timeSec: 177.859,
+    timeLabel: "177.86 s",
+    prepNote: "+9.02 s prep",
+    coverage: "508 / 789 (64.4%)",
+    rssLabel: "872.1 MB RSS",
+    barClass: "lsc-red",
+    pillClass: "pill-red",
+  },
+  {
+    name: "Cppcheck 2.13.0",
+    tier: "Unbuilt C/C++ IR",
+    timeSec: 265.3214,
+    timeLabel: "265.32 s",
+    coverage: "C/H only",
+    rssLabel: "136.3 MB RSS",
+    barClass: "lsc-red",
+    pillClass: "pill-red",
+  },
+  {
+    name: "Coccinelle (make coccicheck)",
+    tier: "In-tree 65 scripts",
+    timeSec: 297.1975,
+    timeLabel: "297.20 s",
+    coverage: "C only (in-tree suite)",
+    rssLabel: "172.0 MB RSS",
+    barClass: "lsc-red",
+    pillClass: "pill-red",
+  },
+  {
+    name: "CodeQL 2.27.6 (cpp-sec-ext)",
+    tier: "DB create + analyze",
+    timeSec: 348.4879,
+    timeLabel: "348.49 s",
+    prepNote: "248.0 s + 100.4 s",
+    coverage: "508 / 789 (64.4%)",
+    rssLabel: "3,637.7 MB · 1.05 GB DB",
+    barClass: "lsc-red",
+    pillClass: "pill-red",
+  },
+];
+
+const {
+  title = "10-Scanner Wall-Clock Latency on drivers/usb/ (789 Files · -j 20)",
+  subtitle = "Bars share a unified 0–348.5 s scale (lower is better). Build-coupled tools inspect only the 508 .c files compiled under x86_64 allmodconfig (64.4%); Fouine inspects all 789 .c/.h files.",
+  maxSec = 348.5,
+  rows = defaultRows,
+} = Astro.props;
+
+function pct(val: number, max: number): string {
+  const clamped = Math.max(0, Math.min(100, (val / (max > 0 ? max : 1)) * 100));
+  return `${clamped.toFixed(2)}%`;
+}
+---
+
+<div class="blog-diagram-card not-content">
+  <div class="blog-diagram-head">
+    <div>
+      <h4 class="blog-diagram-title">{title}</h4>
+      <p class="blog-diagram-subtitle">{subtitle}</p>
+    </div>
+    <div class="blog-legend" aria-label="Scanner tier legend">
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hb-emerald);"></span>
+        Fouine Warm / Edit / LSP
+      </span>
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hb-blue);"></span>
+        Fouine Cold Cross-File
+      </span>
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hibou-amber);"></span>
+        Fast AST Peers
+      </span>
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hb-red);"></span>
+        Build-Coupled / Batch Suites
+      </span>
+    </div>
+  </div>
+
+  <div class="lsc-rows">
+    {rows.map((row) => (
+      <div class="lsc-row">
+        <div class="lsc-label-col">
+          <span class="lsc-name">{row.name}</span>
+          <span class="lsc-sub">{row.coverage} · {row.rssLabel}</span>
+        </div>
+
+        <div class="lsc-track">
+          <div
+            class:list={["lsc-fill", row.barClass]}
+            style={`width: max(3px, ${pct(row.timeSec, maxSec)});`}
+          ></div>
+        </div>
+
+        <div class="lsc-val-col">
+          <span class:list={["blog-pill", "lsc-val-pill", row.pillClass]}>{row.timeLabel}</span>
+          {row.prepNote && <span class="lsc-prep">{row.prepNote}</span>}
+        </div>
+      </div>
+    ))}
+  </div>
+</div>
+
+<style>
+  .lsc-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.62rem;
+  }
+
+  .lsc-row {
+    display: grid;
+    grid-template-columns: 16.5rem minmax(0, 1fr) 8.2rem;
+    align-items: center;
+    gap: 0.75rem;
+    padding-bottom: 0.55rem;
+    border-bottom: 1px dashed var(--hb-card-border);
+  }
+
+  .lsc-row:last-child {
+    padding-bottom: 0;
+    border-bottom: none;
+  }
+
+  .lsc-label-col {
+    min-width: 0;
+  }
+
+  .lsc-name {
+    display: block;
+    font: 600 0.82rem/1.25 var(--sl-font-mono);
+    color: var(--hb-ink);
+  }
+
+  .lsc-sub {
+    display: block;
+    font: 400 0.71rem/1.3 var(--sl-font-mono);
+    color: var(--hb-muted);
+    margin-top: 0.1rem;
+  }
+
+  .lsc-track {
+    position: relative;
+    height: 0.96rem;
+    background: var(--sl-color-gray-6);
+    border: 1px solid var(--hb-card-border);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+
+  .lsc-fill {
+    height: 100%;
+    border-radius: 2px;
+  }
+
+  .lsc-emerald { background: var(--hb-emerald); }
+  .lsc-blue { background: var(--hb-blue); }
+  .lsc-amber { background: var(--hibou-amber); }
+  .lsc-red { background: var(--hb-red); }
+
+  .lsc-val-col {
+    text-align: right;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.15rem;
+  }
+
+  .lsc-val-pill {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lsc-prep {
+    font: 500 0.69rem/1.1 var(--sl-font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--hb-muted);
+    white-space: nowrap;
+  }
+
+  @media (max-width: 48rem) {
+    .lsc-row {
+      grid-template-columns: 1fr auto;
+      gap: 0.35rem 0.6rem;
+    }
+
+    .lsc-track {
+      grid-column: 1 / -1;
+      order: 3;
+    }
+  }
+</style>

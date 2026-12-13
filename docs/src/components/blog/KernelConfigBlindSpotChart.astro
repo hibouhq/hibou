@@ -1,0 +1,233 @@
+---
+interface CoverageRow {
+  config: string;
+  scope: string;
+  analyzedPct: number;
+  blindPct: number;
+  analyzedLabel: string;
+  blindLabel: string;
+  badge: string;
+  badgeClass: "pill-emerald" | "pill-amber" | "pill-red";
+  analyzedClass: "kcb-fill-emerald" | "kcb-fill-blue" | "kcb-fill-amber";
+}
+
+interface Props {
+  title?: string;
+  subtitle?: string;
+  rows?: CoverageRow[];
+}
+
+const defaultRows: CoverageRow[] = [
+  {
+    config: "Fouine (Unpreprocessed CST + FlowIR)",
+    scope: "All 21 arch/* + inactive #ifdef + C/H/Rust/Python · Zero Kbuild",
+    analyzedPct: 100.0,
+    blindPct: 0.0,
+    analyzedLabel: "66,134 / 66,134 files (100.0%)",
+    blindLabel: "0% blind",
+    badge: "100% single pass",
+    badgeClass: "pill-emerald",
+    analyzedClass: "kcb-fill-emerald",
+  },
+  {
+    config: "Kbuild x86_64 allmodconfig",
+    scope: "Compiled x86_64 + modules (11.2 s prep) · Excludes 20 arch/* + Rust/Python",
+    analyzedPct: 70.5,
+    blindPct: 29.5,
+    analyzedLabel: "26,660 / 37,805 .c (70.5%)",
+    blindLabel: "11,145 .c blind (29.5%) + 1,024 .rs/.py",
+    badge: "29.5% .c blind",
+    badgeClass: "pill-amber",
+    analyzedClass: "kcb-fill-blue",
+  },
+  {
+    config: "Kbuild x86_64 defconfig",
+    scope: "Default x86_64 kernel config (8.4 s prep) · Skips almost all drivers & arch/*",
+    analyzedPct: 7.8,
+    blindPct: 92.2,
+    analyzedLabel: "2,955 / 37,805 .c (7.8%)",
+    blindLabel: "34,850 .c blind (92.2%) + 1,024 .rs/.py",
+    badge: "92.2% .c blind",
+    badgeClass: "pill-red",
+    analyzedClass: "kcb-fill-amber",
+  },
+];
+
+const {
+  title = "The Kbuild .config & #ifdef Blind Spot on torvalds/linux (c7e6e95)",
+  subtitle = "Share of mainline kernel source files inspected in a single scan pass across 37,805 .c files (plus 27,305 .h, 568 .rs, and 456 .py files; 38.65M LOC total).",
+  rows = defaultRows,
+} = Astro.props;
+---
+
+<div class="blog-diagram-card not-content">
+  <div class="blog-diagram-head">
+    <div>
+      <h4 class="blog-diagram-title">{title}</h4>
+      <p class="blog-diagram-subtitle">{subtitle}</p>
+    </div>
+    <div class="blog-legend" aria-label="Coverage legend">
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hb-emerald);"></span>
+        100% Unpreprocessed (Fouine)
+      </span>
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch" style="background: var(--hb-blue);"></span>
+        Compiled C Translation Units
+      </span>
+      <span class="blog-legend-item">
+        <span class="blog-legend-swatch kcb-swatch-blind"></span>
+        Blind / Uncompiled
+      </span>
+    </div>
+  </div>
+
+  <div class="kcb-rows">
+    {rows.map((row) => (
+      <div class="kcb-row">
+        <div class="kcb-row-head">
+          <div>
+            <span class="kcb-config">{row.config}</span>
+            <span class="kcb-scope">{row.scope}</span>
+          </div>
+          <span class:list={["blog-pill", row.badgeClass]}>{row.badge}</span>
+        </div>
+
+        <div class="kcb-track" role="img" aria-label={`${row.config}: ${row.analyzedLabel}, ${row.blindLabel}`}>
+          <div
+            class:list={["kcb-fill", row.analyzedClass]}
+            style={`width: ${row.analyzedPct.toFixed(1)}%;`}
+          >
+            {row.analyzedPct >= 18 && <span class="kcb-bar-text">{row.analyzedPct.toFixed(1)}%</span>}
+          </div>
+          {row.blindPct > 0 && (
+            <div class="kcb-blind" style={`width: ${row.blindPct.toFixed(1)}%;`}>
+              {row.blindPct >= 18 && <span class="kcb-blind-text">{row.blindPct.toFixed(1)}% blind</span>}
+            </div>
+          )}
+        </div>
+
+        <div class="kcb-meta">
+          <span class="kcb-meta-analyzed">{row.analyzedLabel}</span>
+          <span class="kcb-meta-blind">{row.blindLabel}</span>
+        </div>
+      </div>
+    ))}
+  </div>
+</div>
+
+<style>
+  .kcb-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 1.05rem;
+  }
+
+  .kcb-row {
+    padding-bottom: 0.9rem;
+    border-bottom: 1px dashed var(--hb-card-border);
+  }
+
+  .kcb-row:last-child {
+    padding-bottom: 0;
+    border-bottom: none;
+  }
+
+  .kcb-row-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem 0.75rem;
+    margin-bottom: 0.45rem;
+  }
+
+  .kcb-config {
+    display: block;
+    font: 700 0.9rem/1.3 var(--sl-font-mono);
+    color: var(--hb-ink);
+  }
+
+  .kcb-scope {
+    display: block;
+    font-size: 0.77rem;
+    line-height: 1.35;
+    color: var(--hb-muted);
+    margin-top: 0.1rem;
+  }
+
+  .kcb-track {
+    display: flex;
+    width: 100%;
+    height: 1.45rem;
+    border: 1px solid var(--hb-card-border);
+    border-radius: 3px;
+    overflow: hidden;
+    background: var(--sl-color-gray-6);
+  }
+
+  .kcb-fill {
+    display: flex;
+    align-items: center;
+    padding-left: 0.5rem;
+    height: 100%;
+    min-width: 4px;
+  }
+
+  .kcb-fill-emerald { background: var(--hb-emerald); color: #052e16; }
+  .kcb-fill-blue { background: var(--hb-blue); color: #082f49; }
+  .kcb-fill-amber { background: var(--hibou-amber); color: #451a03; }
+
+  .kcb-bar-text {
+    font: 700 0.74rem/1 var(--sl-font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .kcb-blind {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 0.5rem;
+    height: 100%;
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--hb-red-bg),
+      var(--hb-red-bg) 7px,
+      color-mix(in srgb, var(--hb-red) 24%, transparent) 7px,
+      color-mix(in srgb, var(--hb-red) 24%, transparent) 13px
+    );
+    border-left: 1px solid color-mix(in srgb, var(--hb-red) 45%, transparent);
+  }
+
+  .kcb-swatch-blind {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--hb-red-bg),
+      var(--hb-red-bg) 4px,
+      color-mix(in srgb, var(--hb-red) 40%, transparent) 4px,
+      color-mix(in srgb, var(--hb-red) 40%, transparent) 8px
+    );
+    border: 1px solid color-mix(in srgb, var(--hb-red) 45%, transparent);
+  }
+
+  .kcb-blind-text {
+    font: 600 0.72rem/1 var(--sl-font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--hb-red);
+    white-space: nowrap;
+  }
+
+  .kcb-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.3rem 0.75rem;
+    margin-top: 0.35rem;
+    font: 500 0.75rem/1.3 var(--sl-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kcb-meta-analyzed { color: var(--hb-ink); }
+  .kcb-meta-blind { color: var(--hb-muted); }
+</style>

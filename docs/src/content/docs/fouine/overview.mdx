@@ -22,7 +22,7 @@ Fouine ships **762 embedded rules** (`160` SAST/IaC/Meta + `602` secret detector
 
 | Surface | Domain Code | Capabilities |
 | :--- | :--- | :--- |
-| **Java, Go, Rust, TS/JS, Python, C#, Kotlin, PHP, C/C++** | `JAVA`, `GO`, `RUST`, `TS`, `PY`, `CS`, `KT`, `PHP`, `CPP` | Tier-1 cross-file `FlowIR` taint analysis + structural AST matching + embedded `TaintModelPack` |
+| **Java, Go, Rust, TS/JS, Python, C#, Kotlin, PHP, C, C++** | `JAVA`, `GO`, `RUST`, `TS`, `PY`, `CS`, `KT`, `PHP`, `C`, `CPP` | Tier-1 cross-file `FlowIR` taint analysis + structural AST matching + embedded `TaintModelPack` (with dual C/C++ `.h` header indexing) |
 | **Ruby** | `RB` | Tier-2 AST and structural pattern checks |
 | **Kubernetes & Helm** | `K8S` | YAML resource graph checks and Helm template provenance |
 | **Terraform / OpenTofu** | `TF` | HCL2 resource graph and variable reference analysis |

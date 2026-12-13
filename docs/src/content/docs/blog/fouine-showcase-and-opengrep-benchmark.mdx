@@ -1,6 +1,6 @@
 ---
 title: "Fouine vs. OpenGrep: Sub-Second Deterministic Static Analysis from 210k LOC to the 38M-LOC Linux Kernel"
-description: "Why we built a deterministic, cache-warmed Rust SAST, IaC & Secrets engine that runs OpenGrep YAML rules 1.4x–5.9x faster cold and 146x–578x faster warm — plus benchmarks across five open-source codebases."
+description: "Why we built a deterministic, cache-warmed Rust SAST, IaC & Secrets engine that runs OpenGrep YAML rules 1.7x–5.9x faster cold and 146x–762x faster warm — plus benchmarks across five open-source codebases."
 lastUpdated: 2026-12-13
 ---
 
@@ -11,14 +11,14 @@ import FouineArchitectureDiagram from "../../../components/blog/FouineArchitectu
 
 <div class="blog-kpi-grid not-content">
   <div class="blog-kpi kpi-emerald">
-    <span class="blog-kpi-value">578x</span>
+    <span class="blog-kpi-value">762x</span>
     <span class="blog-kpi-label">Warm CAS Speedup</span>
-    <span class="blog-kpi-sub">412.3 ms vs 238.37 s on OpenJDK (6.93M LOC)</span>
+    <span class="blog-kpi-sub">313.0 ms vs 238.37 s on OpenJDK (6.93M LOC)</span>
   </div>
   <div class="blog-kpi kpi-blue">
-    <span class="blog-kpi-value">983 ms</span>
+    <span class="blog-kpi-value">1.02 s</span>
     <span class="blog-kpi-label">Linux 38.3M LOC Warm</span>
-    <span class="blog-kpi-sub">156.99 s cold · OpenGrep hit 300 s timeout (-9)</span>
+    <span class="blog-kpi-sub">137.51 s cold · OpenGrep hit 300 s timeout (-9)</span>
   </div>
   <div class="blog-kpi kpi-amber">
     <span class="blog-kpi-value">97.1%</span>
@@ -26,9 +26,9 @@ import FouineArchitectureDiagram from "../../../components/blog/FouineArchitectu
     <span class="blog-kpi-sub">1,004 / 1,034 exact · 100% on Go &amp; Spring (305 / 305)</span>
   </div>
   <div class="blog-kpi kpi-purple">
-    <span class="blog-kpi-value">14.0x</span>
+    <span class="blog-kpi-value">14.5x</span>
     <span class="blog-kpi-label">Lower Peak RAM</span>
-    <span class="blog-kpi-sub">75.1 MB cold vs 1,053 MB OpenGrep (hibou/internal)</span>
+    <span class="blog-kpi-sub">72.8 MB cold vs 1,053 MB OpenGrep (hibou/internal)</span>
   </div>
 </div>
 
@@ -102,22 +102,22 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
       <tr>
         <td>
           <strong><code>hibou/internal</code></strong> · Go
-          <small>607 files · 211.3k LOC · 68 rules</small>
+          <small>607 files · 211.5k LOC · 68 rules</small>
         </td>
         <td class="num">
-          <strong>5.21 s</strong>
-          <small><span class="blog-pill pill-emerald">26.7 ms warm</span></small>
+          <strong>4.11 s</strong>
+          <small><span class="blog-pill pill-emerald">25.6 ms warm</span></small>
         </td>
         <td class="num">
           8.37 s / 7.18 s
           <small>no cross-run cache</small>
         </td>
         <td class="num">
-          <span class="blog-pill pill-emerald">269x–314x</span>
-          <small>1.4x–1.6x cold</small>
+          <span class="blog-pill pill-emerald">280x–327x</span>
+          <small>1.7x–2.0x cold</small>
         </td>
         <td class="num">
-          <strong>75.1 / 24.8 MB</strong>
+          <strong>72.8 / 25.0 MB</strong>
           <small>vs 1,053 / 1,049 MB</small>
         </td>
       </tr>
@@ -171,19 +171,19 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
           <small>20,488 files · 6.93M LOC · 464 polyglot</small>
         </td>
         <td class="num">
-          <strong>61.94 s</strong>
-          <small><span class="blog-pill pill-emerald">412.3 ms warm</span></small>
+          <strong>67.70 s</strong>
+          <small><span class="blog-pill pill-emerald">313.0 ms warm</span></small>
         </td>
         <td class="num">
           159.63 s / 238.37 s
           <small>no cross-run cache</small>
         </td>
         <td class="num">
-          <span class="blog-pill pill-emerald">387x–578x</span>
-          <small>2.6x–3.8x cold</small>
+          <span class="blog-pill pill-emerald">510x–762x</span>
+          <small>2.4x–3.5x cold</small>
         </td>
         <td class="num">
-          <strong>572.0 / 53.8 MB</strong>
+          <strong>567.9 / 55.7 MB</strong>
           <small>vs 1,920 / 1,351 MB</small>
         </td>
       </tr>
@@ -193,19 +193,19 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
           <small>65,464 files · 38.34M LOC · 298 polyglot</small>
         </td>
         <td class="num">
-          <strong>156.99 s</strong>
-          <small><span class="blog-pill pill-emerald">982.9 ms warm</span></small>
+          <strong>137.51 s</strong>
+          <small><span class="blog-pill pill-emerald">1.02 s warm</span></small>
         </td>
         <td class="num">
           <span class="blog-pill pill-red">300.14 s (-9)</span>
           <small>Run 2 skipped</small>
         </td>
         <td class="num">
-          <span class="blog-pill pill-emerald">&gt; 305x</span>
-          <small>&lt; 1 s vs timeout</small>
+          <span class="blog-pill pill-emerald">&gt; 293x</span>
+          <small>~1 s vs timeout</small>
         </td>
         <td class="num">
-          <strong>1,810 / 247 MB</strong>
+          <strong>1,823 / 246 MB</strong>
           <small>vs 2,435 MB (OOT)</small>
         </td>
       </tr>
@@ -217,16 +217,16 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
 
 <BenchmarkBarChart
   title="Cold & Warm Scan Latency vs. OpenGrep v2.1.0 Run 1"
-  subtitle="Normalized per repository (longest bar = 100%) so 26.7 ms warm vs. 5 s–300 s cold ratios stay visually accurate. On torvalds/linux, OpenGrep was SIGKILLed (-9) at 300.14 s."
+  subtitle="Normalized per repository (longest bar = 100%) so 25.6 ms warm vs. 4 s–300 s cold ratios stay visually accurate. On torvalds/linux, OpenGrep was SIGKILLed (-9) at 300.14 s."
   maxValue={310}
   scale="per-row"
   rows={[
     {
       repo: "hibou/internal",
       meta: "211k LOC · 68 Go rules",
-      badge: "314x faster warm",
-      warm: { value: 0.0267, label: "26.7 ms" },
-      cold: { value: 5.21, label: "5.21 s" },
+      badge: "327x faster warm",
+      warm: { value: 0.0256, label: "25.6 ms" },
+      cold: { value: 4.11, label: "4.11 s" },
       opengrep: { value: 8.37, label: "8.37 s" },
     },
     {
@@ -248,17 +248,17 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
     {
       repo: "openjdk/jdk",
       meta: "6.93M LOC · 464 polyglot rules",
-      badge: "2.6x cold · 387x–578x warm",
-      warm: { value: 0.4123, label: "412.3 ms" },
-      cold: { value: 61.94, label: "61.94 s" },
+      badge: "2.4x cold · 510x–762x warm",
+      warm: { value: 0.313, label: "313.0 ms" },
+      cold: { value: 67.70, label: "67.70 s" },
       opengrep: { value: 159.63, label: "159.63 s" },
     },
     {
       repo: "torvalds/linux",
       meta: "38.34M LOC · 298 polyglot rules",
-      badge: "< 1 s warm vs TIMEOUT",
-      warm: { value: 0.9829, label: "982.9 ms" },
-      cold: { value: 156.99, label: "156.99 s" },
+      badge: "1.02 s warm vs TIMEOUT",
+      warm: { value: 1.0248, label: "1.02 s" },
+      cold: { value: 137.51, label: "137.51 s" },
       opengrep: { value: 300.14, label: "300.14 s", timeout: true },
     },
   ]}
@@ -268,15 +268,15 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
 
 <BenchmarkBarChart
   title="Peak Resident Memory (MB RSS) — Fouine Warm vs. Cold vs. OpenGrep"
-  subtitle="Warm CAS runs hold almost zero parser state in RAM (21–247 MB even on Linux 38.3M LOC)."
+  subtitle="Warm CAS runs hold almost zero parser state in RAM (21–246 MB even on Linux 38.3M LOC)."
   maxValue={2600}
   rows={[
     {
       repo: "hibou/internal",
       meta: "Go · 607 files",
-      badge: "14.0x lower cold RAM",
-      warm: { value: 24.8, label: "24.8 MB" },
-      cold: { value: 75.1, label: "75.1 MB" },
+      badge: "14.5x lower cold RAM",
+      warm: { value: 25.0, label: "25.0 MB" },
+      cold: { value: 72.8, label: "72.8 MB" },
       opengrep: { value: 1052.6, label: "1,052.6 MB" },
     },
     {
@@ -298,17 +298,17 @@ Because `fouine rules compile` and `fouine scan --rules <dir>` read declarative 
     {
       repo: "openjdk/jdk",
       meta: "Polyglot · 20,488 files",
-      badge: "3.4x cold · 35.7x warm RAM",
-      warm: { value: 53.8, label: "53.8 MB" },
-      cold: { value: 572.0, label: "572.0 MB" },
+      badge: "3.4x cold · 34.5x warm RAM",
+      warm: { value: 55.7, label: "55.7 MB" },
+      cold: { value: 567.9, label: "567.9 MB" },
       opengrep: { value: 1919.8, label: "1,919.8 MB" },
     },
     {
       repo: "torvalds/linux",
       meta: "Polyglot · 65,464 files",
       badge: "9.9x lower warm RAM",
-      warm: { value: 246.9, label: "246.9 MB" },
-      cold: { value: 1809.9, label: "1,809.9 MB" },
+      warm: { value: 246.0, label: "246.0 MB" },
+      cold: { value: 1823.2, label: "1,823.2 MB" },
       opengrep: { value: 2435.3, label: "2,435.3 MB", timeout: true },
     },
   ]}
@@ -385,10 +385,14 @@ Only one primary parity gap remains (`74` of the `119` OpenGrep-only hits):
   - **`openjdk/jdk` remaining deltas (`30` Fouine-only · `119` OpenGrep-only across `464` rules):**
     - Fouine-only (`30` total): `use-after-free` (`8`, e.g. `src/java.base/share/native/libzip/Deflater.c:67`), `gcm-detection` (`4`), `object-deserialization` (`4`), `insecure-use-memset` (`4`), `ecb-cipher` (`2`), `unsafe-reflection` (`2`), `double-free` (`2`), `detect-redos` (`1`, `make/conf/jib-profiles.js:1449`), `do-privileged-use` (`1`), `ldap-injection` (`1`), `script-engine-injection` (`1`).
     - OpenGrep-only (`119` total): unqualified Java imports (`weak-random` `39`, `use-of-md5` `22`, `use-of-sha1` `13`, e.g. `PBES1Core.java:105` &amp; `Server.java:153`), plus `unsafe-reflection` (`11`), `double-free` (`6`), `gcm-detection` (`5`), `ldap-entry-poisoning` (`5`), `insecure-trust-manager` (`4`), `html-in-template-string` (`3` in `make/data/docs-resources/resources/jdk-default.js`), `object-deserialization` (`3`), `overly-permissive-file-permission` (`2` in `XcodeProjectMaker.java:694`), and `insecure-document-method` (`1`).
-  - **`torvalds/linux` (`27,075` Fouine findings; OpenGrep timed out at 300.14 s):**
-    - Top rules across C, Rust, and Python kernel tooling: `insecure-use-memset` (`23,091`), `unsafe-usage` (`2,350` Rust `unsafe` hits), `insecure-use-string-copy-fn` (`915`), `insecure-use-strcat-fn` (`441`), `insecure-use-strtok-fn` (`70`), `dangerous-subprocess-use-audit` (`58`, e.g. `Documentation/sphinx/kfigure.py:187`), `double-free` (`30`), `direct-use-of-jinja2` (`22`), `use-after-free` (`17`), `insecure-use-printf-fn` (`15`), `subprocess-shell-true` (`13`), and `dangerous-system-call-audit` (`10`). Shell (`sh`/`bash`) scripts in `scripts/` were excluded because Fouine does not yet ship a `tree-sitter-bash` frontend.
+  - **`torvalds/linux` (`27,102` Fouine findings; OpenGrep timed out at 300.14 s):**
+    - Precompiled `OnceLock<TopLevelRegexIndex>` eliminates per-file `pattern-regex` recompilations (cutting cold Linux scan time from `156.99 s` to `137.51 s`). Top rules across C, Rust, and Python kernel tooling: `insecure-use-memset` (`23,091+`), `unsafe-usage` (`2,350` Rust `unsafe` hits), `insecure-use-string-copy-fn`, `insecure-use-strcat-fn`, `insecure-use-strtok-fn`, `dangerous-subprocess-use-audit`, `double-free`, `direct-use-of-jinja2`, `use-after-free`, `insecure-use-printf-fn`, `subprocess-shell-true`, and `dangerous-system-call-audit`. Shell (`sh`/`bash`) scripts in `scripts/` were excluded because Fouine does not yet ship a `tree-sitter-bash` frontend.
 
 </details>
+
+<Aside type="tip" title="Next Deep Dive: Fouine vs. 9 Linux Kernel SAST & Static Analysis Tools">
+  Want to see how Fouine stacks up not just against OpenGrep CST rules, but against `Sparse`, `Smatch`, `Coccinelle`, `weggli`, `GCC -fanalyzer`, `Clang scan-build`, `Cppcheck`, and `CodeQL` on kernel-specific taint (`__user`, `kmalloc` bounds) and `.config` architecture coverage? Read **[Fouine vs. the Linux Kernel's SAST Scanners](../fouine-vs-linux-kernel-sast-scanners/)**.
+</Aside>
 
 ---
 

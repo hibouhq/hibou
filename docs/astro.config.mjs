@@ -139,6 +139,7 @@ if (pres.length > 0) {
                     label: "Blog",
                     items: [
                         { label: "Overview", slug: "blog" },
+                        { label: "Fouine vs. Linux Kernel SAST Scanners", slug: "blog/fouine-vs-linux-kernel-sast-scanners" },
                         { label: "Fouine vs. OpenGrep Benchmark", slug: "blog/fouine-showcase-and-opengrep-benchmark" },
                     ],
                 },

@@ -1,0 +1,545 @@
+---
+title: "Fouine vs. the Linux Kernel's SAST Scanners: Sparse, Smatch, Coccinelle, weggli, CodeQL & Co."
+description: "An empirical 10-scanner benchmark across torvalds/linux (66,134 files / 38.65M LOC) and drivers/usb/: comparing build-coupled analyzers, AST matchers, and Fouine's sub-second cross-file FlowIR + CAS engine."
+lastUpdated: 2026-12-13
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import KernelConfigBlindSpotChart from "../../../components/blog/KernelConfigBlindSpotChart.astro";
+import LinuxScannerChart from "../../../components/blog/LinuxScannerChart.astro";
+
+<div class="blog-kpi-grid not-content">
+  <div class="blog-kpi kpi-emerald">
+    <span class="blog-kpi-value">100%</span>
+    <span class="blog-kpi-label">Kernel Tree Coverage</span>
+    <span class="blog-kpi-sub">66,134 C, header, Rust &amp; Python files vs 7.8% defconfig / 70.5% allmodconfig</span>
+  </div>
+  <div class="blog-kpi kpi-blue">
+    <span class="blog-kpi-value">196 ms</span>
+    <span class="blog-kpi-label">Live LSP didChange</span>
+    <span class="blog-kpi-sub">202.0 ms warm CAS · 3.62 s cold on drivers/usb/ vs 97 s–348.5 s build-coupled</span>
+  </div>
+  <div class="blog-kpi kpi-amber">
+    <span class="blog-kpi-value">1.000</span>
+    <span class="blog-kpi-label">Ground-Truth F1</span>
+    <span class="blog-kpi-sub">12/12 TP, 0/5 FP across multi-arch &amp; polyglot taint vs 0.000–0.667 peers</span>
+  </div>
+  <div class="blog-kpi kpi-purple">
+    <span class="blog-kpi-value">96x</span>
+    <span class="blog-kpi-label">Faster Than CodeQL</span>
+    <span class="blog-kpi-sub">3.62 s vs 348.49 s cold on drivers/usb/ (1,725x warm · 34.5 MB vs 1.05 GB DB)</span>
+  </div>
+</div>
+
+The Linux kernel is the most heavily statically analyzed C codebase on earth. Between `Sparse`, `Smatch`, `Coccinelle` (`make coccicheck`), `GCC -fanalyzer`, `Clang scan-build`, `weggli`, `Cppcheck`, `CodeQL`, and `OpenGrep`, kernel maintainers already have nine distinct static analysis workflows.
+
+Yet contributors still wait minutes for build-coupled checks, run scans that go blind outside one `Kconfig` build matrix, or drop security analysis from their editor loop altogether. In this benchmark we put **[Fouine](https://github.com/hibouhq/fouine)** head-to-head against all nine kernel-grade scanners on mainline `torvalds/linux` (`c7e6e95`, **66,134 files / 38.65M LOC**).
+
+<Aside type="tip" title="Companion post: OpenGrep parity & 5-repo benchmark">
+  Looking for cross-ecosystem OpenGrep YAML parity across Go, Java (`openjdk/jdk`), and Linux CST? Read [Fouine vs. OpenGrep: Sub-Second Deterministic Static Analysis from 210k LOC to the 38M-LOC Linux Kernel](../fouine-showcase-and-opengrep-benchmark/).
+</Aside>
+
+---
+
+## 1. Three Architectural Tiers Across 10 Linux Kernel Scanners
+
+Kernel static analyzers fall into three architectural tiers with sharply different tradeoffs between **build coupling**, **interprocedural depth**, **`.config` blindness**, and **developer latency**:
+
+<div class="blog-table-wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th>Architectural Tier</th>
+        <th>Scanners Benchmarked</th>
+        <th>Requires Kbuild / Preprocessor</th>
+        <th>Cross-File Taint</th>
+        <th>Languages &amp; IDE Loop</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Tier 1 · Build-Coupled Preprocessed</strong></td>
+        <td><code>Sparse 0.6.4</code>, <code>Smatch 0.6.4</code>, <code>GCC 13 -fanalyzer</code>, <code>Clang 18 scan-build</code>, <code>CodeQL 2.27.6</code></td>
+        <td><span class="blog-pill pill-red">Required</span> (<code>defconfig</code> / <code>allmodconfig</code>)</td>
+        <td><code>Smatch</code> (SQLite DB), <code>CodeQL</code> (QL DB)</td>
+        <td>Compiled C units only · Batch CI / no sub-second LSP</td>
+      </tr>
+      <tr>
+        <td><strong>Tier 2 · Unbuilt AST / Semantic C</strong></td>
+        <td><code>Coccinelle 1.1.1</code>, <code>weggli 0.2.4</code>, <code>Cppcheck 2.13.0</code>, <code>OpenGrep v2.1.0</code></td>
+        <td><span class="blog-pill pill-emerald">None</span> (no compiler invocation)</td>
+        <td><span class="blog-pill pill-muted">No (OSS)</span> Intra-function / single-file CST</td>
+        <td>C/H (plus Rust/Py regex/CST in OpenGrep) · No shared CAS or LSP</td>
+      </tr>
+      <tr>
+        <td><strong>Tier 3 · Unpreprocessed CST + FlowIR + CAS</strong></td>
+        <td><strong>Fouine</strong> (<code>tree-sitter-cpp</code> + ANF <code>FlowIR</code> + Tarjan SCC + <code>BLAKE3</code> CAS)</td>
+        <td><span class="blog-pill pill-emerald">None</span> (scans all branches &amp; <code>arch/*</code>)</td>
+        <td><span class="blog-pill pill-blue">Yes</span> Bottom-up <code>SummaryPack</code> with early cutoff</td>
+        <td>10 cross-file languages (C, C++, Rust, Python…) + <code>fouine lsp</code></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+### Crediting `Sparse` and `Smatch` Where Preprocessed Semantics Are Indispensable
+
+This benchmark does **not** argue that unpreprocessed CST/CFG analysis replaces `Sparse` or `Smatch`. Both solve kernel-specific invariants that require full C preprocessor expansion and type resolution:
+
+- **`Sparse`** validates address-space qualifiers (`__user`, `__iomem`, `__rcu`, `__percpu`), endianness tags (`__be32`, `__le32`, `__bitwise`), and sparse context/lock imbalance (`__acquires` / `__releases`).
+- **`Smatch`** executes path-sensitive symbolic integer range propagation over expanded C, building a persistent cross-function database that tracks exact struct field bounds and lock states across helper boundaries.
+
+Where Fouine wins is **the layer before and beside Kbuild**: zero-build whole-tree visibility across every `arch/*` and inactive `#ifdef`, **multi-language** coverage (C + Rust-for-Linux + Python tooling in `tools/`), and **sub-second incremental CAS + LSP feedback** (`196.1 ms` on keystroke, `202.0 ms` cached CLI) so security checks run during editing rather than only in nightly builds.
+
+<Aside type="note" title="No kernel-specific hardcoding inside Fouine">
+  Everything kernel-specific in this benchmark—<code>__user</code> parameter sources, <code>copy_from_user</code>, <code>min_t</code>/<code>clamp</code> bounds checks, <code>kmalloc</code>/<code>memcpy</code>/<code>call_usermodehelper</code> sinks, and C kernel CST rules—lives declaratively in YAML packs compiled with <code>fouine rules compile --namespace kernel</code>. Fouine's core <code>fouine-lang-cpp</code> frontend uses generic ISO C/C++ address-of and <code>exact_place</code> IR lowering.
+</Aside>
+
+---
+
+## 2. Experiment 1: The `.config` & `#ifdef` Blind Spot (`torvalds/linux`)
+
+To measure what single-architecture kernel builds actually touch, we inventoried `torvalds/linux` at commit `c7e6e95` and compared `make -n` translation units against Fouine's file walker:
+
+- **`.c` sources:** `37,805` files (`27,097,458` LOC)
+- **`.h` headers:** `27,305` files (`11,203,169` LOC)
+- **`.rs` Rust-for-Linux:** `568` files (`210,554` LOC)
+- **`.py` scripts &amp; tooling:** `456` files (`135,667` LOC)
+- **Total analyzed by Fouine:** **`66,134` files (`38,646,848` LOC)** across all 21 kernel architectures (excluding `1,348` assembly `.S` files).
+
+<KernelConfigBlindSpotChart />
+
+Even **`x86_64 allmodconfig`**—after an `11.22 s` Kbuild config/prepare step—still leaves **`11,145` `.c` files (`29.5%`) completely uncompiled**, alongside `1,024` Rust and Python files and every `#ifdef`-guarded alternative configuration branch (`lib/kobject_uevent.c` under `#ifdef CONFIG_UEVENT_HELPER` is a real example in Section 6). Under **`x86_64 defconfig`**, **`92.2%` of `.c` files are blind** (`2,955 / 37,805`).
+
+<details class="blog-details">
+  <summary>Non-x86 &amp; Multi-Architecture C Files Under arch/ (4,123 .c files across 21 architectures)</summary>
+  <div class="blog-table-wrap not-content">
+    <table>
+      <thead>
+        <tr>
+          <th>Architecture</th>
+          <th class="num"><code>.c</code> Files</th>
+          <th>Architecture</th>
+          <th class="num"><code>.c</code> Files</th>
+          <th>Architecture</th>
+          <th class="num"><code>.c</code> Files</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>arch/powerpc</code></td><td class="num">715</td><td><code>arch/sparc</code></td><td class="num">145</td><td><code>arch/csky</code></td><td class="num">50</td></tr>
+        <tr><td><code>arch/arm</code></td><td class="num">649</td><td><code>arch/riscv</code></td><td class="num">142</td><td><code>arch/arc</code></td><td class="num">42</td></tr>
+        <tr><td><code>arch/x86</code></td><td class="num">582</td><td><code>arch/m68k</code></td><td class="num">137</td><td><code>arch/microblaze</code></td><td class="num">40</td></tr>
+        <tr><td><code>arch/mips</code></td><td class="num">581</td><td><code>arch/loongarch</code></td><td class="num">96</td><td><code>arch/xtensa</code></td><td class="num">38</td></tr>
+        <tr><td><code>arch/sh</code></td><td class="num">286</td><td><code>arch/parisc</code></td><td class="num">91</td><td><code>arch/nios2</code></td><td class="num">33</td></tr>
+        <tr><td><code>arch/arm64</code></td><td class="num">203</td><td><code>arch/um</code></td><td class="num">90</td><td><code>arch/openrisc</code></td><td class="num">27</td></tr>
+        <tr><td><code>arch/s390</code></td><td class="num">196</td><td><code>arch/alpha</code></td><td class="num">89</td><td><code>arch/hexagon</code></td><td class="num">24</td></tr>
+      </tbody>
+    </table>
+  </div>
+</details>
+
+---
+
+## 3. Experiment 2: Real Kernel Subsystem Head-to-Head (`drivers/usb/`)
+
+`drivers/usb/` contains **789 C and header files** (`562` `.c` + `227` `.h`). Under `x86_64 allmodconfig`, Kbuild compiles `508` C units (`64.4%` of files in `drivers/usb/`), leaving vendor drivers gated on non-x86 `Kconfig` options and header files unbuilt unless explicitly included.
+
+We ran all **10 scanners sequentially at `-j 20`** on the exact same `drivers/usb/` tree, measuring cold wall time, Kbuild prep time, 1-file edit latency (`drivers/usb/core/hub.c`), live LSP latency (`fouine lsp`), peak RSS (`os.wait4`), and on-disk cache/database size:
+
+<LinuxScannerChart />
+
+<div class="blog-table-wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th>Scanner &amp; Mode</th>
+        <th class="num">Cold Scan</th>
+        <th class="num">Kbuild Prep</th>
+        <th class="num">Warm / 1-File Edit</th>
+        <th class="num">Peak RSS</th>
+        <th class="num">Files Covered</th>
+        <th class="num">Output</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Fouine</strong> (<code>linux-kernel.rpack</code>, 13 rules)</td>
+        <td class="num"><strong>3.62 s</strong><small>cross-file FlowIR + CST</small></td>
+        <td class="num"><span class="blog-pill pill-emerald">0.00 s</span></td>
+        <td class="num"><strong>202.0 ms</strong> warm<small>2.00 s 1-file edit · 196.1 ms LSP</small></td>
+        <td class="num">485.0 MB<small>16.9 MB warm</small></td>
+        <td class="num"><span class="blog-pill pill-emerald">789 / 789</span><small>100% · 34.5 MB CAS</small></td>
+        <td class="num">14<small>taint + CST</small></td>
+      </tr>
+      <tr>
+        <td><strong>weggli <code>0.2.4</code></strong> (6 queries)</td>
+        <td class="num">3.22 s</td>
+        <td class="num">0.00 s</td>
+        <td class="num">—</td>
+        <td class="num">61.5 MB</td>
+        <td class="num">789 (C only)<small>intra-function</small></td>
+        <td class="num">428<small>raw hits</small></td>
+      </tr>
+      <tr>
+        <td><strong>Coccinelle</strong> (3-rule <code>.cocci</code>)</td>
+        <td class="num">4.22 s</td>
+        <td class="num">0.00 s</td>
+        <td class="num">—</td>
+        <td class="num">59.6 MB</td>
+        <td class="num">C/H only</td>
+        <td class="num">70<small>structural</small></td>
+      </tr>
+      <tr>
+        <td><strong>OpenGrep <code>v2.1.0</code></strong> (8 CST rules)</td>
+        <td class="num">16.06 s</td>
+        <td class="num">0.00 s</td>
+        <td class="num">—</td>
+        <td class="num">1,304.1 MB</td>
+        <td class="num">789<small>no cross-file taint</small></td>
+        <td class="num">19<small>CST only</small></td>
+      </tr>
+      <tr>
+        <td><strong>Sparse <code>0.6.4</code></strong> (<code>make C=2</code>)</td>
+        <td class="num">96.97 s</td>
+        <td class="num">+9.02 s</td>
+        <td class="num">5.22 s 1-file edit</td>
+        <td class="num">200.6 MB</td>
+        <td class="num"><span class="blog-pill pill-amber">508 / 789</span><small>64.4% compiled</small></td>
+        <td class="num">259 warn<small>+2,263 err</small></td>
+      </tr>
+      <tr>
+        <td><strong>Clang <code>scan-build</code></strong> (<code>LLVM=1</code>)</td>
+        <td class="num">122.75 s</td>
+        <td class="num">+11.22 s</td>
+        <td class="num">—</td>
+        <td class="num">184.5 MB</td>
+        <td class="num"><span class="blog-pill pill-amber">508 / 789</span><small>64.4% compiled</small></td>
+        <td class="num">0 bugs</td>
+      </tr>
+      <tr>
+        <td><strong>GCC 13 <code>-fanalyzer</code></strong></td>
+        <td class="num">152.75 s</td>
+        <td class="num">+9.02 s</td>
+        <td class="num">36.44 s 1-file edit</td>
+        <td class="num">2,039.6 MB</td>
+        <td class="num"><span class="blog-pill pill-amber">508 / 789</span><small>64.4% compiled</small></td>
+        <td class="num">164<small>analyzer</small></td>
+      </tr>
+      <tr>
+        <td><strong>Smatch <code>0.6.4</code></strong> (<code>-p=kernel</code>)</td>
+        <td class="num">177.86 s</td>
+        <td class="num">+9.02 s</td>
+        <td class="num">15.22 s 1-file edit</td>
+        <td class="num">872.1 MB</td>
+        <td class="num"><span class="blog-pill pill-amber">508 / 789</span><small>64.4% compiled</small></td>
+        <td class="num">4 warn<small>+102 err</small></td>
+      </tr>
+      <tr>
+        <td><strong>Cppcheck <code>2.13.0</code></strong></td>
+        <td class="num">265.32 s</td>
+        <td class="num">0.00 s</td>
+        <td class="num">—</td>
+        <td class="num">136.3 MB</td>
+        <td class="num">C/H only</td>
+        <td class="num">19</td>
+      </tr>
+      <tr>
+        <td><strong>Coccinelle</strong> (<code>make coccicheck</code>)</td>
+        <td class="num">297.20 s</td>
+        <td class="num">0.00 s</td>
+        <td class="num">—</td>
+        <td class="num">172.0 MB</td>
+        <td class="num">C only (in-tree)</td>
+        <td class="num">44</td>
+      </tr>
+      <tr>
+        <td><strong>CodeQL <code>2.27.6</code></strong> (<code>cpp-sec-ext</code>)</td>
+        <td class="num"><span class="blog-pill pill-red">348.49 s</span><small>248.0 s create + 100.4 s</small></td>
+        <td class="num">included</td>
+        <td class="num">—</td>
+        <td class="num"><strong>3,637.7 MB</strong><small>1,050.5 MB DB</small></td>
+        <td class="num"><span class="blog-pill pill-amber">508 / 789</span><small>64.4% compiled</small></td>
+        <td class="num">23</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+Key takeaways from `drivers/usb/`:
+- **Cold parity with `weggli`, 4.4x faster than OpenGrep, 27x–96x faster than build-coupled scanners:** Fouine runs **full cross-file FlowIR taint plus CST checks** in **`3.62 s`** with zero Kbuild prep (`4.4x` faster than OpenGrep's `16.06 s` CST-only run, `26.8x` faster than `Sparse`, `49.2x` faster than `Smatch`, and **`96.4x` faster than `CodeQL`**).
+- **Sub-second inner loop:** After the `34.5 MB` CAS cache is warm (versus CodeQL's `1,050.5 MB` database—`30.4x` larger on disk), Fouine re-checks the entire `drivers/usb/` tree in **`202.0 ms`** (`16.9 MB` RSS), re-analyzes a `hub.c` edit across dependent callers in **`2.00 s`** (vs `5.22 s` Sparse, `15.22 s` Smatch, `36.44 s` GCC `-fanalyzer`), and answers live `fouine lsp` `textDocument/didChange` edits in **`196.1 ms`** (`1.10 s` on `didSave`, `3.79 s` cold server init).
+
+---
+
+## 4. Experiment 3: Whole-Kernel Scaling (`66,134` Files / `38.65M` LOC)
+
+Moving from one subsystem (`1.3%` of C files) to the entire mainline tree separates sub-second incremental engines from batch tools:
+
+<div class="blog-table-wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th>Engine &amp; Whole-Tree Workload</th>
+        <th class="num">Cold Wall Time</th>
+        <th class="num">Warm CAS</th>
+        <th class="num">Peak RSS</th>
+        <th>Tree Coverage &amp; Notes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Fouine CST + Polyglot</strong><small>298 OpenGrep-compatible rules (<code>-j 20</code>)</small></td>
+        <td class="num"><strong>137.51 s</strong> (<code>2.29 min</code>)</td>
+        <td class="num"><span class="blog-pill pill-emerald">1.02 s</span></td>
+        <td class="num">1,823.2 MB cold<small>246.0 MB warm</small></td>
+        <td><code>65,464</code> non-test C, `.h`, Rust &amp; Python files · <code>27,102</code> findings</td>
+      </tr>
+      <tr>
+        <td><strong>Fouine Cross-File FlowIR + CST</strong><small><code>linux-kernel.rpack</code>, 13 rules (<code>-j 20</code>)</small></td>
+        <td class="num"><strong>817.44 s</strong> (<code>13.62 min</code>)</td>
+        <td class="num"><em>CI warm target</em></td>
+        <td class="num">~11–16 GB (32 GB CI)<small>752,993 SCC summaries</small></td>
+        <td><code>65,864</code> code units solved in one whole-tree interprocedural pass · <code>2,624</code> findings</td>
+      </tr>
+      <tr>
+        <td><strong>weggli <code>0.2.4</code></strong><small>6 AST queries (<code>RAYON_NUM_THREADS=8</code>, <code>300 s</code> cap)</small></td>
+        <td class="num"><span class="blog-pill pill-red">&gt; 299.82 s (TIMEOUT)</span></td>
+        <td class="num">—</td>
+        <td class="num">5,695.2 MB</td>
+        <td>Query #2 (<code>sizeof($p)</code> with metavariable <code>$alloc</code>) alone took <code>267.71 s</code> &amp; <code>5.70 GB</code> RAM; #3 timed out at <code>300 s</code>; #4–#6 skipped</td>
+      </tr>
+      <tr>
+        <td><strong>OpenGrep <code>v2.1.0</code> (8 CST rules)</strong><small><code>linux-kernel-cst.yaml</code> across <code>65,307</code> files (<code>-j 8</code>)</small></td>
+        <td class="num"><span class="blog-pill pill-red">300.07 s (-9)</span></td>
+        <td class="num">—</td>
+        <td class="num">1,039.2 MB</td>
+        <td>Timed out (<code>SIGKILL</code>) at <code>300 s</code>; also hit <code>300.14 s (-9)</code> at <code>2,435 MB</code> on the 298-rule pack</td>
+      </tr>
+      <tr>
+        <td><strong>Build-Coupled Kbuild Tiers</strong><small><code>Sparse</code>, <code>Clang</code>, <code>GCC -fanalyzer</code>, <code>Smatch</code>, <code>CodeQL</code></small></td>
+        <td class="num"><span class="blog-pill pill-red">&gt; 300 s (5.8x–52.5x USB)</span></td>
+        <td class="num">—</td>
+        <td class="num">200 MB–3.6+ GB (USB)<small>508 → 26,660 .c</small></td>
+        <td>Already require <code>97.0 s–348.5 s</code> on just <code>508</code> compiled `.c` files in <code>drivers/usb/</code> (<code>defconfig</code> compiles <code>5.8x</code> more, <code>allmodconfig</code> <code>52.5x</code> more)</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+### Operational Memory Guidance for Whole-Tree Kernel CI
+
+Engineering benchmarks should be honest about resource envelopes:
+
+- **Developer laptops &amp; 16–19 GB devcontainers:** Run **Fouine CST + Polyglot** across all 66k files (`137.51 s` cold at `1.82 GB` RSS; **`1.02 s`** warm CAS at `246 MB` RSS), plus **subsystem-scoped cross-file `FlowIR` taint** (like `drivers/usb/`: `3.62 s` cold at `485 MB` RSS, `202 ms` warm at `16.9 MB` RSS, `196 ms` LSP).
+- **Whole-kernel cross-file `FlowIR` taint across `752,993` SCC summaries:** Run the full `817.44 s` cold pass on a **32 GB CI runner** (`11–16 GB` peak RSS when solving three-quarters of a million interprocedural summaries at once—running whole-tree `--cache-dir` hydration at `-j 20` inside a `19 GiB` container pushes pages into swap), then publish the pre-warmed `.fpack` CAS to developers and coding agents for millisecond local checks.
+
+---
+
+## 5. Experiment 4: 17-Case Multi-Arch &amp; Polyglot Ground-Truth Corpus
+
+To measure recall and precision without guessing at unlabelled kernel alerts, we built a **17-case ground-truth suite** (`12` true positives + `5` true negatives): cross-file `__user` dereference, cross-file unbounded `kmalloc` / `memcpy`, `min_t()` / upper-bound `if (req.len > 1024)` sanitizers, `IS_ERR` / `PTR_ERR` pointer mismatches, `sizeof(ptr)` under-allocations, double-`kfree` vs reassigned-to-`NULL` guards, user-controlled `printk`, `call_usermodehelper`, two **ARM64-gated** bugs behind `#ifdef CONFIG_ARM64_VENDOR_EXT`, an unsafe Rust `core::mem::transmute`, and a Python build helper invoking `subprocess.run(..., shell=True)`.
+
+<div class="blog-table-wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th>Scanner</th>
+        <th class="num">TP (of 12)</th>
+        <th class="num">FP (of 5)</th>
+        <th class="num">Precision</th>
+        <th class="num">Recall</th>
+        <th class="num">F1 Score</th>
+        <th class="num">Latency</th>
+        <th class="num">Peak RSS</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Fouine</strong></td>
+        <td class="num"><strong>12</strong></td>
+        <td class="num"><strong>0</strong></td>
+        <td class="num">1.000</td>
+        <td class="num">1.000</td>
+        <td class="num"><span class="blog-pill pill-emerald">1.000</span></td>
+        <td class="num">202.0 ms</td>
+        <td class="num">16.7 MB</td>
+      </tr>
+      <tr>
+        <td><strong>OpenGrep <code>v2.1.0</code></strong></td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.500</td>
+        <td class="num"><span class="blog-pill pill-blue">0.667</span></td>
+        <td class="num">803.7 ms</td>
+        <td class="num">120.6 MB</td>
+      </tr>
+      <tr>
+        <td><strong>weggli <code>0.2.4</code></strong></td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.417</td>
+        <td class="num"><span class="blog-pill pill-blue">0.588</span></td>
+        <td class="num">1,223.5 ms</td>
+        <td class="num">—</td>
+      </tr>
+      <tr>
+        <td><strong>Coccinelle <code>1.1.1</code></strong></td>
+        <td class="num">4</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.333</td>
+        <td class="num"><span class="blog-pill pill-amber">0.500</span></td>
+        <td class="num">401.8 ms</td>
+        <td class="num">23.2 MB</td>
+      </tr>
+      <tr>
+        <td><strong>Sparse <code>0.6.4</code></strong></td>
+        <td class="num">1</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.083</td>
+        <td class="num"><span class="blog-pill pill-muted">0.154</span></td>
+        <td class="num">606.1 ms</td>
+        <td class="num">—</td>
+      </tr>
+      <tr>
+        <td><strong>Smatch <code>0.6.4</code></strong></td>
+        <td class="num">1</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.083</td>
+        <td class="num"><span class="blog-pill pill-muted">0.154</span></td>
+        <td class="num">613.5 ms</td>
+        <td class="num">—</td>
+      </tr>
+      <tr>
+        <td><strong>Clang <code>scan-build</code></strong></td>
+        <td class="num">1</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.083</td>
+        <td class="num"><span class="blog-pill pill-muted">0.154</span></td>
+        <td class="num">1,006.3 ms</td>
+        <td class="num">95.9 MB</td>
+      </tr>
+      <tr>
+        <td><strong>GCC 13 <code>-fanalyzer</code></strong></td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.000</td>
+        <td class="num"><span class="blog-pill pill-muted">0.000</span></td>
+        <td class="num">402.0 ms</td>
+        <td class="num">26.8 MB</td>
+      </tr>
+      <tr>
+        <td><strong>Cppcheck <code>2.13.0</code></strong></td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.000</td>
+        <td class="num"><span class="blog-pill pill-muted">0.000</span></td>
+        <td class="num">201.5 ms</td>
+        <td class="num">16.9 MB</td>
+      </tr>
+      <tr>
+        <td><strong>CodeQL <code>2.27.6</code></strong><small>default <code>cpp-security-extended.qls</code></small></td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">1.000</td>
+        <td class="num">0.000</td>
+        <td class="num"><span class="blog-pill pill-muted">0.000</span></td>
+        <td class="num">21,651.7 ms</td>
+        <td class="num">—</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+Why peers missed half or more of the corpus:
+- **OpenGrep (`6/12`), weggli (`5/12`), Coccinelle (`4/12`)** caught the structural C bugs (plus `arm64_sizeof_ptr` because none of them evaluate `#ifdef`), and OpenGrep added Rust + Python coverage—but **all three missed every cross-file C taint bug and `tp_arm64_unbounded_alloc`**.
+- **Compiler/Kbuild tools (`0/12`–`1/12`)** saw `#ifdef CONFIG_ARM64_VENDOR_EXT` stripped out by the preprocessor, ignored `.rs` and `.py` files, and only flagged isolated intra-procedural C idioms (`tp_cross_file_user_deref` in `Sparse`, `tp_double_kfree` in `Smatch`/`Clang`) unless users author custom kernel QL/Smatch models (`CodeQL` ran out-of-the-box `cpp-security-extended.qls`, which models POSIX `read`/`recv` rather than `copy_from_user`).
+
+---
+
+## 6. Real Mainline `torvalds/linux` Findings &amp; Honest Unpreprocessed Boundaries
+
+Across all `65,864` scanned units in `torvalds/linux @ c7e6e95`, Fouine solved `752,993` SCC summaries and surfaced **`2,624` active findings** across 12 active rules:
+
+<details class="blog-details">
+  <summary>Whole-Tree Findings Breakdown (2,624 active alerts across 12 kernel rules)</summary>
+  <div class="blog-table-wrap not-content">
+    <table>
+      <thead>
+        <tr><th>Rule ID</th><th class="num">Findings</th><th>Track / CWE</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>kernel/user-pointer-raw-deref</code></td><td class="num">1,703</td><td>Track B · Cross-file <code>FlowIR</code> (<code>CWE-822</code>)</td></tr>
+        <tr><td><code>kernel/user-unbounded-memcpy</code></td><td class="num">243</td><td>Track B · Cross-file <code>FlowIR</code> (<code>CWE-120</code>)</td></tr>
+        <tr><td><code>kernel/rust-transmute-audit</code></td><td class="num">185</td><td>Track C · Rust-for-Linux CST/regex audit (<code>CWE-704</code>)</td></tr>
+        <tr><td><code>kernel/user-unbounded-alloc</code></td><td class="num">137</td><td>Track B · Cross-file <code>FlowIR</code> (<code>CWE-789</code>)</td></tr>
+        <tr><td><code>kernel/deref-before-null-check</code></td><td class="num">129</td><td>Track A · C CST pattern (<code>CWE-476</code>)</td></tr>
+        <tr><td><code>kernel/strncmp-untrusted-len</code></td><td class="num">81</td><td>Track A · C CST pattern (<code>CWE-125</code>)</td></tr>
+        <tr><td><code>kernel/unchecked-copy-from-user</code></td><td class="num">78</td><td>Track A · C CST pattern (<code>CWE-252</code>)</td></tr>
+        <tr><td><code>kernel/double-kfree</code></td><td class="num">43</td><td>Track A · C CST pattern (<code>CWE-415</code>)</td></tr>
+        <tr><td><code>kernel/python-subprocess-shell</code></td><td class="num">18</td><td>Track C · Python CST (<code>CWE-78</code>)</td></tr>
+        <tr><td><code>kernel/is-err-ptr-err-mismatch</code></td><td class="num">4</td><td>Track A · C CST pattern (<code>CWE-476</code>)</td></tr>
+        <tr><td><code>kernel/sizeof-pointer-alloc</code></td><td class="num">2</td><td>Track A · C CST pattern (<code>CWE-467</code>)</td></tr>
+        <tr><td><code>kernel/user-usermodehelper-exec</code></td><td class="num">1</td><td>Track B · Cross-file <code>FlowIR</code> (<code>CWE-78</code>)</td></tr>
+      </tbody>
+    </table>
+  </div>
+</details>
+
+Inspecting real alerts on mainline code demonstrates both where Fouine's field-sensitive `FlowIR` shines and where unpreprocessed CST parsing hits concrete C boundaries:
+
+### What Fouine Caught Cleanly on Mainline Linux
+
+1. **Field-sensitive `CWE-789` unbounded `kzalloc` in KVM AMD SEV (`arch/x86/kvm/svm/sev.c:1729-1759`):**
+   In `sev_send_update_data()`, `copy_from_user(&params, ...)` populates `params.guest_len`, `params.hdr_len`, and `params.trans_len`. Line `1743` validates `params.guest_len <= PAGE_SIZE`, so Fouine's field-sensitive path marks `params.guest_len` sanitized. Lines `1753` and `1757`, however, pass `params.hdr_len` and `params.trans_len` into `kzalloc(..., GFP_KERNEL)` **after only checking `!params.hdr_len` (`!= 0`, no upper bound)** and **without `__GFP_NOWARN`**—which on huge user-supplied values triggers the kernel page allocator's `WARN_ON_ONCE` (`panic_on_warn=1` DoS):
+
+   ```c
+   /* arch/x86/kvm/svm/sev.c:1743-1759 */
+   if (params.guest_len > PAGE_SIZE || (params.guest_len + offset) > PAGE_SIZE)
+       return -EINVAL;  /* Fouine sanitizes params.guest_len only */
+   ...
+   hdr = kzalloc(params.hdr_len, GFP_KERNEL);         /* CWE-789 alert (L1753) */
+   ...
+   trans_data = kzalloc(params.trans_len, GFP_KERNEL); /* CWE-789 alert (L1757) */
+   ```
+
+2. **`#ifdef CONFIG_UEVENT_HELPER` visibility (`lib/kobject_uevent.c:614-635`):**
+   The single `kernel/user-usermodehelper-exec` alert across all `38.65M` LOC sits inside `#ifdef CONFIG_UEVENT_HELPER`—disabled on modern `defconfig` kernels (`call_usermodehelper_setup(env->argv[0], ...)` at line `631`). Because Fouine walks inside `#ifdef` blocks, it still analyzes legacy and alternative-config code paths without compiling them.
+
+3. **Interprocedural flow precision across helpers (`drivers/usb/core/devio.c:1802-1844`):**
+   Fouine traces `uurb->buffer_length` cleanly from `proc_submiturb` into `proc_do_submiturb`'s `kmalloc(uurb->buffer_length, GFP_KERNEL | __GFP_NOWARN)` at line `1843`. Upstream guards that sink semantically via `usbfs_increase_memory_usage(u)` (line `1802`) + `__GFP_NOWARN`—a clean showcase of both genuine cross-function taint precision and how subsystem maintainers can encode custom quota helpers as domain sanitizers in `.fouine-models.yaml`.
+
+4. **Polyglot kernel coverage (`drivers/android/binder/` &amp; `tools/`):**
+   In the same pass, Fouine flags `185` Rust `transmute` audit points (covering `core::mem::transmute` uses and `kernel::transmute` trait imports across `drivers/android/binder/allocation.rs` and `drivers/gpu/nova-core/`) plus `18` Python `shell=True` calls such as `tools/cgroup/iocost_coef_gen.py:62,82` (`subprocess.run(..., shell=True)`).
+
+### Where Preprocessed Analyzers Still Win (Honest Unpreprocessed Boundaries)
+
+Triaging the remaining whole-tree alerts surfaces two real cases where unpreprocessed CST/CFG cannot beat `Sparse` or `GCC`/`Smatch` without preprocessor expansion and full struct definitions:
+
+- **C flexible-array member decay (`drivers/usb/core/devio.c:2003`):** `(((struct usbdevfs_urb __user *)arg)->iso_frame_desc)` takes the address of a flexible array member (`iso_frame_desc[]`) without dereferencing user memory. `Sparse` knows `iso_frame_desc` is an array from preprocessed `<linux/usbdevice_fs.h>`, whereas unpreprocessed CST only sees `->`.
+- **Macro-hidden loop reassignments (`drivers/dma/fsl-qdma.c:434-449`):** `kfree(comp_temp);` on line `434` falls through into `list_for_each_entry_safe(comp_temp, _comp_temp, ...)` and another `kfree(comp_temp);` on line `449`. Without macro expansion, `list_for_each_entry_safe` hides the underlying `for (comp_temp = ...)` reassignment, causing structural `double-kfree` rules to misfire across intrusive kernel list iterators.
+
+---
+
+## 7. Reproducibility Appendix
+
+All timings, memory figures, and SARIF counts were recorded sequentially on Linux (`x86_64`) against clean checkouts of **`torvalds/linux @ c7e6e95`** (`-j 20` for Experiment 2, Experiment 4, and Fouine whole-tree runs; `-j 8` for whole-tree `weggli` &amp; `OpenGrep` Experiment 3 checks under a `300 s` cap):
+
+- **Tool versions:** `Fouine` (release binary built from local working tree post-`4c87a77`), `OpenGrep v2.1.0`, `weggli 0.2.4`, `Coccinelle spatch 1.1.1` (OCaml `4.14.1`), `Sparse 0.6.4`, `Smatch 0.6.4`, `GCC 13.3.0`, `Clang 18.1.3`, `Cppcheck 2.13.0`, `CodeQL 2.27.6`.
+- **Rule pack compilation:**
+
+```bash
+./target/release/fouine rules compile \
+  --namespace kernel \
+  scripts/bench/linux-kernel-suite/rules \
+  -o .bench-out/linux-kernel.rpack
+```
+
+- **Benchmark harness:** [`scripts/bench/linux_kernel_bench.py`](https://github.com/hibouhq/fouine/blob/main/scripts/bench/linux_kernel_bench.py) orchestrates Experiments 1–4 against `scripts/bench/linux-kernel-suite/{rules,corpus}` and outputs structured metrics to `.bench-out/linux-scanners/report.json`.
