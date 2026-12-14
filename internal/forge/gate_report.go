@@ -84,7 +84,7 @@ func (a *GatePublisher) finishGateSummary(ctx *gateContext, summary string) stri
 	var b strings.Builder
 	b.WriteString(summary)
 	if ctx.fouineConfigChanged {
-		b.WriteString("\n> **Fouine policy files modified in this PR.** Worker scans use the target branch rules and exclusions.\n")
+		b.WriteString("\n> **Fouine policy files modified in this PR.** Review changes to rules and exclusions before merging.\n")
 	}
 	links := []string{}
 	for _, link := range []string{reportLink("Review coverage & diff on Hibou", a.gateTargetURL(ctx)), reportLink("Open repository in Hibou", a.repoOverviewURL(ctx))} {
@@ -210,7 +210,7 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope, enf
 			highlight = "Applies across domains"
 		}
 		if b.Len() == 0 {
-			b.WriteString("| Check | New | Fixed | Not re-checked | Outcome | Highlights |\n| :--- | ---: | ---: | ---: | :--- | :--- |\n")
+			b.WriteString("| Check | New | Fixed | Unconfirmed | Outcome | Highlights |\n| :--- | ---: | ---: | ---: | :--- | :--- |\n")
 		}
 		fmt.Fprintf(&b, "| **%s** | %s | %s | %s | %s | %s |\n", label, added, resolved, unchecked, outcome, highlight)
 	}
@@ -275,9 +275,9 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	if status.enforcement == enforcementBlocking {
 		mode = "Blocking mode"
 	}
-	headline := "✅ Hibou · All checks clean"
+	headline := "✅ Hibou · Quality gate passed"
 	status.title = "Quality gate passed"
-	status.description = fmt.Sprintf("Clean — 0 new findings · %d fixed", fixed)
+	status.description = fmt.Sprintf("Passed — 0 new findings · %d fixed", fixed)
 	malware, malwareCount := topMalware(d)
 	live := false
 	for i := range d.New {
@@ -360,15 +360,21 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	if absent > 0 {
 		fmt.Fprintf(&b, "%d baseline findings are no longer reported and cannot be counted as verified fixes.\n\n", absent)
 	}
-	if len(g.Notes) > 0 {
-		fmt.Fprintf(&b, "%d policy notes available in Hibou.\n\n", len(g.Notes))
+	if n := len(g.Notes); n == 1 {
+		b.WriteString("1 policy note available in Hibou.\n\n")
+	} else if n > 1 {
+		fmt.Fprintf(&b, "%d policy notes available in Hibou.\n\n", n)
 	}
-	if lines := notRecheckedSummary(d.NotRechecked); len(lines) > 0 || scope.missingOnHead > 0 {
-		if len(lines) > 0 {
-			fmt.Fprintf(&b, "<details><summary>Scan scope · %d not re-checked — still counted, not fixed</summary>\n\n", len(d.NotRechecked))
-		} else {
-			b.WriteString("<details><summary>Scan scope</summary>\n\n")
+	writeCoverageList(&b, "Required checks with coverage on this PR", scope.coverage.Covered)
+	if lines := notRecheckedSummary(d.NotRechecked); len(lines) > 0 || scope.missingOnHead > 0 || len(scope.coverage.AdvisoryLabels) > 0 {
+		b.WriteString("<details><summary>Scan scope")
+		if n := len(d.NotRechecked); n == 1 {
+			b.WriteString(" · 1 baseline finding remains open")
+		} else if n > 1 {
+			fmt.Fprintf(&b, " · %d baseline findings remain open", n)
 		}
+		b.WriteString("</summary>\n\n")
+		writeCoverageList(&b, "Checks awaiting complete evidence", scope.coverage.AdvisoryLabels)
 		if scope.missingOnHead == 1 {
 			b.WriteString("- One baseline inventory source has no matching result on this PR. Packages seen only there are excluded from the comparison.\n")
 		} else if scope.missingOnHead > 1 {
@@ -398,4 +404,22 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	b.WriteString(dependencyReport(g, reportCoreBudget-b.Len(), rows, scope))
 	b.WriteString(reportFileLinks(scope.blobRoot, status.annotations, reportCoreBudget-b.Len()))
 	status.summary = b.String()
+}
+
+func writeCoverageList(b *strings.Builder, label string, items []string) {
+	if len(items) == 0 {
+		return
+	}
+	const limit = 4
+	b.WriteString("**" + label + "** · ")
+	for i, item := range items[:min(limit, len(items))] {
+		if i > 0 {
+			b.WriteString(" · ")
+		}
+		b.WriteString(reportCode(item))
+	}
+	if len(items) > limit {
+		fmt.Fprintf(b, " · %d more in Hibou", len(items)-limit)
+	}
+	b.WriteString("\n\n")
 }

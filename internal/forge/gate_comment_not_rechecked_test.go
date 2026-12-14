@@ -26,7 +26,7 @@ func TestGateCommentListsNotRechecked(t *testing.T) {
 
 	for _, want := range []string{
 		"Incomplete coverage", "| **Code & IaC** | 0 | 1 | 3 |",
-		"3 not re-checked — still counted, not fixed",
+		"3 baseline findings remain open",
 		"`gosec` — `did not run on this build` (2)",
 		"`opengrep oss` — `skipped the file (timeout)` (1)",
 	} {

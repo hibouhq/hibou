@@ -62,9 +62,15 @@ type GatePublisher struct {
 	cooldownTimers sync.Map
 }
 
-// CoverageCheck returns, for a PR head snapshot, the required-coverage gaps
-// that must fail the check (blocking) and those that only warn.
-type CoverageCheck func(ctx context.Context, repoID, headSnapshotID uuid.UUID) (blocking, advisory []string, err error)
+// RequiredCoverage describes the PR head only. A covered scanner can still
+// report findings and cannot establish coverage of an entire domain.
+type RequiredCoverage struct {
+	Covered            []string
+	AdvisoryLabels     []string // Scanner and state only. Keep detailed policy notes in Hibou.
+	Blocking, Advisory []string
+}
+
+type CoverageCheck func(ctx context.Context, repoID, headSnapshotID uuid.UUID) (RequiredCoverage, error)
 
 // SetCoverageCheck wires the scanner-policy coverage evaluation in.
 func (a *GatePublisher) SetCoverageCheck(check CoverageCheck) {
@@ -905,21 +911,21 @@ func notRecheckedSummary(vulns []store.Vulnerability) []string {
 // side knowing any web URL.
 func provenanceLine(annotation *gateContext) string {
 	head := displayCommit(annotation.snapshot.CommitSha)
-	merge := displayCommit(annotation.snapshot.MergeCommitSha)
-	base := displayCommit(annotation.snapshot.BaseCommitSha)
+	merge := strings.TrimSpace(annotation.snapshot.MergeCommitSha)
+	base := strings.TrimSpace(annotation.snapshot.BaseCommitSha)
 	if merge == "" && base == "" {
 		return "evaluated commit " + head
 	}
 	line := "evaluated commit " + head + " (head)"
 	if merge != "" {
-		line += " — tested as merge " + merge
+		line += " — tested as merge " + displayCommit(merge)
 	}
 	if base != "" {
 		joiner := " onto "
 		if merge == "" {
 			joiner = " — tested against "
 		}
-		line += joiner + reportCode(annotation.targetRef.Name) + " @ " + base
+		line += joiner + reportCode(annotation.targetRef.Name) + " @ " + displayCommit(base)
 	}
 	return line
 }
@@ -976,6 +982,7 @@ type gateContext struct {
 	claimsVerified      bool
 	incompleteRequired  bool
 	fouineConfigChanged bool
+	coverage            RequiredCoverage
 }
 
 func snapshotIDFromPayload(payload any) uuid.UUID {
@@ -1166,13 +1173,16 @@ func (a *GatePublisher) applyCoverageCheck(ctx context.Context, annotation *gate
 	if a.coverageCheck == nil || gateResult == nil {
 		return
 	}
-	blocking, advisory, err := a.coverageCheck(ctx, annotation.repo.ID, annotation.snapshot.ID)
+	annotation.coverage = RequiredCoverage{}
+	coverage, err := a.coverageCheck(ctx, annotation.repo.ID, annotation.snapshot.ID)
 	if err != nil {
 		a.log.Warn().Err(err).Str("repo_id", annotation.repo.ID.String()).Msg("evaluate scan coverage")
 		gateResult.CoverageIncomplete = true
 		gateResult.Notes = append(gateResult.Notes, "Scan coverage: evaluation unavailable")
 		return
 	}
+	annotation.coverage = coverage
+	blocking, advisory := coverage.Blocking, coverage.Advisory
 	if len(blocking)+len(advisory) > 0 {
 		gateResult.CoverageIncomplete = true
 	}

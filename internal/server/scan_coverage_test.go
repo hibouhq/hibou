@@ -84,8 +84,9 @@ func TestScanCoverageInventoryAndPRCheck(t *testing.T) {
 	// A PR head with no SpotBugs report fails the check.
 	prRef, _ := srv.queries.CreateRef(ctx, repo.ID, "refs/pull/7/merge", store.RefTypeBranch, nil, nil, nil)
 	prSnapshot, _ := srv.queries.CreateSnapshot(ctx, prRef.ID, "pr-sha", store.SnapshotStatusComplete)
-	blocking, _, err := srv.prCoverageCheck(ctx, repo.ID, prSnapshot.ID)
-	if err != nil || len(blocking) != 1 || !strings.Contains(blocking[0], "spotbugs-findsecbugs") {
+	coverage, err := srv.prCoverageCheck(ctx, repo.ID, prSnapshot.ID)
+	blocking := coverage.Blocking
+	if err != nil || len(coverage.Covered) != 0 || len(blocking) != 1 || !strings.Contains(blocking[0], "spotbugs-findsecbugs") {
 		t.Fatalf("PR coverage check = %v, %v", blocking, err)
 	}
 }
@@ -155,5 +156,21 @@ func TestBulkScannerSetting(t *testing.T) {
 	}
 	if settings, _ := srv.queries.ListRepoScannerSettings(ctx, repos[1].ID); len(settings) != 1 || settings[0].Mode != "enabled" {
 		t.Fatalf("settings = %+v", settings)
+	}
+}
+
+func TestRequiredPRCoverage(t *testing.T) {
+	got := requiredPRCoverage([]scancoverage.Cell{
+		{ScannerID: "optional", State: scancoverage.StateCovered},
+		{ScannerID: "z", Required: true, State: scancoverage.StateCovered},
+		{ScannerID: "a", Required: true, State: scancoverage.StateCovered},
+		{ScannerID: "wait", Required: true, State: scancoverage.StatePending, Enforcement: "blocking", Reason: "planned"},
+		{ScannerID: "part", Required: true, State: scancoverage.StatePartial, Reason: "private detail"},
+		{ScannerID: "missing", Required: true, State: scancoverage.StateUnverified, Enforcement: "blocking", Reason: "unverified"},
+		{ScannerID: "disabled", Required: true, State: scancoverage.StateDisabled},
+	})
+	if strings.Join(got.Covered, ",") != "a,z" || strings.Join(got.AdvisoryLabels, ",") != "part — partial,wait — pending" ||
+		strings.Join(got.Blocking, ",") != "missing — unverified" || strings.Join(got.Advisory, ",") != "wait — planned (still pending),part — private detail" {
+		t.Fatalf("unexpected coverage %+v", got)
 	}
 }

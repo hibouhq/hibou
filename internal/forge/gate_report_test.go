@@ -43,7 +43,7 @@ func TestGateReportSurfaces(t *testing.T) {
 		passed, configured         bool
 		mode, conclusion, headline string
 	}{
-		{true, true, enforcementBlocking, "success", "All checks clean"},
+		{true, true, enforcementBlocking, "success", "Quality gate passed"},
 		{true, false, enforcementAdvisory, "success", "No thresholds configured"},
 		{false, true, enforcementBlocking, "failure", "Quality gate failed"},
 		{false, true, enforcementAdvisory, "neutral", "Action recommended (non-blocking)"},
@@ -223,7 +223,8 @@ func TestGateReportUTF8Budget(t *testing.T) {
 	}
 	pub := &GatePublisher{baseURL: "https://example.org/" + strings.Repeat("x", 920)}
 	annotation := &gateContext{orgSlug: "org", snapshot: dbgen.Snapshot{CommitSha: huge, MergeCommitSha: huge, BaseCommitSha: huge}, targetRef: dbgen.Ref{Name: huge}, fouineConfigChanged: true}
-	s := gateForgeStatus(g, d, enforcementBlocking, reportScope{})
+	items := []string{huge, huge, huge, huge, huge}
+	s := gateForgeStatus(g, d, enforcementBlocking, reportScope{coverage: RequiredCoverage{Covered: items, AdvisoryLabels: items}})
 	body, err := stickyCommentBody(gateCommentMarker, pub.finishGateSummary(annotation, s.summary))
 	if err != nil || len(body) > reportBudget || !utf8.ValidString(body) || strings.Count(body, "<details>") != strings.Count(body, "</details>") || !strings.Contains(body, "evaluated commit") || strings.Contains(body, "@bot") || utf8.RuneCountInString(s.description) > 140 {
 		t.Fatalf("bytes=%d err=%v", len(body), err)
@@ -324,6 +325,48 @@ func TestGateReportHidesUntrustedLinks(t *testing.T) {
 	for _, raw := range []string{"http://example.org", "https://user@example.org", "https://example.org/) [other](https://other.invalid)", "javascript:alert(1)"} {
 		if got := reportLink("Review", raw); got != "" {
 			t.Errorf("%q became %q", raw, got)
+		}
+	}
+}
+
+func TestGateReportRequiredCoverage(t *testing.T) {
+	pub := &GatePublisher{}
+	a := &gateContext{fouineConfigChanged: true}
+	coverage := RequiredCoverage{Covered: []string{"alpha"}}
+	pub.SetCoverageCheck(func(context.Context, uuid.UUID, uuid.UUID) (RequiredCoverage, error) { return coverage, nil })
+	render := func() string {
+		g := &delta.GateResult{Passed: true, Configured: true}
+		d := &delta.DeltaResult{}
+		pub.applyCoverageCheck(t.Context(), a, g)
+		if !g.Passed {
+			t.Fatal("advisory changed verdict")
+		}
+		return pub.finishGateSummary(a, gateForgeStatus(g, d, enforcementBlocking, pub.reportScope(t.Context(), a, g, d)).summary)
+	}
+	if body := render(); !strings.Contains(body, "Required checks with coverage on this PR** · `alpha`") || strings.Contains(body, "All checks clean") || strings.Contains(body, "**Secrets**") || strings.Contains(body, "Incomplete coverage") {
+		t.Fatal(body)
+	}
+	coverage.Advisory = []string{"beta — private detail"}
+	coverage.AdvisoryLabels = []string{"beta — partial"}
+	if body := render(); !strings.Contains(body, "Incomplete coverage") || !strings.Contains(body, "`alpha`") || !strings.Contains(body, "`beta — partial`") || strings.Contains(body, "private detail") || !strings.Contains(body, "Fouine policy files modified") || strings.Count(body, "<summary>Scan scope") != 1 {
+		t.Fatal(body)
+	}
+	coverage = RequiredCoverage{}
+	if body := render(); strings.Contains(body, "Required checks with coverage") || strings.Contains(body, "All checks clean") {
+		t.Fatal(body)
+	}
+}
+
+func TestGateReportCommitEvidence(t *testing.T) {
+	for _, tc := range []struct{ merge, base, want string }{
+		{" ", "", "evaluated commit abc"},
+		{"def", "", "evaluated commit abc (head) — tested as merge def"},
+		{"", "123", "evaluated commit abc (head) — tested against `main` @ 123"},
+		{"def", "123", "evaluated commit abc (head) — tested as merge def onto `main` @ 123"},
+	} {
+		a := &gateContext{snapshot: dbgen.Snapshot{CommitSha: "abc", MergeCommitSha: tc.merge, BaseCommitSha: tc.base}, targetRef: dbgen.Ref{Name: "main"}}
+		if got := provenanceLine(a); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
 		}
 	}
 }

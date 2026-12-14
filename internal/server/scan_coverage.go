@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -172,18 +173,18 @@ func (s *Server) refreshScanCoverageAsync(repo *store.Repository) {
 
 // prCoverageCheck is the gate's coverage evaluation for a PR head: the
 // required scanners must have reported on this very snapshot.
-func (s *Server) prCoverageCheck(ctx context.Context, repoID, headSnapshotID uuid.UUID) ([]string, []string, error) {
+func (s *Server) prCoverageCheck(ctx context.Context, repoID, headSnapshotID uuid.UUID) (forge.RequiredCoverage, error) {
 	repo, err := s.queries.GetRepositoryByID(ctx, repoID)
 	if err != nil || repo == nil {
-		return nil, nil, err
+		return forge.RequiredCoverage{}, err
 	}
 	snapshot, err := s.queries.GetSnapshotByID(ctx, headSnapshotID)
 	if err != nil || snapshot == nil {
-		return nil, nil, err
+		return forge.RequiredCoverage{}, err
 	}
 	runs, err := s.queries.ListProducerRunsBySnapshot(ctx, headSnapshotID)
 	if err != nil {
-		return nil, nil, err
+		return forge.RequiredCoverage{}, err
 	}
 	if policy, polErr := s.queries.GetRepoSASTPolicy(ctx, repoID); polErr == nil {
 		if meta, metaErr := s.queries.ListProducerRunSourceMeta(ctx, headSnapshotID); metaErr == nil {
@@ -206,24 +207,37 @@ func (s *Server) prCoverageCheck(ctx context.Context, repoID, headSnapshotID uui
 	}
 	cells, err := s.computeScanCoverage(ctx, repo, withCommit)
 	if err != nil {
-		return nil, nil, err
+		return forge.RequiredCoverage{}, err
 	}
-	var blocking, advisory []string
+	return requiredPRCoverage(cells), nil
+}
+
+func requiredPRCoverage(cells []scancoverage.Cell) forge.RequiredCoverage {
+	var result forge.RequiredCoverage
 	for _, cell := range cells {
 		if !cell.Required {
+			continue
+		}
+		if cell.State == scancoverage.StateCovered {
+			result.Covered = append(result.Covered, cell.ScannerID)
 			continue
 		}
 		line := fmt.Sprintf("%s — %s", cell.ScannerID, cell.Reason)
 		switch {
 		case cell.State == scancoverage.StatePending:
-			advisory = append(advisory, line+" (still pending)")
+			line += " (still pending)"
 		case cell.Gap() && cell.Enforcement == "blocking":
-			blocking = append(blocking, line)
-		case cell.Gap():
-			advisory = append(advisory, line)
+			result.Blocking = append(result.Blocking, line)
+			continue
+		case !cell.Gap():
+			continue
 		}
+		result.Advisory = append(result.Advisory, line)
+		result.AdvisoryLabels = append(result.AdvisoryLabels, cell.ScannerID+" — "+strings.ReplaceAll(cell.State, "_", " "))
 	}
-	return blocking, advisory, nil
+	slices.Sort(result.Covered)
+	slices.Sort(result.AdvisoryLabels)
+	return result
 }
 
 // @Summary      Scan coverage of a repository
