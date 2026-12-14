@@ -52,13 +52,18 @@ func TestGateCommentOwner(t *testing.T) {
 
 func TestGateCheckRunMatchesAppAndHead(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") != "2" {
+			w.Header().Set("Link", `</checks?page=2>; rel="next"`)
+			fmt.Fprint(w, `{"check_runs":[{"id":1,"name":"hibou/security","head_sha":"abc","app":{"id":4}}]}`)
+			return
+		}
 		fmt.Fprint(w, `{"check_runs":[{"id":1,"name":"hibou/security","head_sha":"abc","app":{"id":4}},{"id":2,"name":"hibou/security","head_sha":"old","app":{"id":1}},{"id":3,"name":"hibou/security","head_sha":"abc","app":{"id":1}}]}`)
 	}))
 	defer server.Close()
 	g := NewGitHub("", "", "", WithAPIURL(server.URL), WithAppCredentials(1, testAppKeyPEM(t)))
-	id, err := g.findCheckRunID(context.Background(), "", "owner", "repo", "abc", securityStatusContext)
-	if err != nil || id != 3 {
-		t.Fatalf("id=%d err=%v", id, err)
+	run, err := g.findCheckRun(context.Background(), "", "owner", "repo", "abc", securityStatusContext)
+	if err != nil || run.ID != 3 {
+		t.Fatalf("id=%d err=%v", run.ID, err)
 	}
 }
 
@@ -97,7 +102,7 @@ func TestGitLabPRReportingReads(t *testing.T) {
 	if err != nil || len(prs) != 2 || prs[1].BaseSHA != "target" || branches != 1 {
 		t.Fatalf("prs=%+v branches=%d err=%v", prs, branches, err)
 	}
-	if err := g.UpsertPRComment(context.Background(), "a", "b", 1, "marker", "body"); err != nil || edits != 1 {
+	if id, err := g.UpsertPRComment(context.Background(), "a", "b", 1, "marker", "body"); err != nil || id != "2" || edits != 1 {
 		t.Fatalf("edits=%d err=%v", edits, err)
 	}
 }

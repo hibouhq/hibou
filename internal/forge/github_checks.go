@@ -19,7 +19,16 @@ func (g *GitHub) SupportsCheckRuns() bool {
 }
 
 type githubCheckRunResource struct {
-	ID int64 `json:"id"`
+	ID                       int64 `json:"id"`
+	Name, Status, Conclusion string
+	HeadSHA                  string `json:"head_sha"`
+	App                      commentIdentity
+	ExternalID               string `json:"external_id"`
+	DetailsURL               string `json:"details_url"`
+	Output                   struct {
+		Title, Summary   string
+		AnnotationsCount int `json:"annotations_count"`
+	}
 }
 
 // CreateOrUpdateCheckRun publishes the gate outcome as a GitHub check run on the
@@ -39,7 +48,8 @@ func (g *GitHub) CreateOrUpdateCheckRun(ctx context.Context, owner, repo string,
 		"title":   run.Title,
 		"summary": run.Summary,
 	}
-	if annotations := githubAnnotations(run.Annotations); len(annotations) > 0 {
+	annotations := githubAnnotations(run.Annotations)
+	if len(annotations) > 0 {
 		output["annotations"] = annotations
 	}
 	payload := map[string]any{
@@ -60,7 +70,14 @@ func (g *GitHub) CreateOrUpdateCheckRun(ctx context.Context, owner, repo string,
 		payload["details_url"] = run.DetailsURL
 	}
 
-	existingID, err := g.findCheckRunID(ctx, token, owner, repo, run.HeadSHA, run.Name)
+	// GitHub appends annotations on PATCH. Keep a receipt on the owned
+	// check so a lost response or a drift read cannot append the same batch.
+	digest, err := publicationDigest(annotations)
+	if err != nil {
+		return "", err
+	}
+	payload["external_id"] = digest
+	existing, err := g.findCheckRun(ctx, token, owner, repo, run.HeadSHA, run.Name)
 	if err != nil {
 		return "", err
 	}
@@ -69,9 +86,16 @@ func (g *GitHub) CreateOrUpdateCheckRun(ctx context.Context, owner, repo string,
 		method string
 		path   string
 	)
-	if existingID != 0 {
+	if existing.ID != 0 {
+		if existing.ExternalID == digest && existing.Output.AnnotationsCount >= len(annotations) {
+			if existing.Status == payload["status"] && existing.Conclusion == run.Conclusion &&
+				existing.Output.Title == run.Title && existing.Output.Summary == run.Summary && existing.DetailsURL == run.DetailsURL {
+				return strconv.FormatInt(existing.ID, 10), nil
+			}
+			delete(output, "annotations")
+		}
 		method = http.MethodPatch
-		path = fmt.Sprintf("/repos/%s/%s/check-runs/%d", url.PathEscape(owner), url.PathEscape(repo), existingID)
+		path = fmt.Sprintf("/repos/%s/%s/check-runs/%d", url.PathEscape(owner), url.PathEscape(repo), existing.ID)
 	} else {
 		method = http.MethodPost
 		path = fmt.Sprintf("/repos/%s/%s/check-runs", url.PathEscape(owner), url.PathEscape(repo))
@@ -86,6 +110,9 @@ func (g *GitHub) CreateOrUpdateCheckRun(ctx context.Context, owner, repo string,
 	var result githubCheckRunResource
 	if _, err := g.doWithStatus(req, &result); err != nil {
 		return "", fmt.Errorf("create/update check run: %w", err)
+	}
+	if result.ID <= 0 {
+		return "", errors.New("missing check run ID")
 	}
 	return strconv.FormatInt(result.ID, 10), nil
 }
@@ -126,38 +153,37 @@ func githubAnnotations(annotations []CheckRunAnnotation) []map[string]any {
 	return out
 }
 
-// findCheckRunID returns the id of an existing check run with the given name on
-// the commit, or 0 when none exists.
-func (g *GitHub) findCheckRunID(ctx context.Context, token, owner, repo, sha, name string) (int64, error) {
+// findCheckRun returns an existing check run with the given name on
+// the commit, or a zero value when none exists.
+func (g *GitHub) findCheckRun(ctx context.Context, token, owner, repo, sha, name string) (githubCheckRunResource, error) {
 	path := fmt.Sprintf(
 		"/repos/%s/%s/commits/%s/check-runs?check_name=%s&app_id=%d&filter=latest&per_page=100",
 		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha), url.QueryEscape(name), g.appID,
 	)
-	req, err := g.newRequest(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", githubBearerPrefix+token)
-
-	var payload struct {
-		CheckRuns []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-			App  struct {
-				ID int64 `json:"id"`
-			} `json:"app"`
-			HeadSHA string `json:"head_sha"`
-		} `json:"check_runs"`
-	}
-	if _, err := g.doWithStatus(req, &payload); err != nil {
-		return 0, fmt.Errorf("list check runs: %w", err)
-	}
-	for _, cr := range payload.CheckRuns {
-		if cr.Name == name && cr.App.ID == g.appID && cr.HeadSHA == sha && cr.ID > 0 {
-			return cr.ID, nil
+	for page := 0; path != ""; page++ {
+		if page >= reconciliationPageLimit {
+			return githubCheckRunResource{}, errors.New("check listing exceeds pagination limit")
 		}
+		req, err := g.newRequest(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return githubCheckRunResource{}, err
+		}
+		req.Header.Set("Authorization", githubBearerPrefix+token)
+		var payload struct {
+			CheckRuns []githubCheckRunResource `json:"check_runs"`
+		}
+		resp, err := g.doWithResponse(req, &payload)
+		if err != nil {
+			return githubCheckRunResource{}, fmt.Errorf("list check runs: %w", err)
+		}
+		for _, cr := range payload.CheckRuns {
+			if cr.Name == name && cr.App.ID == g.appID && cr.HeadSHA == sha && cr.ID > 0 {
+				return cr, nil
+			}
+		}
+		path = nextPagePath(resp)
 	}
-	return 0, nil
+	return githubCheckRunResource{}, nil
 }
 
 // CloneToken implements CloneAuthProvider: a short-lived installation token

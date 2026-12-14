@@ -14,7 +14,7 @@ func (f *Forgejo) SupportsPRComments() bool {
 }
 
 // UpsertPRComment creates or edits Hibou's sticky comment on the PR.
-func (f *Forgejo) UpsertPRComment(ctx context.Context, owner, repo string, prNumber int, marker, body string) error {
+func (f *Forgejo) UpsertPRComment(ctx context.Context, owner, repo string, prNumber int, marker, body string) (string, error) {
 	base := fmt.Sprintf("/api/v1/repos/%s/%s/issues", url.PathEscape(owner), url.PathEscape(repo))
 	return upsertViaJSON(ctx, f.doJSON, commentAPI{
 		self: "/api/v1/user", author: func(c markedComment) int64 { return c.User.ID },

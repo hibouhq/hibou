@@ -59,37 +59,44 @@ func upsertViaJSON(
 	doJSON func(ctx context.Context, method, path string, body, out any) error,
 	api commentAPI,
 	marker, body string,
-) error {
+) (string, error) {
 	fullBody, err := stickyCommentBody(marker, body)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var self commentIdentity
 	if err := doJSON(ctx, http.MethodGet, api.self, nil, &self); err != nil {
-		return err
+		return "", err
 	}
 	if self.ID <= 0 {
-		return errors.New("missing comment author identity")
+		return "", errors.New("missing comment author identity")
 	}
 	var previous int64
 	for page := 1; page <= reconciliationPageLimit; page++ {
 		var comments []markedComment
 		if err := doJSON(ctx, http.MethodGet, api.list+"&page="+strconv.Itoa(page), nil, &comments); err != nil {
-			return err
+			return "", err
 		}
 		if len(comments) == 0 {
-			return doJSON(ctx, http.MethodPost, api.create, map[string]string{"body": fullBody}, nil)
+			var created commentIdentity
+			if err := doJSON(ctx, http.MethodPost, api.create, map[string]string{"body": fullBody}, &created); err != nil {
+				return "", err
+			}
+			if created.ID <= 0 {
+				return "", errors.New("missing created comment ID")
+			}
+			return strconv.FormatInt(created.ID, 10), nil
 		}
 		if comments[0].ID == previous {
-			return errors.New("comment pagination did not advance")
+			return "", errors.New("comment pagination did not advance")
 		}
 		previous = comments[0].ID
 		if existing := commentWithMarker(comments, marker, self.ID, api.author); existing != nil {
 			if strings.TrimSpace(existing.Body) == strings.TrimSpace(fullBody) {
-				return nil
+				return strconv.FormatInt(existing.ID, 10), nil
 			}
-			return doJSON(ctx, api.updateMethod, api.update(existing.ID), map[string]string{"body": fullBody}, nil)
+			return strconv.FormatInt(existing.ID, 10), doJSON(ctx, api.updateMethod, api.update(existing.ID), map[string]string{"body": fullBody}, nil)
 		}
 	}
-	return errors.New("comment listing exceeds pagination limit")
+	return "", errors.New("comment listing exceeds pagination limit")
 }

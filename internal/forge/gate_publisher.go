@@ -667,6 +667,16 @@ func (a *GatePublisher) StartReconcileLoop(ctx context.Context, interval time.Du
 			return
 		case <-ticker.C:
 			a.ReconcileUnsynced(ctx, 100)
+			if a.activation != nil {
+				ids, err := a.activation.DueGateVerifications(ctx)
+				if err != nil {
+					a.log.Error().Err(err).Msg("schedule PR publication verification")
+					continue
+				}
+				for _, id := range ids {
+					a.PublishGateForRef(ctx, id)
+				}
+			}
 		}
 	}
 }
@@ -741,7 +751,7 @@ const gateCommentMarker = "<!-- hibou:quality-gate -->"
 // comment. Providers without it skip the comment.
 type CommentProvider interface {
 	SupportsPRComments() bool
-	UpsertPRComment(ctx context.Context, owner, repo string, prNumber int, marker, body string) error
+	UpsertPRComment(ctx context.Context, owner, repo string, prNumber int, marker, body string) (string, error)
 }
 
 func (a *GatePublisher) upsertGateComment(ctx context.Context, annotation *gateContext, status gateStatus) error {
@@ -757,7 +767,10 @@ func (a *GatePublisher) upsertGateComment(ctx context.Context, annotation *gateC
 		return nil
 	}
 	body := status.summary
-	if err := provider.UpsertPRComment(ctx, annotation.owner, annotation.name, prNumber, gateCommentMarker, body); err != nil {
+	_, err = a.publishSurface(ctx, annotation, "comment", strconv.Itoa(prNumber), gateCommentMarker+"\n"+body, func(ctx context.Context) (string, error) {
+		return provider.UpsertPRComment(ctx, annotation.owner, annotation.name, prNumber, gateCommentMarker, body)
+	})
+	if err != nil {
 		a.log.Warn().Err(err).Str("repo_id", annotation.repo.ID.String()).Msg("upsert PR quality-gate comment")
 		return err
 	}
@@ -1326,7 +1339,7 @@ func (a *GatePublisher) pushGateToForge(ctx context.Context, annotation *gateCon
 		if status.eventType == "" {
 			summary = summaryWithLink(summary, targetURL)
 		}
-		id, err := cr.CreateOrUpdateCheckRun(ctx, annotation.owner, annotation.name, CheckRun{
+		run := CheckRun{
 			Name:        securityStatusContext,
 			HeadSHA:     annotation.snapshot.CommitSha,
 			Conclusion:  status.conclusion,
@@ -1334,6 +1347,9 @@ func (a *GatePublisher) pushGateToForge(ctx context.Context, annotation *gateCon
 			Summary:     summary,
 			DetailsURL:  targetURL,
 			Annotations: status.annotations,
+		}
+		id, err := a.publishSurface(ctx, annotation, "check", run.HeadSHA+"/"+run.Name, run, func(ctx context.Context) (string, error) {
+			return cr.CreateOrUpdateCheckRun(ctx, annotation.owner, annotation.name, run)
 		})
 		if err != nil {
 			syncErr = err
@@ -1341,14 +1357,19 @@ func (a *GatePublisher) pushGateToForge(ctx context.Context, annotation *gateCon
 		} else {
 			externalID = id
 		}
-	} else if err := annotation.provider.CreateCommitStatus(ctx, annotation.owner, annotation.name, annotation.snapshot.CommitSha, CommitStatus{
-		State:       status.state,
-		Context:     securityStatusContext,
-		TargetURL:   targetURL,
-		Description: status.description,
-	}); err != nil {
-		syncErr = err
-		a.log.Error().Err(err).Str("repo_id", annotation.repo.ID.String()).Str("commit_sha", annotation.snapshot.CommitSha).Msg("create commit status")
+	} else {
+		payload := CommitStatus{
+			State:       status.state,
+			Context:     securityStatusContext,
+			TargetURL:   targetURL,
+			Description: status.description,
+		}
+		_, syncErr = a.publishSurface(ctx, annotation, "status", annotation.snapshot.CommitSha+"/"+payload.Context, payload, func(ctx context.Context) (string, error) {
+			return "", annotation.provider.CreateCommitStatus(ctx, annotation.owner, annotation.name, annotation.snapshot.CommitSha, payload)
+		})
+		if syncErr != nil {
+			a.log.Error().Err(syncErr).Str("repo_id", annotation.repo.ID.String()).Str("commit_sha", annotation.snapshot.CommitSha).Msg("create commit status")
+		}
 	}
 
 	return targetURL, externalID, syncErr

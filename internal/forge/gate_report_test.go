@@ -29,10 +29,10 @@ func (c *reportCapture) CreateOrUpdateCheckRun(_ context.Context, _, _ string, r
 	c.run = run
 	return "1", nil
 }
-func (c *reportCapture) UpsertPRComment(_ context.Context, _, _ string, _ int, marker, body string) error {
+func (c *reportCapture) UpsertPRComment(_ context.Context, _, _ string, _ int, marker, body string) (string, error) {
 	var err error
 	c.comment, err = stickyCommentBody(marker, body)
-	return err
+	return "2", err
 }
 
 func TestGateReportSurfaces(t *testing.T) {
