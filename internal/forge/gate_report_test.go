@@ -70,7 +70,7 @@ func TestGateReportDisclosure(t *testing.T) {
 		{Type: "sast"}, {Type: "dependency"},
 	}}
 	s := gateForgeStatus(g, d, enforcementAdvisory, reportScope{})
-	for _, text := range []string{"Live credential detected", "Advisory", "Code & IaC", "Secrets", "Dependencies", "Licenses", "27 whole-tree policy violations", "deprecated upstream"} {
+	for _, text := range []string{"Live credential detected", "Advisory", "Code & IaC", "Secrets", "Dependencies", "Licenses", "27 license issues across the inventory", "deprecated upstream"} {
 		if !strings.Contains(s.summary, text) {
 			t.Errorf("missing %q in %s", text, s.summary)
 		}
@@ -175,7 +175,7 @@ func TestGateReportBoundedOrder(t *testing.T) {
 	g, d := reportFixture()
 	render := func() gateStatus { return gateForgeStatus(g, d, enforcementBlocking, reportScope{}) }
 	want := render()
-	if len(want.annotations) != 50 || !strings.Contains(want.summary, "9970 more packages") || !strings.Contains(want.summary, "992 more gate reasons") || !strings.Contains(want.summary, "1000 new findings") {
+	if len(want.annotations) != 50 || !strings.Contains(want.summary, "9970 more packages") || !strings.Contains(want.summary, "992 more items to review") || !strings.Contains(want.summary, "1000 new findings") {
 		t.Fatal(want.summary)
 	}
 	for i, a := range want.annotations {
@@ -233,12 +233,56 @@ func TestGateReportUTF8Budget(t *testing.T) {
 
 func BenchmarkGateReport(b *testing.B) {
 	g, d := reportFixture()
+	benchmarkReport(b, g, d, reportScope{})
+}
+
+func linkedReportFixture() (*delta.GateResult, *delta.DeltaResult, reportScope) {
+	g, d := reportFixture()
+	g.Reasons = nil
+	for i := range g.Dependencies.Changes {
+		c := &g.Dependencies.Changes[i]
+		c.Ecosystem = "npm"
+		c.Purl = "pkg:npm/" + c.Name + "@" + c.Version
+		if i < len(d.New) {
+			path := fmt.Sprintf("packages/app-%04d/package.json", i)
+			f := &d.New[i]
+			f.Type = "dependency"
+			f.FilePath = &path
+			f.ComponentPurl = &c.Purl
+			f.PrimaryIdentifierValue = fmt.Sprintf("CVE-2025-%04d", i)
+		}
+	}
+	return g, d, reportScope{blobRoot: "https://github.com/acme/demo/blob/" + strings.Repeat("a", 40) + "/"}
+}
+
+func TestGateReportLinkedInventoryBudget(t *testing.T) {
+	g, d, scope := linkedReportFixture()
+	render := func() string { return gateForgeStatus(g, d, enforcementBlocking, scope).summary }
+	body := render()
+	if !strings.Contains(body, "package.json#L2") || len(body) > reportCoreBudget || strings.Count(body, "<details>") != strings.Count(body, "</details>") {
+		t.Fatal(body)
+	}
+	slices.Reverse(d.New)
+	// The fixture uses pointers into the changes slice. Clone before reversing.
+	g.Dependencies.Changes = slices.Clone(g.Dependencies.Changes)
+	slices.Reverse(g.Dependencies.Changes)
+	if render() != body {
+		t.Fatal("linked package order depended on input")
+	}
+}
+
+func BenchmarkGateReportLinkedInventory(b *testing.B) {
+	g, d, scope := linkedReportFixture()
+	benchmarkReport(b, g, d, scope)
+}
+
+func benchmarkReport(b *testing.B, g *delta.GateResult, d *delta.DeltaResult, scope reportScope) {
 	b.ReportAllocs()
 	var s gateStatus
 	var times []time.Duration
 	for b.Loop() {
 		start := time.Now()
-		s = gateForgeStatus(g, d, enforcementBlocking, reportScope{})
+		s = gateForgeStatus(g, d, enforcementBlocking, scope)
 		times = append(times, time.Since(start))
 	}
 	slices.Sort(times)

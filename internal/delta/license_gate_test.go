@@ -52,7 +52,7 @@ func TestLicenseGateIsDeltaScopedByDefault(t *testing.T) {
 	}
 	// Not counted as a failure, but still reported — silently dropping it would
 	// hide real exposure. Disclosures live in Notes so they cannot flip Passed.
-	if !strings.Contains(strings.Join(gate.Notes, "\n"), "1 pre-existing license violation(s)") {
+	if !strings.Contains(strings.Join(gate.Notes, "\n"), "Excluded 1 existing license issue on the target branch") {
 		t.Errorf("inherited violation not disclosed: notes=%v", gate.Notes)
 	}
 	for _, reason := range gate.Reasons {
@@ -389,7 +389,7 @@ func TestLicenseGateDisclosesBacklogEvenWhenPassing(t *testing.T) {
 		t.Fatalf("gate should pass, reasons=%v", gate.Reasons)
 	}
 	notes := strings.Join(gate.Notes, "\n")
-	if !strings.Contains(notes, "1 pre-existing license violation(s)") {
+	if !strings.Contains(notes, "Excluded 1 existing license issue on the target branch") {
 		t.Errorf("passing gate hid the inherited backlog: notes=%v", gate.Notes)
 	}
 	if !strings.Contains(notes, "1 component(s) exempted by policy") {

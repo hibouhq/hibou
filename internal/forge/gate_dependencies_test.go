@@ -10,7 +10,10 @@ import (
 
 func TestDependenciesMarkdown(t *testing.T) {
 	dependenciesMarkdown := func(g *delta.GateResult) string {
-		return dependencyReport(g, reportCoreBudget, maxActions, reportScope{})
+		rows := selectReportRows(g, reportScope{}, false)
+		var b strings.Builder
+		rows.writeActions(&b, reportScope{}, maxActions, g.LicenseSummary)
+		return b.String() + dependencyReport(g, reportCoreBudget, rows, reportScope{})
 	}
 	until := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	result := &delta.GateResult{Dependencies: &delta.DependencyDelta{

@@ -58,6 +58,8 @@ type DependencyChange struct {
 	Until    *time.Time `json:"until,omitempty"`
 	Reason   string     `json:"reason,omitempty"`
 	Warnings []string   `json:"warnings,omitempty"`
+	// PolicyBreach distinguishes enforced cooldowns from advisory notes in PR reports.
+	PolicyBreach bool `json:"-"`
 	// Exempt says why a hold was lifted: the version fixes a finding this PR
 	// resolves, or an acceptance exists.
 	Exempt string `json:"exempt,omitempty"`
@@ -273,10 +275,12 @@ func (s *Service) evaluateDependencyDelta(ctx context.Context, repoID, orgID uui
 			if enforcement == "advisory" {
 				notes = append(notes, line)
 			} else {
+				change.PolicyBreach = true
 				reasons = append(reasons, line)
 			}
 		}
 		if decision.Decision == packagepolicy.DecisionDeny {
+			change.PolicyBreach = true
 			result.Denies++
 			reasons = append(reasons, fmt.Sprintf("Dependency: %s %s is %s", change.Name, change.Version, decision.Reason))
 		}

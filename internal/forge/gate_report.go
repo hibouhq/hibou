@@ -1,7 +1,6 @@
 package forge
 
 import (
-	"cmp"
 	"fmt"
 	"net/url"
 	"slices"
@@ -169,9 +168,9 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope, enf
 				highlight = "No inventory to evaluate"
 				incomplete = true
 			} else if l.DeltaScoped {
-				highlight = "New policy violations"
+				highlight = "New license issues"
 			} else {
-				highlight = fmt.Sprintf("%d whole-tree policy violations", l.Violations)
+				highlight = licenseIssueCount(l.Violations) + " across the inventory"
 			}
 			if c.added == 0 && c.fixed == 0 {
 				added, resolved = "—", "—"
@@ -231,6 +230,13 @@ func packageNotes(d *delta.DependencyDelta) bool {
 		}
 	}
 	return false
+}
+
+func licenseIssueCount(n int) string {
+	if n == 1 {
+		return "1 license issue"
+	}
+	return fmt.Sprintf("%d license issues", n)
 }
 
 func findingCount(n int, kind string) string {
@@ -317,8 +323,12 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 		headline = "✅ Hibou · Quality gate passed with notes"
 		status.description = "Passed with notes · review details in Hibou"
 	}
-	if !g.Passed && len(malware) == 0 && !live && len(g.Reasons) > 0 {
-		status.description += " · " + neutralizeBotTriggers(reportText(slices.Min(g.Reasons)))
+	if g.Dependencies != nil && (g.Dependencies.Added+g.Dependencies.Updated > 0 || scope.comparison != nil) {
+		scope.packages = packageObservationsByPURL(d)
+	}
+	rows := selectReportRows(g, scope, len(malware) > 0)
+	if !g.Passed && len(malware) == 0 && !live && len(rows.actions) > 0 {
+		status.description += " · " + neutralizeBotTriggers(reportText(rows.actions[0].description()))
 	}
 	status.description = truncate(status.description, 140)
 	var b strings.Builder
@@ -327,11 +337,7 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 		fmt.Fprintf(&b, " · %s · %d fixed", findingCount(len(d.New), "new"), fixed)
 	}
 	if l := g.LicenseSummary; l != nil && l.Violations > 0 {
-		if l.Violations == 1 {
-			b.WriteString(" · 1 license violation")
-		} else {
-			fmt.Fprintf(&b, " · %d license violations", l.Violations)
-		}
+		b.WriteString(" · " + licenseIssueCount(l.Violations))
 	}
 	b.WriteString("\n\n")
 	if incomplete {
@@ -388,29 +394,8 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	if live {
 		b.WriteString("> **Live credential detected.** Revoke and rotate the affected credential.\n\n")
 	}
-	reasons := []string{}
-	total := 0
-	for _, reason := range g.Reasons {
-		if len(malware) > 0 && isMalwareReason(reason) {
-			continue
-		}
-		total++
-		reasons = keepBest(reasons, reason, remaining, cmp.Compare[string])
-	}
-	if total > 0 {
-		b.WriteString("#### What needs attention\n\n")
-		for _, reason := range reasons {
-			fmt.Fprintf(&b, "- %s\n", reportCode(reason))
-		}
-		if total > len(reasons) {
-			fmt.Fprintf(&b, "- %d more gate reasons in Hibou\n", total-len(reasons))
-		}
-		b.WriteString("\n")
-	}
-	if g.Dependencies != nil && (g.Dependencies.Added+g.Dependencies.Updated > 0 || scope.comparison != nil) {
-		scope.packages = packageObservationsByPURL(d)
-	}
-	b.WriteString(dependencyReport(g, reportCoreBudget-b.Len(), remaining-len(reasons), scope))
+	rows.writeActions(&b, scope, remaining, g.LicenseSummary)
+	b.WriteString(dependencyReport(g, reportCoreBudget-b.Len(), rows, scope))
 	b.WriteString(reportFileLinks(scope.blobRoot, status.annotations, reportCoreBudget-b.Len()))
 	status.summary = b.String()
 }

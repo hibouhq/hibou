@@ -27,9 +27,24 @@ type LicenseSummary struct {
 	DeltaScoped bool
 	Violations  int
 	denied      map[licensePackage]struct{}
+	examples    map[licensePackage]licenseExample
 }
 
 type licensePackage struct{ purl, version string }
+type licenseExample struct {
+	index   int
+	license string
+}
+
+// LicenseExample returns the ID for a violation in the bounded reason list.
+// An empty ID in a selected example indicates missing metadata.
+func (s *LicenseSummary) LicenseExample(purl, version string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	example, ok := s.examples[licensePackage{purl, version}]
+	return example.license, ok
+}
 
 // Denied reports an exact package decision after exemptions and waivers.
 func (s *LicenseSummary) Denied(purl, version string) bool {
@@ -46,7 +61,38 @@ type GateBreaches struct {
 	Code, Secrets, Dependencies, Licenses, Shared bool
 }
 
+// Only package decisions have a corresponding row. Keep install gaps, shared
+// thresholds and whole-tree license violations on unchanged packages separate.
+func groupPackageReasons(deps *DependencyDelta, licenses *LicenseSummary, licenseStart, policyStart, policyCount int) []bool {
+	if deps == nil || !deps.Evaluated || policyCount == 0 && (licenses == nil || len(licenses.examples) == 0) {
+		return nil
+	}
+	covered := make([]bool, policyStart+policyCount)
+	for i := range policyCount {
+		covered[policyStart+i] = true
+	}
+	if licenses != nil && len(licenses.examples) > 0 {
+		for i := range deps.Changes {
+			c := &deps.Changes[i]
+			if c.Change == DependencyRemoved || c.Purl == "" {
+				continue
+			}
+			if example, ok := licenses.examples[licensePackage{c.Purl, c.Version}]; ok {
+				covered[licenseStart+example.index] = true
+			}
+		}
+	}
+	return covered
+}
+
+// PackageReason reports whether the forge package rows already cover this
+// reason. Reasons remain intact for the API, persistence and gate verdict.
+func (g *GateResult) PackageReason(index int) bool {
+	return index >= 0 && index < len(g.packageReasons) && g.packageReasons[index]
+}
+
 type GateResult struct {
+	packageReasons     []bool
 	CoverageIncomplete bool            `json:"-"`
 	Breaches           GateBreaches    `json:"-"`
 	LicenseSummary     *LicenseSummary `json:"-"`
@@ -244,6 +290,7 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 	// evaluation, so Configured can account for a policy the repo never declared.
 	licensePolicyApplied := false
 	var licenseSummary *LicenseSummary
+	var licenseStart int
 	reasons := evaluateMalwareBlock(delta.New)
 	var breaches GateBreaches
 	// KEV blocks unconditionally for the same reason malware does: CISA having
@@ -304,6 +351,7 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 			if licenseErr != nil {
 				return nil, licenseErr
 			}
+			licenseStart = len(reasons)
 			breaches.Licenses = len(licenseReasons) > 0
 			reasons = append(reasons, licenseReasons...)
 			notes = append(notes, policyNotes...)
@@ -325,14 +373,16 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 		}
 		dependencies.InstallGaps = gaps
 	}
+	packageReasons := groupPackageReasons(dependencies, licenseSummary, licenseStart, len(reasons), len(dependencyReasons))
 	dependencyReasons = append(dependencyReasons, gapReasons...)
 	breaches.Dependencies = breaches.Dependencies || len(dependencyReasons) > 0
 	reasons = append(reasons, dependencyReasons...)
 	notes = append(notes, dependencyNotes...)
 	notes = append(notes, gapNotes...)
 	return &GateResult{
-		Breaches: breaches,
-		Passed:   len(reasons) == 0,
+		packageReasons: packageReasons,
+		Breaches:       breaches,
+		Passed:         len(reasons) == 0,
 		// An org license policy is a configured threshold even though it appears
 		// in neither the stored gates nor the repo's file. Without it here, a
 		// repo governed solely by the org policy reports Configured=false and
@@ -807,27 +857,38 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 		selected[pos] = row
 	}
 	reasons = make([]string, 0, len(selected)+1)
+	var examples map[licensePackage]licenseExample
+	if summary != nil && len(selected) > 0 {
+		examples = make(map[licensePackage]licenseExample, len(selected))
+	}
 	for _, row := range selected {
+		if examples != nil && row.component.Purl != "" {
+			examples[licensePackage{row.component.Purl, row.component.Version}] = licenseExample{index: len(reasons), license: row.violation.License}
+		}
 		reasons = append(reasons, licenseViolationReason(row.component.Name, row.component.Version, deltaScoped, row.violation))
 	}
 
 	if summary != nil {
-		*summary = LicenseSummary{Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Violations: violations, denied: denied}
+		*summary = LicenseSummary{Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Violations: violations, denied: denied, examples: examples}
 	}
 	if violations > len(reasons) {
-		reasons = append(reasons, fmt.Sprintf("… and %d more license violations", violations-len(reasons)))
+		reasons = append(reasons, fmt.Sprintf("Additional packages needing license review · %d", violations-len(reasons)))
 	}
 	// Disclosures are unconditional: the backlog a delta-scoped gate chooses not
 	// to fail on is exactly the thing a reader needs to see, and it is most
 	// relevant when the gate PASSES. They go to Notes so they cannot flip Passed.
 	if inherited > 0 {
-		notes = append(notes, fmt.Sprintf("%d pre-existing license violation(s) on the target branch were not counted", inherited))
+		noun := "issues"
+		if inherited == 1 {
+			noun = "issue"
+		}
+		notes = append(notes, fmt.Sprintf("Excluded %d existing license %s on the target branch", inherited, noun))
 	}
 	if exempted > 0 {
 		notes = append(notes, fmt.Sprintf("%d component(s) exempted by policy", exempted))
 	}
 	if accepted > 0 {
-		notes = append(notes, fmt.Sprintf("%d license violation(s) accepted with a reason", accepted))
+		notes = append(notes, fmt.Sprintf("License waivers applied · %d", accepted))
 	}
 	return reasons, notes, nil
 }

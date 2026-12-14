@@ -128,7 +128,7 @@ func packageObservationsByPURL(d *delta.DeltaResult) map[string]packageObservati
 			continue
 		}
 		if groups == nil {
-			groups = make(map[string]packageObservations)
+			groups = make(map[string]packageObservations, min(len(d.New)-i, 1024))
 		}
 		group := groups[purl]
 		group.count++
@@ -170,20 +170,31 @@ func packageDisplay(c *delta.DependencyChange) packageRow {
 
 func (r packageRow) priority() int {
 	if r.rank == 0 || r.licenseDenied {
-		return 0
+		return refusalPriority
+	}
+	if r.change.PolicyBreach {
+		return holdPriority
 	}
 	if f := r.observations.top; f != nil {
-		if s := severityRank(string(f.Severity)); s <= 1 {
-			return 1 + s
+		switch severityRank(string(f.Severity)) {
+		case 0:
+			return criticalPriority
+		case 1:
+			return highPriority
 		}
-		return min(r.rank+2, 4)
 	}
-	return r.rank + 2
+	if r.rank == 1 {
+		return advisoryHoldPriority
+	}
+	if r.rank == 2 || r.observations.top != nil {
+		return warningPriority
+	}
+	return inventoryPriority
 }
 
-func comparePackage(x, y packageRow) int {
+func comparePackageDetails(x, y packageRow) int {
 	a, b := x.change, y.change
-	order := cmp.Or(cmp.Compare(x.priority(), y.priority()), cmp.Compare(x.rank, y.rank), cmp.Compare(a.Ecosystem, b.Ecosystem), cmp.Compare(a.Name, b.Name),
+	order := cmp.Or(cmp.Compare(x.rank, y.rank), cmp.Compare(a.Ecosystem, b.Ecosystem), cmp.Compare(a.Name, b.Name),
 		cmp.Compare(a.Version, b.Version), cmp.Compare(a.PreviousVersion, b.PreviousVersion), cmp.Compare(a.Purl, b.Purl),
 		cmp.Compare(a.Change, b.Change), cmp.Compare(len(a.Warnings), len(b.Warnings)), cmp.Compare(a.Exempt, b.Exempt))
 	if order != 0 {
@@ -204,7 +215,7 @@ func comparePackage(x, y packageRow) int {
 	return valueOrZero(a.Until).UTC().Compare(valueOrZero(b.Until).UTC())
 }
 
-func packageLine(r packageRow, mismatch bool, root string) string {
+func packageLine(r packageRow, mismatch bool, root string, licenses *delta.LicenseSummary) string {
 	c := r.change
 	version := c.Version
 	if !mismatch && c.Change == delta.DependencyUpdated && c.PreviousVersion != "" {
@@ -245,7 +256,14 @@ func packageLine(r packageRow, mismatch bool, root string) string {
 		}
 	}
 	if r.licenseDenied {
-		line += " · license policy violation"
+		line += " · review license"
+		if id, ok := licenses.LicenseExample(c.Purl, c.Version); ok {
+			if id == "" {
+				line += " (missing license metadata)"
+			} else {
+				line += " " + reportCode(id)
+			}
+		}
 	}
 	if r.deprecated {
 		line += " · ⚠ deprecated upstream"
@@ -268,7 +286,64 @@ func packageLine(r packageRow, mismatch bool, root string) string {
 	return line + "\n"
 }
 
-func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope) string {
+func selectReportRows(g *delta.GateResult, scope reportScope, malware bool) reportRows {
+	var rows reportRows
+	for i, reason := range g.Reasons {
+		if g.PackageReason(i) || malware && isMalwareReason(reason) {
+			continue
+		}
+		rows.add(reportAction{reason: reason})
+	}
+	deps := g.Dependencies
+	if deps == nil || scope.comparison == nil && (!deps.Evaluated || deps.Added+deps.Updated == 0) {
+		return rows
+	}
+
+	var policyRows map[string]bool
+	if scope.comparison != nil {
+		policyRows = make(map[string]bool)
+	}
+	for i := range deps.Changes {
+		c := &deps.Changes[i]
+		if c.Change == delta.DependencyRemoved {
+			continue
+		}
+		r := packageDisplay(c)
+		r.observations = scope.packages[c.Purl]
+		r.licenseDenied = g.LicenseSummary.Denied(c.Purl, c.Version)
+		if r.rank < 3 || r.licenseDenied || (r.observations.top != nil && scope.comparison == nil) {
+			if policyRows != nil {
+				policyRows[c.Purl] = true
+			}
+			rows.add(reportAction{pkg: r})
+		} else if !scope.inventoryMismatch && scope.comparison == nil {
+			rows.total++
+			rows.inventory = keepBest(rows.inventory, r, 30, comparePackageDetails)
+		}
+	}
+	// Keep the gate's actionable decisions even outside the common subset.
+	// Only the matched projection can supply version transitions here.
+	if projection := scope.comparison; projection != nil {
+		for i := range projection.Changes {
+			c := &projection.Changes[i]
+			if c.Change == delta.DependencyRemoved || policyRows[c.Purl] {
+				continue
+			}
+			r := packageDisplay(c)
+			r.observations = scope.packages[c.Purl]
+			r.licenseDenied = g.LicenseSummary.Denied(c.Purl, c.Version)
+			if r.observations.top != nil || r.licenseDenied {
+				rows.add(reportAction{pkg: r})
+				continue
+			}
+			rows.total++
+			rows.inventory = keepBest(rows.inventory, r, 30, comparePackageDetails)
+		}
+	}
+	return rows
+}
+
+func dependencyReport(g *delta.GateResult, budget int, rows reportRows, scope reportScope) string {
 	if g == nil || g.Dependencies == nil {
 		return ""
 	}
@@ -294,83 +369,27 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 	if scope.comparison == nil && (!deps.Evaluated || deps.Added+deps.Updated == 0) {
 		return b.String()
 	}
-	var attention, inventory []packageRow
-	flagged, total := 0, 0
-	var policyRows map[string]bool
-	if scope.comparison != nil {
-		policyRows = make(map[string]bool)
-	}
-	for i := range deps.Changes {
-		c := &deps.Changes[i]
-		if c.Change == delta.DependencyRemoved {
-			continue
-		}
-		r := packageDisplay(c)
-		r.observations = scope.packages[c.Purl]
-		r.licenseDenied = g.LicenseSummary.Denied(c.Purl, c.Version)
-		if r.rank < 3 || r.licenseDenied || (r.observations.top != nil && scope.comparison == nil) {
-			if policyRows != nil {
-				policyRows[c.Purl] = true
-			}
-			flagged++
-			attention = keepBest(attention, r, maxActions, comparePackage)
-		} else if !scope.inventoryMismatch && scope.comparison == nil {
-			total++
-			inventory = keepBest(inventory, r, 30, comparePackage)
-		}
-	}
-	// Keep the gate's actionable decisions even outside the common subset.
-	// Only the matched projection can supply version transitions here.
-	if projection := scope.comparison; projection != nil {
-		for i := range projection.Changes {
-			c := &projection.Changes[i]
-			if c.Change == delta.DependencyRemoved || policyRows[c.Purl] {
-				continue
-			}
-			r := packageDisplay(c)
-			r.observations = scope.packages[c.Purl]
-			r.licenseDenied = g.LicenseSummary.Denied(c.Purl, c.Version)
-			if r.observations.top != nil || r.licenseDenied {
-				flagged++
-				attention = keepBest(attention, r, maxActions, comparePackage)
-				continue
-			}
-			total++
-			inventory = keepBest(inventory, r, 30, comparePackage)
-		}
-	}
-	// Reserve closing tags, omission counts and cooldown guidance.
-	writeRows := func(rows []packageRow, count int, hideChange bool) {
-		shown := 0
-		for _, row := range rows {
-			line := packageLine(row, hideChange, scope.blobRoot)
-			if b.Len()+len(line)+512 > budget {
-				break
-			}
-			b.WriteString(line)
-			shown++
-		}
-		if count > shown {
-			fmt.Fprintf(&b, "- %d more packages in Hibou\n", count-shown)
-		}
-	}
-	visible := min(len(attention), inline)
-	writeRows(attention[:visible], visible, scope.inventoryMismatch)
-	if flagged > visible {
-		fmt.Fprintf(&b, "\n<details><summary>%d more packages to review</summary>\n\n", flagged-visible)
-		writeRows(attention[visible:], flagged-visible, scope.inventoryMismatch)
-		b.WriteString("\n</details>\n")
-	}
 	if deps.Holds > 0 {
 		b.WriteString("\nA cooldown ends on its own. Hibou re-evaluates the check when it expires.\n")
 	}
-	if total > 0 {
+	if total := rows.total; total > 0 {
 		noun := "changes"
 		if total == 1 {
 			noun = "change"
 		}
 		fmt.Fprintf(&b, "\n<details><summary>%d other dependency %s</summary>\n\n", total, noun)
-		writeRows(inventory, total, false)
+		shown := 0
+		for _, row := range rows.inventory {
+			line := packageLine(row, false, scope.blobRoot, g.LicenseSummary)
+			if b.Len()+len(line)+128 > budget {
+				break
+			}
+			b.WriteString(line)
+			shown++
+		}
+		if total > shown {
+			fmt.Fprintf(&b, "- %d more packages in Hibou\n", total-shown)
+		}
 		b.WriteString("\n</details>\n")
 	}
 	return b.String()

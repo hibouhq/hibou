@@ -162,12 +162,9 @@ gate. Turning a policy on in an existing repository otherwise reports dependenci
 have been on the main branch for years as if this pull request had added them, which is
 the fastest way to get a license gate switched back off.
 
-Pre-existing violations are still counted and disclosed as *"N pre-existing license
-violation(s) on the target branch were not counted"*. That line is a gate **note**, not a
-failure reason: notes are reported whether the gate passes or fails, precisely because
-the backlog matters most when nothing is failing. They are carried on the comparison
-API's `gate.notes` and are deliberately kept out of `gate.reasons`, since a gate passes
-exactly when `reasons` is empty.
+The gate reports how many existing license issues it excluded on the target
+branch. This note appears in the comparison API’s `gate.notes` even when the
+gate passes. Only entries in `gate.reasons` cause a failure.
 
 Identity for "new" is the pair (purl, version). A version bump therefore counts as
 introduced, on purpose: a dependency can change its license between releases, so an
@@ -219,8 +216,8 @@ appears on the comparison view rather than on the forge check.
 
 Exempting a package disables the policy for it permanently and for every license it may
 ever carry. The narrower, sanctioned unblock is a **waiver**: an accepted finding, with a
-reason and an optional expiry, keyed to one (package, license) pair. The gate skips
-waived violations and reports *"N license violation(s) accepted with a reason"*.
+reason and an optional expiry, keyed to one (package, license) pair. The gate skips waived
+packages for that license and reports how many waivers it applied.
 
 The waiver key deliberately excludes the version. A waiver survives patch bumps of the
 same dependency — otherwise every upgrade would re-break the gate on a decision someone
@@ -231,7 +228,7 @@ resurfaces as a failure on its own.
 :::caution
 There is currently no UI or API route that creates a license waiver: the acceptance
 endpoints key on the fingerprint of an existing vulnerability finding, and license
-violations are not stored as findings. The gate honours license waivers, but until that
+issues are not stored as findings. The gate honours license waivers, but until that
 path ships, `exempt_purls` is the only unblock you can apply yourself.
 :::
 
