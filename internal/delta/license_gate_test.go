@@ -3,6 +3,7 @@ package delta
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -639,5 +640,21 @@ func TestRealStoreAdapterSatisfiesEveryServiceInterface(t *testing.T) {
 		if !ok {
 			t.Errorf("StoreAdapter no longer satisfies %s; that feature silently degrades", name)
 		}
+	}
+}
+
+func TestLicenseReportCountsBeforeReasonLimit(t *testing.T) {
+	head, base := uuid.New(), uuid.New()
+	components := make([]dbgen.Component, 27)
+	for i := range components {
+		components[i] = dbgen.Component{Purl: "pkg:npm/demo", Version: strconv.Itoa(i), Licenses: []string{"GPL-3.0-only"}}
+	}
+	service := NewService(&licenseTestStore{mockStore: newMockStore(), components: map[uuid.UUID][]dbgen.Component{head: components}}, zerolog.Nop())
+	g, err := service.EvaluateGatesWithConfig(t.Context(), uuid.New(), uuid.New(), &DeltaResult{}, &GateConfig{HeadSnapshotID: head, BaseSnapshotID: base, Licenses: &LicenseGate{DenyCategories: []string{"copyleft"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.LicenseSummary == nil || !g.LicenseSummary.Evaluated || !g.LicenseSummary.DeltaScoped || g.LicenseSummary.Violations != 27 || len(g.Reasons) != 21 {
+		t.Fatalf("%+v", g)
 	}
 }

@@ -678,7 +678,9 @@ func (a *GatePublisher) evaluateAndPublish(ctx context.Context, annotation *gate
 	}
 	a.scheduleCooldownRecompute(annotation, gateResult)
 	enforcement := a.loadEnforcementMode(ctx, annotation)
-	status := gateForgeStatus(gateResult, deltaResult, enforcement)
+	scope := a.reportScope(ctx, annotation, gateResult, deltaResult)
+	status := gateForgeStatus(gateResult, deltaResult, enforcement, scope)
+	status.summary = a.finishGateSummary(annotation, status.summary)
 	a.publishGate(ctx, annotation, gateResult, deltaResult, status)
 	a.publishGateEvent(ctx, status.eventType, annotation.repo, annotation.snapshot, gateResult)
 	a.broadcastGateUpdate(ctx, annotation, gateResult, status)
@@ -742,7 +744,7 @@ type CommentProvider interface {
 	UpsertPRComment(ctx context.Context, owner, repo string, prNumber int, marker, body string) error
 }
 
-func (a *GatePublisher) upsertGateComment(ctx context.Context, annotation *gateContext, gateResult *delta.GateResult, deltaResult *delta.DeltaResult, status gateStatus) error {
+func (a *GatePublisher) upsertGateComment(ctx context.Context, annotation *gateContext, status gateStatus) error {
 	provider, ok := annotation.provider.(CommentProvider)
 	if !ok || !provider.SupportsPRComments() {
 		return nil
@@ -754,46 +756,12 @@ func (a *GatePublisher) upsertGateComment(ctx context.Context, annotation *gateC
 	if !a.currentHead(ctx, annotation.prRef, annotation.snapshot.CommitSha) {
 		return nil
 	}
-	body := a.buildGateCommentBody(annotation, gateResult, deltaResult, status)
+	body := status.summary
 	if err := provider.UpsertPRComment(ctx, annotation.owner, annotation.name, prNumber, gateCommentMarker, body); err != nil {
 		a.log.Warn().Err(err).Str("repo_id", annotation.repo.ID.String()).Msg("upsert PR quality-gate comment")
 		return err
 	}
 	return nil
-}
-
-// malwareFindings returns the PR's new findings that are known-malicious
-// packages — the one class of finding that must never read like an ordinary
-// threshold breach on the PR.
-func malwareFindings(deltaResult *delta.DeltaResult) []store.Vulnerability {
-	if deltaResult == nil {
-		return nil
-	}
-	malware := make([]store.Vulnerability, 0, 2)
-	for _, finding := range deltaResult.New {
-		if strings.EqualFold(strings.TrimSpace(finding.Type), "malware") {
-			malware = append(malware, finding)
-		}
-	}
-	return malware
-}
-
-// malwareAlertMarkdown renders the unmissable malware callout. GitHub and
-// Forgejo render [!CAUTION] as a red alert box; forges without alert support
-// degrade to a plain blockquote, which still reads correctly.
-func malwareAlertMarkdown(malware []store.Vulnerability) string {
-	if len(malware) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("> [!CAUTION]\n")
-	b.WriteString("> ### 🚨 Malware detected in this change\n")
-	b.WriteString("> This pull request introduces known-malicious packages. **Do not merge.** Remove these packages entirely — do not upgrade them, and rotate any credentials exposed to environments where they were installed.\n")
-	b.WriteString(">\n> | Package | Advisory | Severity |\n> | --- | --- | --- |\n")
-	for _, finding := range malware {
-		fmt.Fprintf(&b, "> | %s | %s | %s |\n", safeInlineCode(componentLabel(finding)), advisoryMarkdownLink(finding.PrimaryIdentifierValue), string(finding.Severity))
-	}
-	return b.String()
 }
 
 // componentLabel names a finding's package as name@version, falling back to
@@ -819,7 +787,7 @@ func advisoryMarkdownLink(identifier string) string {
 	if strings.IndexFunc(identifier, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
 	}) >= 0 {
-		return safeInlineCode(identifier)
+		return reportCode(identifier)
 	}
 	upper := strings.ToUpper(identifier)
 	switch {
@@ -835,8 +803,8 @@ func advisoryMarkdownLink(identifier string) string {
 // worst first: "🔴 2 critical · 🟠 1 high".
 func severityChips(newFindings []store.Vulnerability) string {
 	counts := map[string]int{}
-	for _, finding := range newFindings {
-		counts[strings.ToLower(string(finding.Severity))]++
+	for i := range newFindings {
+		counts[strings.ToLower(string(newFindings[i].Severity))]++
 	}
 	order := []struct{ key, dot string }{
 		{"critical", "🔴"}, {"high", "🟠"}, {"medium", "🟡"}, {"unknown", "⚫"}, {"low", "🔵"}, {"info", "⚪"},
@@ -854,172 +822,6 @@ func severityChips(newFindings []store.Vulnerability) string {
 // the comment does not say the same thing twice when the alert box is shown.
 func isMalwareReason(reason string) bool {
 	return strings.Contains(reason, "malicious packages introduced")
-}
-
-func (a *GatePublisher) buildGateCommentBody(annotation *gateContext, gateResult *delta.GateResult, deltaResult *delta.DeltaResult, status gateStatus) string {
-	malware := malwareFindings(deltaResult)
-
-	verdict := "✅ Quality gate passed"
-	switch {
-	case len(malware) > 0:
-		verdict = "🚨 Malware detected — do not merge"
-	case status.state == "failure":
-		verdict = "❌ Quality gate failed"
-	case status.conclusion == "neutral":
-		verdict = "⚠️ Quality gate — advisory"
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "### Hibou · %s\n\n", verdict)
-
-	if alert := malwareAlertMarkdown(malware); alert != "" {
-		b.WriteString(alert)
-		b.WriteString("\n")
-	}
-	if annotation != nil && annotation.fouineConfigChanged {
-		b.WriteString("> **Fouine policy files modified in this PR:** `.fouine.yaml`, `.fouineignore`, or `.fouine/` changed. Server-side worker scans ignore PR-head overrides and enforce target-branch exclusions and rules (ADR-066 / ADR-068 §3).\n\n")
-	}
-
-	// Remaining gate reasons — the malware alert already covers its own.
-	reasons := make([]string, 0)
-	for _, reason := range gateReasons(gateResult) {
-		if len(malware) > 0 && isMalwareReason(reason) {
-			continue
-		}
-		reasons = append(reasons, reason)
-	}
-	if len(reasons) > 0 {
-		b.WriteString("**Gate findings**\n\n")
-		for _, reason := range reasons {
-			fmt.Fprintf(&b, "- %s\n", safeInlineCode(reason))
-		}
-		b.WriteString("\n")
-	}
-
-	if section := dependenciesMarkdown(gateResult); section != "" {
-		b.WriteString(section)
-		b.WriteString("\n")
-	}
-
-	if deltaResult != nil {
-		fixed, noLongerReported := splitFixes(deltaResult.Resolved)
-		fmt.Fprintf(&b, "| 🆕 New | ✅ Fixed | ⏸️ Not re-checked | ♻️ Unchanged |\n| :---: | :---: | :---: | :---: |\n| %d | %d | %d | %d |\n\n",
-			len(deltaResult.New), len(fixed), len(deltaResult.NotRechecked), deltaResult.Unchanged)
-		if len(noLongerReported) > 0 {
-			fmt.Fprintf(&b, "%d no longer reported after a scanner or rule change, or after repeated absence — not counted as fixed.\n\n", len(noLongerReported))
-		}
-		if chips := severityChips(deltaResult.New); chips != "" {
-			fmt.Fprintf(&b, "**New by severity:** %s\n\n", chips)
-		}
-		if lines := notRecheckedSummary(deltaResult.NotRechecked); len(lines) > 0 {
-			fmt.Fprintf(&b, "<details><summary>%d not re-checked — still counted, not fixed</summary>\n\n", len(deltaResult.NotRechecked))
-			for _, line := range lines {
-				fmt.Fprintf(&b, "- %s\n", line)
-			}
-			b.WriteString("\n</details>\n\n")
-		}
-	}
-
-	links := make([]string, 0, 2)
-	if prURL := a.gateTargetURL(annotation); prURL != "" {
-		links = append(links, fmt.Sprintf("[Review coverage & diff on Hibou](%s)", prURL))
-	}
-	if repoURL := a.repoOverviewURL(annotation); repoURL != "" {
-		links = append(links, fmt.Sprintf("[Open repository in Hibou](%s)", repoURL))
-	}
-	if len(links) > 0 {
-		b.WriteString(strings.Join(links, " · "))
-		b.WriteString("\n")
-	}
-
-	// No timestamp: the forge already shows "edited X ago", and a
-	// deterministic body is what lets UpsertPRComment skip no-op edits.
-	fmt.Fprintf(&b, "\n<sub>%s</sub>\n", provenanceLine(annotation))
-	return b.String()
-}
-
-// dependenciesMarkdown renders what the PR changes in the inventory and
-// what the package policy said (ADR-045 §4.1.2, ADR-048 §8): every
-// introduced version with its hold, deny or warnings, and the exemption
-// when one applied. Removed components are counted, not listed.
-func dependenciesMarkdown(gateResult *delta.GateResult) string {
-	if gateResult == nil || gateResult.Dependencies == nil {
-		return ""
-	}
-	deps := gateResult.Dependencies
-	var b strings.Builder
-	if !deps.Evaluated {
-		if deps.Note != "" {
-			fmt.Fprintf(&b, "**Dependencies:** %s\n", safeInlineCode(deps.Note))
-		}
-		b.WriteString(installGapsMarkdown(deps))
-		return b.String()
-	}
-	fmt.Fprintf(&b, "**Dependencies:** %d added, %d updated, %d removed", deps.Added, deps.Updated, deps.Removed)
-	if deps.Holds > 0 || deps.Denies > 0 {
-		fmt.Fprintf(&b, " · %d in cooldown, %d refused", deps.Holds, deps.Denies)
-	}
-	b.WriteString("\n\n")
-	listed := 0
-	for _, change := range deps.Changes {
-		if change.Change == delta.DependencyRemoved {
-			continue
-		}
-		if listed == 25 {
-			fmt.Fprintf(&b, "- … and %d more\n", deps.Added+deps.Updated-listed)
-			break
-		}
-		listed++
-		icon := "✓"
-		detail := ""
-		switch change.Decision {
-		case "hold":
-			icon = "⏳"
-			detail = change.Reason
-		case "deny":
-			icon = "🚫"
-			detail = change.Reason
-		}
-		if change.Exempt != "" {
-			icon = "✓"
-			detail = change.Exempt
-		}
-		version := change.Version
-		if change.Change == delta.DependencyUpdated && change.PreviousVersion != "" {
-			version = change.PreviousVersion + " → " + change.Version
-		}
-		fmt.Fprintf(&b, "- %s %s %s (%s)", icon, safeInlineCode(change.Name), safeInlineCode(version), change.Change)
-		if detail != "" {
-			fmt.Fprintf(&b, " — %s", safeInlineCode(detail))
-		}
-		for _, warning := range change.Warnings {
-			if strings.HasPrefix(warning, "deprecated") {
-				b.WriteString(" · ⚠ deprecated upstream")
-				continue
-			}
-			fmt.Fprintf(&b, " · ⚠ %s", safeInlineCode(warning))
-		}
-		b.WriteString("\n")
-	}
-	if deps.Holds > 0 {
-		b.WriteString("\nA cooldown ends on its own; the check is re-evaluated then. Needed now: an organization admin can record an acceptance for the exact version.\n")
-	}
-	b.WriteString(installGapsMarkdown(deps))
-	return b.String()
-}
-
-// splitFixes separates resolutions a PR can claim as fixes (the code changed
-// where the finding was, or its file is gone) from findings that are merely
-// no longer reported (ADR-034 §6).
-func splitFixes(resolved []store.Vulnerability) (fixed, noLongerReported []store.Vulnerability) {
-	for _, vuln := range resolved {
-		if isClaimableFix(vuln) {
-			fixed = append(fixed, vuln)
-		} else {
-			noLongerReported = append(noLongerReported, vuln)
-		}
-	}
-	return fixed, noLongerReported
 }
 
 func isClaimableFix(vuln store.Vulnerability) bool {
@@ -1040,8 +842,9 @@ func notRecheckedSummary(vulns []store.Vulnerability) []string {
 		producer, reason string
 		count            int
 	}
-	groups := make(map[string]*group)
-	order := make([]string, 0)
+	type groupKey struct{ producer, reason string }
+	groups := make(map[groupKey]*group)
+	order := make([]groupKey, 0)
 	for _, vuln := range vulns {
 		producer := presence.ProducerOf(vuln)
 		if producer == "" {
@@ -1051,18 +854,32 @@ func notRecheckedSummary(vulns []store.Vulnerability) []string {
 		if vuln.PresenceReason != nil {
 			reason = *vuln.PresenceReason
 		}
-		key := producer + "\x00" + reason
+		key := groupKey{producer, reason}
 		if groups[key] == nil {
 			groups[key] = &group{producer: producer, reason: reason}
 			order = append(order, key)
 		}
 		groups[key].count++
 	}
-	sort.SliceStable(order, func(i, j int) bool { return groups[order[i]].count > groups[order[j]].count })
+	sort.Slice(order, func(i, j int) bool {
+		left, right := groups[order[i]], groups[order[j]]
+		if left.count != right.count {
+			return left.count > right.count
+		}
+		if left.producer != right.producer {
+			return left.producer < right.producer
+		}
+		return left.reason < right.reason
+	})
+	omitted := len(order) - min(len(order), 8)
+	order = order[:len(order)-omitted]
 	lines := make([]string, 0, len(order))
 	for _, key := range order {
 		g := groups[key]
-		lines = append(lines, fmt.Sprintf("%s — %s (%d)", safeInlineCode(g.producer), safeInlineCode(presence.ReasonText(g.reason)), g.count))
+		lines = append(lines, fmt.Sprintf("%s — %s (%d)", reportCode(g.producer), reportCode(presence.ReasonText(g.reason)), g.count))
+	}
+	if omitted > 0 {
+		lines = append(lines, fmt.Sprintf("%d more scope groups", omitted))
 	}
 	return lines
 }
@@ -1074,9 +891,9 @@ func notRecheckedSummary(vulns []store.Vulnerability) []string {
 // them short, which gives working links on self-hosted instances without this
 // side knowing any web URL.
 func provenanceLine(annotation *gateContext) string {
-	head := neutralizeBotTriggers(strings.TrimSpace(annotation.snapshot.CommitSha))
-	merge := neutralizeBotTriggers(strings.TrimSpace(annotation.snapshot.MergeCommitSha))
-	base := neutralizeBotTriggers(strings.TrimSpace(annotation.snapshot.BaseCommitSha))
+	head := displayCommit(annotation.snapshot.CommitSha)
+	merge := displayCommit(annotation.snapshot.MergeCommitSha)
+	base := displayCommit(annotation.snapshot.BaseCommitSha)
 	if merge == "" && base == "" {
 		return "evaluated commit " + head
 	}
@@ -1089,7 +906,7 @@ func provenanceLine(annotation *gateContext) string {
 		if merge == "" {
 			joiner = " — tested against "
 		}
-		line += joiner + safeInlineCode(annotation.targetRef.Name) + " @ " + base
+		line += joiner + reportCode(annotation.targetRef.Name) + " @ " + base
 	}
 	return line
 }
@@ -1338,6 +1155,7 @@ func (a *GatePublisher) applyCoverageCheck(ctx context.Context, annotation *gate
 	blocking, advisory, err := a.coverageCheck(ctx, annotation.repo.ID, annotation.snapshot.ID)
 	if err != nil {
 		a.log.Warn().Err(err).Str("repo_id", annotation.repo.ID.String()).Msg("evaluate scan coverage")
+		gateResult.Notes = append(gateResult.Notes, "Scan coverage: evaluation unavailable")
 		return
 	}
 	for _, gap := range blocking {
@@ -1396,107 +1214,23 @@ type gateStatus struct {
 // gateForgeStatus maps a gate result + enforcement mode to what we publish.
 // Advisory (default) never blocks: check runs use the neutral conclusion, and
 // commit-status-only forges post success with a warning in the description.
-func gateForgeStatus(gateResult *delta.GateResult, deltaResult *delta.DeltaResult, enforcement string) gateStatus {
-	// Inline code annotations for new findings (rendered on the PR by forges that
-	// support a native check run; ignored on commit-status-only forges).
-	annotations := gateAnnotations(deltaResult)
-
-	if gateResult != nil && gateResult.Passed {
-		return gateStatus{
-			state:       "success",
-			conclusion:  "success",
-			description: "All gates passed",
-			title:       "Quality gate passed",
-			summary:     "All Hibou quality gates passed for this change.",
-			annotations: annotations,
-			enforcement: enforcement,
-			eventType:   events.GatePassed,
+func gateForgeStatus(gateResult *delta.GateResult, deltaResult *delta.DeltaResult, enforcement string, scope reportScope) gateStatus {
+	status := gateStatus{state: "success", conclusion: "success", enforcement: enforcement, eventType: events.GatePassed, annotations: gateAnnotations(deltaResult)}
+	if gateResult == nil || !gateResult.Passed {
+		status.eventType = events.GateFailed
+		status.conclusion = "neutral"
+		if enforcement == enforcementBlocking {
+			status.state = "failure"
+			status.conclusion = "failure"
 		}
 	}
-
-	reasons := gateReasons(gateResult)
-	malware := malwareFindings(deltaResult)
-	short := gateFailureDescription(reasons, deltaResult)
-	summary := gateFailureSummary(reasons, enforcement, malware)
-
-	title := "Quality gate failed"
-	advisoryTitle := "Quality gate (advisory)"
-	if len(malware) > 0 {
-		// Malware must be legible from the check list alone, before anyone
-		// opens the details.
-		title = "🚨 Malware detected — quality gate failed"
-		advisoryTitle = "🚨 Malware detected (advisory)"
-		short = truncate("🚨 "+short, 140)
-	}
-
-	if enforcement == enforcementBlocking {
-		return gateStatus{
-			state:       "failure",
-			conclusion:  "failure",
-			description: short,
-			title:       title,
-			summary:     summary,
-			annotations: annotations,
-			enforcement: enforcement,
-			eventType:   events.GateFailed,
-		}
-	}
-	// Advisory: informational, never blocks. Commit statuses have no neutral state,
-	// so post success and surface the verdict in the description; check runs use the
-	// neutral conclusion.
-	return gateStatus{
-		state:       "success",
-		conclusion:  "neutral",
-		description: truncate("Advisory: "+short, 140),
-		title:       advisoryTitle,
-		summary:     summary,
-		annotations: annotations,
-		enforcement: enforcement,
-		eventType:   events.GateFailed,
-	}
+	renderGateReport(&status, gateResult, deltaResult, scope)
+	return status
 }
 
 // maxCheckRunAnnotations is the GitHub Checks API per-request annotation cap.
 const maxCheckRunAnnotations = 50
 
-// gateAnnotations builds inline code annotations from the PR's new findings that
-// carry a file/line location. Capped at the forge per-request limit.
-func gateAnnotations(deltaResult *delta.DeltaResult) []CheckRunAnnotation {
-	if deltaResult == nil {
-		return nil
-	}
-	out := make([]CheckRunAnnotation, 0, len(deltaResult.New))
-	for i := range deltaResult.New {
-		finding := deltaResult.New[i]
-		if finding.FilePath == nil || strings.TrimSpace(*finding.FilePath) == "" || finding.StartLine == nil {
-			continue
-		}
-		start := int(*finding.StartLine)
-		end := start
-		if finding.EndLine != nil && int(*finding.EndLine) >= start {
-			end = int(*finding.EndLine)
-		}
-		message := strings.TrimSpace(finding.Title)
-		if message == "" {
-			message = "New security finding introduced by this change."
-		}
-		out = append(out, CheckRunAnnotation{
-			Path:      strings.TrimPrefix(strings.TrimSpace(*finding.FilePath), "./"),
-			StartLine: start,
-			EndLine:   end,
-			Level:     annotationLevel(string(finding.Severity)),
-			Title:     "hibou: new " + strings.ToLower(string(finding.Severity)) + " finding",
-			Message:   truncate(neutralizeBotTriggers(message), 140),
-		})
-		if len(out) >= maxCheckRunAnnotations {
-			break
-		}
-	}
-	return out
-}
-
-// annotationLevel maps a finding severity to a forge annotation level
-// (notice|warning|failure).
 func annotationLevel(severity string) string {
 	switch strings.ToLower(strings.TrimSpace(severity)) {
 	case "critical", "high":
@@ -1506,52 +1240,6 @@ func annotationLevel(severity string) string {
 	default:
 		return "notice"
 	}
-}
-
-func gateReasons(gateResult *delta.GateResult) []string {
-	if gateResult == nil {
-		return nil
-	}
-	return gateResult.Reasons
-}
-
-func gateFailureDescription(reasons []string, deltaResult *delta.DeltaResult) string {
-	if len(reasons) > 0 {
-		return truncate(neutralizeBotTriggers(strings.Join(reasons, "; ")), 140)
-	}
-	count := 0
-	if deltaResult != nil {
-		count = len(deltaResult.New)
-	}
-	return fmt.Sprintf("%d new vulnerabilities", count)
-}
-
-func gateFailureSummary(reasons []string, enforcement string, malware []store.Vulnerability) string {
-	var b strings.Builder
-	if alert := malwareAlertMarkdown(malware); alert != "" {
-		b.WriteString(alert)
-		b.WriteString("\n")
-	}
-	if enforcement == enforcementBlocking {
-		b.WriteString("**Quality gate failed.** This check is enforcing — it can block the merge if required by branch protection.\n\n")
-	} else {
-		b.WriteString("**Quality gate would fail** (advisory — this check does not block the merge).\n\n")
-	}
-	listed := 0
-	for _, reason := range reasons {
-		if len(malware) > 0 && isMalwareReason(reason) {
-			continue
-		}
-		b.WriteString("- ")
-		b.WriteString(safeInlineCode(reason))
-		b.WriteString("\n")
-		listed++
-	}
-	if listed == 0 && len(malware) == 0 {
-		b.WriteString("- One or more new findings crossed the configured thresholds.\n")
-	}
-	b.WriteString("\nOpen the details link to triage: dismiss a false positive, add a VEX statement, or override the gate — the check updates automatically, no CI re-run required.")
-	return b.String()
 }
 
 // CheckRunProvider is implemented by forges that support a native check run with a
@@ -1599,7 +1287,7 @@ func (a *GatePublisher) publishGate(ctx context.Context, annotation *gateContext
 		return
 	}
 	targetURL, externalID, syncErr := a.pushGateToForge(ctx, annotation, status)
-	syncErr = errors.Join(syncErr, a.upsertGateComment(ctx, annotation, gateResult, deltaResult, status))
+	syncErr = errors.Join(syncErr, a.upsertGateComment(ctx, annotation, status))
 	a.persistGate(ctx, annotation, gateResult, status, targetURL, externalID, syncErr, deltaResult)
 }
 
@@ -1634,12 +1322,16 @@ func (a *GatePublisher) pushGateToForge(ctx context.Context, annotation *gateCon
 		externalID string
 	)
 	if cr, ok := annotation.provider.(CheckRunProvider); ok && cr.SupportsCheckRuns() {
+		summary := status.summary
+		if status.eventType == "" {
+			summary = summaryWithLink(summary, targetURL)
+		}
 		id, err := cr.CreateOrUpdateCheckRun(ctx, annotation.owner, annotation.name, CheckRun{
 			Name:        securityStatusContext,
 			HeadSHA:     annotation.snapshot.CommitSha,
 			Conclusion:  status.conclusion,
 			Title:       status.title,
-			Summary:     summaryWithLink(status.summary, targetURL),
+			Summary:     summary,
 			DetailsURL:  targetURL,
 			Annotations: status.annotations,
 		})
@@ -1666,7 +1358,10 @@ func summaryWithLink(summary, targetURL string) string {
 	if targetURL == "" {
 		return summary
 	}
-	return summary + fmt.Sprintf("\n\n[Review the coverage & diff on Hibou](%s)", targetURL)
+	if link := reportLink("Review the coverage & diff on Hibou", targetURL); link != "" {
+		return summary + "\n\n" + link
+	}
+	return summary
 }
 
 func (a *GatePublisher) persistGate(ctx context.Context, annotation *gateContext, gateResult *delta.GateResult, status gateStatus, targetURL, externalID string, syncErr error, deltaResult *delta.DeltaResult) {
@@ -2027,19 +1722,4 @@ func stringToNull(value *string) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: *value, Valid: true}
-}
-
-// installGapsMarkdown lists the install-time cooldown gaps (ADR-048 §3.1):
-// modules whose package manager would install a fresh version the gate
-// holds, and updaters out of step with the install.
-func installGapsMarkdown(deps *delta.DependencyDelta) string {
-	if deps == nil || len(deps.InstallGaps) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("\n**Install-time cooldown:**\n")
-	for _, gap := range deps.InstallGaps {
-		fmt.Fprintf(&b, "- ⚠ %s\n", safeInlineCode(gap))
-	}
-	return b.String()
 }

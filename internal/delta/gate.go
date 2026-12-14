@@ -18,8 +18,17 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
+// LicenseSummary counts evaluated policy violations before the reason list
+// is truncated. Whole-tree violations cannot be described as new.
+type LicenseSummary struct {
+	Evaluated   bool
+	DeltaScoped bool
+	Violations  int
+}
+
 type GateResult struct {
-	Passed bool `json:"passed"`
+	LicenseSummary *LicenseSummary `json:"-"`
+	Passed         bool            `json:"passed"`
 	// Configured is false when no threshold of any kind applies, so a green
 	// "passed" can be told apart from "nothing was checked".
 	Configured bool     `json:"configured"`
@@ -212,6 +221,7 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 	// Set when a license policy (from either source) actually governs this
 	// evaluation, so Configured can account for a policy the repo never declared.
 	licensePolicyApplied := false
+	var licenseSummary *LicenseSummary
 	reasons := evaluateMalwareBlock(delta.New)
 	// KEV blocks unconditionally for the same reason malware does: CISA having
 	// evidence of active exploitation is a stronger fact than any CVSS score,
@@ -253,7 +263,10 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 		}
 		if licensePolicy != nil {
 			licensePolicyApplied = !licensePolicy.Spec().Empty()
-			licenseReasons, licenseNotes, licenseErr := s.evaluateLicenseGate(ctx, repoID, cfg.HeadSnapshotID, cfg.BaseSnapshotID, licensePolicy)
+			if licensePolicyApplied {
+				licenseSummary = &LicenseSummary{}
+			}
+			licenseReasons, licenseNotes, licenseErr := s.evaluateLicenseGate(ctx, repoID, cfg.HeadSnapshotID, cfg.BaseSnapshotID, licensePolicy, licenseSummary)
 			if licenseErr != nil {
 				return nil, licenseErr
 			}
@@ -288,10 +301,11 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 		// repo governed solely by the org policy reports Configured=false and
 		// the compare view renders "no thresholds configured" over a gate that
 		// is enforcing.
-		Configured:   len(gates) > 0 || cfg.Configured() || licensePolicyApplied || len(dependencyReasons) > 0,
-		Reasons:      reasons,
-		Notes:        notes,
-		Dependencies: dependencies,
+		Configured:     len(gates) > 0 || cfg.Configured() || licensePolicyApplied || len(dependencyReasons) > 0,
+		Reasons:        reasons,
+		Notes:          notes,
+		Dependencies:   dependencies,
+		LicenseSummary: licenseSummary,
 	}, nil
 }
 
@@ -635,7 +649,7 @@ func summarizeDifferences(differences []license.Difference) string {
 //
 // Capped to 20 reasons so a policy rollout over a large tree cannot produce a
 // megabyte check run; the count is included when truncated.
-func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotID, baseSnapshotID uuid.UUID, gate *LicenseGate) (reasons, notes []string, err error) {
+func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotID, baseSnapshotID uuid.UUID, gate *LicenseGate, summary *LicenseSummary) (reasons, notes []string, err error) {
 	if headSnapshotID == uuid.Nil {
 		return nil, nil, nil
 	}
@@ -732,6 +746,9 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 		reasons = append(reasons, licenseViolationReason(component.Name, component.Version, deltaScoped, violation))
 	}
 
+	if summary != nil {
+		*summary = LicenseSummary{Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Violations: violations}
+	}
 	if violations > len(reasons) {
 		reasons = append(reasons, fmt.Sprintf("… and %d more license violations", violations-len(reasons)))
 	}

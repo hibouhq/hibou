@@ -714,14 +714,14 @@ func TestGateForgeStatusMakesMalwareUnmissable(t *testing.T) {
 		{Type: "dependency", Severity: storepkg.SeverityLevelHigh},
 	}}
 
-	status := gateForgeStatus(gateResult, deltaResult, enforcementBlocking)
+	status := gateForgeStatus(gateResult, deltaResult, enforcementBlocking, reportScope{})
 	if status.title != "🚨 Malware detected — quality gate failed" {
 		t.Fatalf("title = %q", status.title)
 	}
 	if !strings.HasPrefix(status.description, "🚨 ") {
 		t.Fatalf("description must lead with the malware marker, got %q", status.description)
 	}
-	if !strings.Contains(status.summary, "> [!CAUTION]") || !strings.Contains(status.summary, "Malware detected in this change") {
+	if strings.Contains(status.summary, "[!CAUTION]") || !strings.Contains(status.summary, "> 🚨 **") || !strings.Contains(status.summary, "Malware detected in this change") {
 		t.Fatalf("summary must carry the caution alert, got %q", status.summary)
 	}
 	if !strings.Contains(status.summary, "[MAL-2025-0001](https://osv.dev/vulnerability/MAL-2025-0001)") {
@@ -735,7 +735,7 @@ func TestGateForgeStatusMakesMalwareUnmissable(t *testing.T) {
 	}
 
 	// Without malware nothing changes shape.
-	plain := gateForgeStatus(&delta.GateResult{Reasons: []string{"too many highs"}}, &delta.DeltaResult{}, enforcementBlocking)
+	plain := gateForgeStatus(&delta.GateResult{Reasons: []string{"too many highs"}}, &delta.DeltaResult{}, enforcementBlocking, reportScope{})
 	if plain.title != "Quality gate failed" || strings.Contains(plain.summary, "CAUTION") {
 		t.Fatalf("plain failure must stay unchanged: %q / %q", plain.title, plain.summary)
 	}

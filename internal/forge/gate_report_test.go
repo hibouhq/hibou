@@ -1,0 +1,246 @@
+package forge
+
+import (
+	"context"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/hibouhq/hibou/internal/delta"
+	"github.com/hibouhq/hibou/internal/store"
+	"github.com/hibouhq/hibou/internal/store/dbgen"
+)
+
+type reportCapture struct {
+	mockForgeProvider
+	run     CheckRun
+	comment string
+}
+
+func (*reportCapture) SupportsCheckRuns() bool  { return true }
+func (*reportCapture) SupportsPRComments() bool { return true }
+func (c *reportCapture) CreateOrUpdateCheckRun(_ context.Context, _, _ string, run CheckRun) (string, error) {
+	c.run = run
+	return "1", nil
+}
+func (c *reportCapture) UpsertPRComment(_ context.Context, _, _ string, _ int, marker, body string) error {
+	var err error
+	c.comment, err = stickyCommentBody(marker, body)
+	return err
+}
+
+func TestGateReportSurfaces(t *testing.T) {
+	c := &reportCapture{}
+	a := &GatePublisher{baseURL: "https://hibou.example.org"}
+	annotation := &gateContext{provider: c, orgSlug: "org", prRef: dbgen.Ref{Name: "refs/pull/42"}, repo: dbgen.Repository{Provider: "github", Slug: "repo"}, snapshot: dbgen.Snapshot{CommitSha: strings.Repeat("a", 40)}}
+	for _, tc := range []struct {
+		passed, configured         bool
+		mode, conclusion, headline string
+	}{
+		{true, true, enforcementBlocking, "success", "All checks clean"},
+		{true, false, enforcementAdvisory, "success", "No thresholds configured"},
+		{false, true, enforcementBlocking, "failure", "Quality gate failed"},
+		{false, true, enforcementAdvisory, "neutral", "Action recommended (non-blocking)"},
+	} {
+		g := &delta.GateResult{Passed: tc.passed, Configured: tc.configured}
+		s := gateForgeStatus(g, &delta.DeltaResult{}, tc.mode, reportScope{})
+		s.summary = a.finishGateSummary(annotation, s.summary)
+		c.comment = ""
+		c.run = CheckRun{}
+		a.publishGate(t.Context(), annotation, g, &delta.DeltaResult{}, s)
+		if c.run.Conclusion != tc.conclusion || c.run.Name != "hibou/security" || !strings.Contains(c.run.Summary, tc.headline) || strings.Count(c.run.Summary, "Review coverage") != 1 || c.comment != gateCommentMarker+"\n"+c.run.Summary {
+			t.Fatalf("%+v => %+v %q", tc, c.run, c.comment)
+		}
+	}
+}
+
+func TestGateReportDisclosure(t *testing.T) {
+	live := true
+	line := int32(1)
+	name := "config.env"
+	g := &delta.GateResult{Configured: true, Reasons: []string{"rejected by policy"}, LicenseSummary: &delta.LicenseSummary{Evaluated: true, Violations: 27}, Dependencies: &delta.DependencyDelta{Evaluated: true, Added: 1, Changes: []delta.DependencyChange{{Change: "added", Name: "@scope/tool", Exempt: "private rationale", Warnings: []string{"deprecated: private vendor prose"}}}}}
+	d := &delta.DeltaResult{New: []store.Vulnerability{
+		{Type: "secret", Verified: &live, Title: "private value", FilePath: &name, StartLine: &line},
+		{Type: "sast"}, {Type: "dependency"},
+	}}
+	s := gateForgeStatus(g, d, enforcementAdvisory, reportScope{})
+	for _, text := range []string{"Live credential detected", "Advisory", "Code & IaC", "Secrets", "Dependencies", "Licenses", "27 whole-tree policy violations", "deprecated upstream"} {
+		if !strings.Contains(s.summary, text) {
+			t.Errorf("missing %q in %s", text, s.summary)
+		}
+	}
+	if len(s.annotations) != 1 || strings.Contains(s.annotations[0].Message+s.summary+s.description, "private") || strings.Contains(s.summary, "@scope") {
+		t.Fatal(s)
+	}
+}
+
+type reportInventory struct {
+	*gatePublisherStore
+	sources map[uuid.UUID][]store.InventorySourceEvidence
+}
+
+func (s reportInventory) ListInventorySourceEvidence(_ context.Context, id uuid.UUID) ([]store.InventorySourceEvidence, error) {
+	return s.sources[id], nil
+}
+
+func TestGateReportMissingSource(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	sources := map[uuid.UUID][]store.InventorySourceEvidence{
+		a: {{Label: "repo", Extracted: true}, {Label: "image", ToolName: "trivy"}},
+		b: {{Label: "repo", Extracted: true}},
+	}
+	pub := &GatePublisher{store: reportInventory{newGatePublisherStore(), sources}}
+	annotation := &gateContext{claimsVerified: true, snapshot: dbgen.Snapshot{ID: b}, targetSnapshot: dbgen.Snapshot{ID: a}}
+	g := &delta.GateResult{Configured: true, Passed: true, Dependencies: &delta.DependencyDelta{Evaluated: true, Removed: 300}}
+	d := &delta.DeltaResult{Resolved: []store.Vulnerability{{Type: "dependency"}}}
+	render := func() string {
+		return gateForgeStatus(g, d, enforcementBlocking, pub.reportScope(t.Context(), annotation, g, d)).summary
+	}
+	if body := render(); strings.Contains(body, "300 removed") || strings.Contains(body, "1 fixed") || strings.Contains(body, "All checks clean") || !strings.Contains(body, "withheld") {
+		t.Fatal(body)
+	}
+	sources[b] = sources[a]
+	if body := render(); !strings.Contains(body, "300 removed") || !strings.Contains(body, "1 fixed") {
+		t.Fatal(body)
+	}
+	annotation.claimsVerified = false
+	if body := render(); strings.Contains(body, "1 fixed") {
+		t.Fatal(body)
+	}
+}
+
+func reportFixture() (*delta.GateResult, *delta.DeltaResult) {
+	deps := &delta.DependencyDelta{Evaluated: true, Added: 10000}
+	for i := range 10000 {
+		name := fmt.Sprintf("pkg-%05d", 9999-i)
+		deps.Changes = append(deps.Changes, delta.DependencyChange{Change: "added", Name: name, Version: "1.0"})
+	}
+	g := &delta.GateResult{Dependencies: deps, Configured: true}
+	d := &delta.DeltaResult{}
+	for i := range 1000 {
+		path := fmt.Sprintf("src/%04d.go", 999-i)
+		line := int32(2)
+		d.New = append(d.New, store.Vulnerability{Type: "sast", Title: path, FilePath: &path, StartLine: &line, Severity: "medium"})
+		g.Reasons = append(g.Reasons, fmt.Sprintf("reason %04d", 999-i))
+	}
+	return g, d
+}
+
+func TestGateReportBoundedOrder(t *testing.T) {
+	g, d := reportFixture()
+	render := func() gateStatus { return gateForgeStatus(g, d, enforcementBlocking, reportScope{}) }
+	want := render()
+	if len(want.annotations) != 50 || !strings.Contains(want.summary, "9970 more packages") || !strings.Contains(want.summary, "992 more gate reasons") || !strings.Contains(want.summary, "1000 new findings") {
+		t.Fatal(want.summary)
+	}
+	for i, a := range want.annotations {
+		if a.Path != fmt.Sprintf("src/%04d.go", i) {
+			t.Fatal(a)
+		}
+	}
+	sorted := slices.Clone(g.Dependencies.Changes)
+	slices.SortFunc(sorted, func(a, b delta.DependencyChange) int { return strings.Compare(a.Name, b.Name) })
+	for _, c := range sorted[:30] {
+		if !strings.Contains(want.summary, c.Name) {
+			t.Fatal(c.Name)
+		}
+	}
+	r := rand.New(rand.NewPCG(123, 456))
+	for range 4 {
+		r.Shuffle(len(g.Dependencies.Changes), func(i, j int) {
+			g.Dependencies.Changes[i], g.Dependencies.Changes[j] = g.Dependencies.Changes[j], g.Dependencies.Changes[i]
+		})
+		r.Shuffle(len(d.New), func(i, j int) { d.New[i], d.New[j] = d.New[j], d.New[i] })
+		r.Shuffle(len(g.Reasons), func(i, j int) { g.Reasons[i], g.Reasons[j] = g.Reasons[j], g.Reasons[i] })
+		got := render()
+		if want.summary != got.summary || want.description != got.description || !slices.Equal(want.annotations, got.annotations) {
+			t.Fatal("order affected output")
+		}
+	}
+}
+
+func TestGateReportUTF8Budget(t *testing.T) {
+	huge := strings.Repeat("<a|@bot/🚀>\n", 1000)
+	g, d := reportFixture()
+	for i := range g.Dependencies.Changes {
+		c := &g.Dependencies.Changes[i]
+		c.Name = huge
+		c.Version = huge
+		if i < 100 {
+			c.Decision = "deny"
+		}
+	}
+	for i := range 25 {
+		g.Reasons[i] = huge
+		d.New[i].Type = "malware"
+		d.New[i].Title = huge
+		d.NotRechecked = append(d.NotRechecked, store.Vulnerability{ScannerName: fmt.Sprint(i) + huge})
+	}
+	pub := &GatePublisher{baseURL: "https://example.org/" + strings.Repeat("x", 920)}
+	annotation := &gateContext{orgSlug: "org", snapshot: dbgen.Snapshot{CommitSha: huge, MergeCommitSha: huge, BaseCommitSha: huge}, targetRef: dbgen.Ref{Name: huge}, fouineConfigChanged: true}
+	s := gateForgeStatus(g, d, enforcementBlocking, reportScope{})
+	body, err := stickyCommentBody(gateCommentMarker, pub.finishGateSummary(annotation, s.summary))
+	if err != nil || len(body) > reportBudget || !utf8.ValidString(body) || strings.Count(body, "<details>") != strings.Count(body, "</details>") || !strings.Contains(body, "evaluated commit") || strings.Contains(body, "@bot") || utf8.RuneCountInString(s.description) > 140 {
+		t.Fatalf("bytes=%d err=%v", len(body), err)
+	}
+	t.Logf("framed bytes=%d", len(body))
+}
+
+func BenchmarkGateReport(b *testing.B) {
+	g, d := reportFixture()
+	b.ReportAllocs()
+	var s gateStatus
+	var times []time.Duration
+	for b.Loop() {
+		start := time.Now()
+		s = gateForgeStatus(g, d, enforcementBlocking, reportScope{})
+		times = append(times, time.Since(start))
+	}
+	slices.Sort(times)
+	b.ReportMetric(float64(times[len(times)*95/100].Microseconds()), "us/p95")
+	b.ReportMetric(float64(len(s.summary)), "bytes/report")
+}
+
+func TestGateReportTiesAndIncompleteCoverage(t *testing.T) {
+	a, b := "producer_missing", "file_skipped:timeout"
+	d := &delta.DeltaResult{NotRechecked: []store.Vulnerability{
+		{ScannerName: "alpha", PresenceReason: &a}, {ScannerName: "alpha", PresenceReason: &b}, {ScannerName: "beta", PresenceReason: &a},
+	}}
+	first := delta.DependencyChange{Change: "added", Name: "pkg", Version: "1", Exempt: "internal explanation"}
+	second := first
+	second.Warnings = []string{"warning"}
+	g := &delta.GateResult{Passed: true, Configured: true, Dependencies: &delta.DependencyDelta{
+		Evaluated: true, Added: 2, Changes: []delta.DependencyChange{first, second},
+	}}
+	render := func() string { return gateForgeStatus(g, d, enforcementBlocking, reportScope{}).summary }
+	before := render()
+	slices.Reverse(d.NotRechecked)
+	slices.Reverse(g.Dependencies.Changes)
+	if before != render() || strings.Contains(before, "internal explanation") {
+		t.Fatal(before)
+	}
+	d.NotRechecked = nil
+	g.Dependencies = &delta.DependencyDelta{Evaluated: true, Note: "package policy unavailable"}
+	if body := render(); !strings.Contains(body, "Incomplete coverage") || !strings.Contains(body, "package policy unavailable") {
+		t.Fatal(body)
+	}
+	g.Dependencies = nil
+	g.Notes = []string{"Scan coverage: producer unavailable"}
+	if body := render(); !strings.Contains(body, "Incomplete coverage") {
+		t.Fatal(body)
+	}
+}
+
+func TestGateReportHidesUntrustedLinks(t *testing.T) {
+	for _, raw := range []string{"http://example.org", "https://user@example.org", "https://example.org/) [other](https://other.invalid)", "javascript:alert(1)"} {
+		if got := reportLink("Review", raw); got != "" {
+			t.Errorf("%q became %q", raw, got)
+		}
+	}
+}

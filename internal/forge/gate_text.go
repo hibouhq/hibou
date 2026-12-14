@@ -51,7 +51,9 @@ func neutralizeBotTriggers(s string) string {
 	return b.String()
 }
 
+var inlineCodeEscapes = strings.NewReplacer("`", "ʼ", "|", "¦")
+
 func safeInlineCode(s string) string {
-	s = strings.NewReplacer("`", "ʼ", "|", "¦").Replace(neutralizeBotTriggers(s))
+	s = inlineCodeEscapes.Replace(neutralizeBotTriggers(s))
 	return "`" + s + "`"
 }

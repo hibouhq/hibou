@@ -22,10 +22,10 @@ func TestGateCommentListsNotRechecked(t *testing.T) {
 		Unchanged: 4,
 	}
 	annotation := &gateContext{snapshot: dbgen.Snapshot{CommitSha: "abc"}}
-	body := (&GatePublisher{}).buildGateCommentBody(annotation, &delta.GateResult{Passed: true}, result, gateStatus{state: "success"})
+	body := (&GatePublisher{}).finishGateSummary(annotation, gateForgeStatus(&delta.GateResult{Passed: true}, result, enforcementBlocking, reportScope{}).summary)
 
 	for _, want := range []string{
-		"| 0 | 1 | 3 | 4 |",
+		"Incomplete coverage", "| **Code & IaC** | 0 | 1 | 3 |",
 		"3 not re-checked — still counted, not fixed",
 		"`gosec` — `did not run on this build` (2)",
 		"`opengrep oss` — `skipped the file (timeout)` (1)",

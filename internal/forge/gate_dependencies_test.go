@@ -9,6 +9,9 @@ import (
 )
 
 func TestDependenciesMarkdown(t *testing.T) {
+	dependenciesMarkdown := func(g *delta.GateResult) string {
+		return dependencyReport(g, reportCoreBudget, maxActions, reportScope{})
+	}
 	until := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	result := &delta.GateResult{Dependencies: &delta.DependencyDelta{
 		Evaluated: true, Added: 2, Updated: 1, Removed: 1, Holds: 1, Denies: 1,
@@ -22,9 +25,9 @@ func TestDependenciesMarkdown(t *testing.T) {
 	body := dependenciesMarkdown(result)
 	for _, want := range []string{
 		"**Dependencies:** 2 added, 1 updated, 1 removed · 1 in cooldown, 1 refused",
-		"⏳ `fresh-thing` `1.0.0` (added) — `in cooldown until 2026-10-24`",
-		"🚫 `evil-thing` `0.0.1` (added) — `flagged as malicious`",
-		"✓ `express` `4.18.2 → 4.21.2` (updated) — `allowed: fixes CVE-2026-1234` · ⚠ deprecated upstream",
+		"⏳ `fresh-thing` `1.0.0` (added) · in cooldown until 2026-10-24 00:00 UTC",
+		"🚫 `evil-thing` `0.0.1` (added) · refused by policy",
+		"⚠️ `express` `4.18.2 → 4.21.2` (updated) · policy exception applied · ⚠ deprecated upstream",
 		"A cooldown ends on its own",
 	} {
 		if !strings.Contains(body, want) {

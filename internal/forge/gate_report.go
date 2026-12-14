@@ -1,0 +1,375 @@
+package forge
+
+import (
+	"cmp"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/hibouhq/hibou/internal/delta"
+	"github.com/hibouhq/hibou/internal/store"
+)
+
+const (
+	reportBudget     = 32 << 10
+	reportCoreBudget = reportBudget - 4096 // marker, links, policy callout, provenance
+	maxActions       = 8
+)
+
+// Keep a bounded sorted prefix without reordering the evaluation or allocating
+// a second inventory. Equal keys must have identical display values.
+func keepBest[T any](rows []T, item T, limit int, compare func(T, T) int) []T {
+	if limit == 0 || len(rows) == limit && compare(item, rows[limit-1]) >= 0 {
+		return rows
+	}
+	i, _ := slices.BinarySearchFunc(rows, item, compare)
+	if len(rows) < limit {
+		rows = append(rows, item)
+	}
+	copy(rows[i+1:], rows[i:])
+	rows[i] = item
+	return rows
+}
+
+var displayBrackets = strings.NewReplacer("<", "‹", ">", "›")
+
+func reportText(s string) string {
+	// Bound the input before escaping. Do not cut a UTF-8 character or an
+	// inserted command separator at the display boundary.
+	if len(s) > 240 {
+		n := 240
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n] + "…"
+	}
+	return displayBrackets.Replace(strings.ToValidUTF8(s, "�"))
+}
+
+func reportCode(s string) string {
+	code := safeInlineCode(reportText(s))
+	if len(code) <= 256 {
+		return code
+	}
+	i := 252
+	for !utf8.RuneStart(code[i]) {
+		i--
+	}
+	return code[:i] + "…" + "`"
+}
+
+func displayCommit(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "unavailable"
+	}
+	if len(s) <= 64 && strings.Trim(s, "abcdefABCDEF0123456789") == "" {
+		return s
+	}
+	return reportCode(s)
+}
+
+func reportLink(label, raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(raw) > 1100 || strings.ContainsAny(raw, "<>[]() \t\r\n\\") {
+		return ""
+	}
+	return "[" + label + "](" + raw + ")"
+}
+
+// Finalize once before either surface is published. Both forges with a
+// native check and those with comments receive exactly the same Markdown.
+func (a *GatePublisher) finishGateSummary(ctx *gateContext, summary string) string {
+	var b strings.Builder
+	b.WriteString(summary)
+	if ctx.fouineConfigChanged {
+		b.WriteString("\n> **Fouine policy files modified in this PR.** Worker scans use the target branch rules and exclusions.\n")
+	}
+	links := []string{}
+	for _, link := range []string{reportLink("Review coverage & diff on Hibou", a.gateTargetURL(ctx)), reportLink("Open repository in Hibou", a.repoOverviewURL(ctx))} {
+		if link != "" {
+			links = append(links, link)
+		}
+	}
+	if len(links) > 0 {
+		b.WriteString("\n" + strings.Join(links, " · ") + "\n")
+	}
+	b.WriteString("\n" + provenanceLine(ctx) + "\n")
+	return b.String()
+}
+
+type reportDomain int
+
+const (
+	codeDomain reportDomain = iota
+	secretDomain
+	dependencyDomain
+	licenseDomain
+	otherDomain
+	domainCount
+)
+
+var domainLabels = [domainCount]string{"Code & IaC", "Secrets", "Dependencies", "Licenses", "Other"}
+
+func findingDomain(f *store.Vulnerability) reportDomain {
+	switch strings.ToLower(strings.TrimSpace(f.Type)) {
+	case "sast", "iac", "dast", "fuzzing", "manual", "generic":
+		return codeDomain
+	case "secret", "secrets":
+		return secretDomain
+	case "dependency", "container", "malware", "sca":
+		return dependencyDomain
+	case "license":
+		return licenseDomain
+	default:
+		return otherDomain
+	}
+}
+
+type reportCounts struct{ added, fixed, unchecked int }
+
+// Render observed domains only. A missing row is not evidence that an engine
+// ran successfully. The aggregate verdict does not identify which rule blocked
+// an individual finding, so avoid assigning that verdict to every row.
+func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope) (string, int, int) {
+	var counts [domainCount]reportCounts
+	var fixed, absent int
+	for i := range d.New {
+		counts[findingDomain(&d.New[i])].added++
+	}
+	for i := range d.Resolved {
+		f := &d.Resolved[i]
+		if scope.unverifiedBase || scope.inventoryMismatch && findingDomain(f) == dependencyDomain || !isClaimableFix(*f) {
+			absent++
+			continue
+		}
+		counts[findingDomain(f)].fixed++
+		fixed++
+	}
+	for i := range d.NotRechecked {
+		counts[findingDomain(&d.NotRechecked[i])].unchecked++
+	}
+	var b strings.Builder
+	for i, c := range counts {
+		label := domainLabels[i]
+		highlight := "—"
+		added := fmt.Sprint(c.added)
+		resolved := fmt.Sprint(c.fixed)
+		if i == int(licenseDomain) && g.LicenseSummary != nil {
+			l := g.LicenseSummary
+			if l.Evaluated && l.Violations == 0 && c == (reportCounts{}) {
+				continue
+			}
+			if !l.Evaluated {
+				highlight = "No inventory to evaluate"
+			} else if l.DeltaScoped {
+				highlight = "New policy violations"
+			} else {
+				highlight = fmt.Sprintf("%d whole-tree policy violations", l.Violations)
+			}
+			if c.added == 0 && c.fixed == 0 {
+				added, resolved = "—", "—"
+				if l.Evaluated && l.DeltaScoped {
+					added = fmt.Sprint(l.Violations)
+				}
+			}
+		}
+		if i == int(dependencyDomain) && g.Dependencies != nil {
+			deps := g.Dependencies
+			if !deps.Evaluated || scope.inventoryMismatch {
+				highlight = "Inventory comparison unavailable"
+			} else if deps.Holds+deps.Denies > 0 {
+				highlight = fmt.Sprintf("%d in cooldown · %d refused", deps.Holds, deps.Denies)
+			}
+		}
+		if c == (reportCounts{}) && highlight == "—" {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("| Check | New | Fixed | Not re-checked | Highlights |\n| :--- | ---: | ---: | ---: | :--- |\n")
+		}
+		fmt.Fprintf(&b, "| **%s** | %s | %s | %d | %s |\n", label, added, resolved, c.unchecked, highlight)
+	}
+	return b.String(), fixed, absent
+}
+
+func packageNotes(d *delta.DependencyDelta) bool {
+	if d == nil {
+		return false
+	}
+	if d.Denies+d.Holds+len(d.InstallGaps) > 0 {
+		return true
+	}
+	for i := range d.Changes {
+		if len(d.Changes[i].Warnings) > 0 || d.Changes[i].Exempt != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func findingCount(n int, kind string) string {
+	noun := "findings"
+	if n == 1 {
+		noun = "finding"
+	}
+	return fmt.Sprintf("%d %s %s", n, kind, noun)
+}
+
+func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaResult, scope reportScope) {
+	incomplete := d == nil || g == nil
+	if d == nil {
+		d = &delta.DeltaResult{}
+	}
+	if g == nil {
+		g = &delta.GateResult{}
+	}
+	table, fixed, absent := scorecard(g, d, scope)
+	incomplete = incomplete || len(d.NotRechecked) > 0 || absent > 0 || scope.inventoryMismatch
+	if deps := g.Dependencies; deps != nil && (!deps.Evaluated || deps.Note != "") {
+		incomplete = true
+	}
+	if l := g.LicenseSummary; l != nil && !l.Evaluated {
+		incomplete = true
+	}
+	for _, note := range g.Notes {
+		if strings.HasPrefix(note, "Scan coverage:") {
+			incomplete = true
+		}
+	}
+	mode := "Advisory · does not block merge"
+	if status.enforcement == enforcementBlocking {
+		mode = "Blocking mode"
+	}
+	headline := "✅ Hibou · All checks clean"
+	status.title = "Quality gate passed"
+	status.description = fmt.Sprintf("Clean — 0 new findings · %d fixed", fixed)
+	malware, malwareCount := topMalware(d)
+	live := false
+	for i := range d.New {
+		f := &d.New[i]
+		if findingDomain(f) == secretDomain && f.Verified != nil && *f.Verified {
+			live = true
+		}
+	}
+	switch {
+	case len(malware) > 0 || live:
+		alert := "Malware detected"
+		if len(malware) == 0 {
+			alert = "Live credential detected"
+		}
+		headline = "🚨 Hibou · Do not merge — " + alert
+		status.title = "🚨 " + alert
+		if status.conclusion == "failure" {
+			status.title += " — quality gate failed"
+		} else if status.conclusion == "neutral" {
+			status.title += " (advisory)"
+		}
+		status.description = "🚨 " + alert + " · " + mode
+	case status.state == "failure":
+		headline = "❌ Hibou · Quality gate failed"
+		status.title = "Quality gate failed"
+		status.description = "Blocked — quality gate failed"
+	case status.conclusion == "neutral":
+		headline = "⚠️ Hibou · Action recommended (non-blocking)"
+		status.title = "Quality gate (advisory)"
+		status.description = "Non-blocking — quality gate would fail"
+	case incomplete:
+		headline = "⚠️ Hibou · Incomplete coverage"
+		status.title = "Incomplete coverage"
+		status.description = "Incomplete coverage — review results in Hibou"
+	case !g.Configured:
+		headline = "ℹ️ Hibou · No thresholds configured"
+		status.title = "No thresholds configured"
+		status.description = status.title
+	case len(d.New) > 0:
+		headline = "✅ Hibou · Quality gate passed (" + findingCount(len(d.New), "new non-blocking") + ")"
+		status.description = fmt.Sprintf("Passed — %s · %d fixed", findingCount(len(d.New), "new non-blocking"), fixed)
+	case len(g.Notes) > 0 || packageNotes(g.Dependencies):
+		headline = "✅ Hibou · Quality gate passed with notes"
+		status.description = "Passed with notes · review details in Hibou"
+	}
+	if !g.Passed && len(malware) == 0 && !live && len(g.Reasons) > 0 {
+		status.description += " · " + neutralizeBotTriggers(reportText(slices.Min(g.Reasons)))
+	}
+	status.description = truncate(status.description, 140)
+	var b strings.Builder
+	fmt.Fprintf(&b, "### %s\n\n%s", headline, mode)
+	if g.Passed || len(d.New) > 0 || fixed > 0 {
+		fmt.Fprintf(&b, " · %s · %d fixed", findingCount(len(d.New), "new"), fixed)
+	}
+	if l := g.LicenseSummary; l != nil && l.Violations > 0 {
+		if l.Violations == 1 {
+			b.WriteString(" · 1 license violation")
+		} else {
+			fmt.Fprintf(&b, " · %d license violations", l.Violations)
+		}
+	}
+	b.WriteString("\n\n")
+	if incomplete {
+		b.WriteString("**Coverage is incomplete.** Review the available evidence in Hibou.\n\n")
+	}
+	if scope.inventoryMismatch {
+		b.WriteString("Inventory sources differ or could not be verified. Dependency change totals and fixes are withheld.\n\n")
+	}
+	if scope.unverifiedBase && len(d.Resolved) > 0 {
+		b.WriteString("The build base could not be verified against the target head. Fixes are withheld.\n\n")
+	}
+	if table != "" {
+		b.WriteString(table + "\n")
+	}
+	if chips := severityChips(d.New); chips != "" {
+		b.WriteString("**New by severity** · " + chips + "\n\n")
+	}
+	if absent > 0 {
+		fmt.Fprintf(&b, "%d baseline findings are no longer reported and cannot be counted as verified fixes.\n\n", absent)
+	}
+	if len(g.Notes) > 0 {
+		fmt.Fprintf(&b, "%d policy notes available in Hibou.\n\n", len(g.Notes))
+	}
+	if lines := notRecheckedSummary(d.NotRechecked); len(lines) > 0 {
+		fmt.Fprintf(&b, "<details><summary>Scan scope · %d not re-checked — still counted, not fixed</summary>\n\n", len(d.NotRechecked))
+		for _, line := range lines {
+			fmt.Fprintf(&b, "- %s\n", line)
+		}
+		b.WriteString("\n</details>\n\n")
+	}
+	remaining := maxActions
+	if live {
+		remaining--
+	}
+	if len(malware) > 0 {
+		visible := min(len(malware), remaining)
+		b.WriteString(malwareAlertMarkdown(malware[:visible]))
+		remaining -= visible
+		if malwareCount > visible {
+			fmt.Fprintf(&b, "%d more malware findings in Hibou.\n\n", malwareCount-visible)
+		}
+	}
+	if live {
+		b.WriteString("> **Live credential detected.** Revoke and rotate the affected credential.\n\n")
+	}
+	reasons := []string{}
+	total := 0
+	for _, reason := range g.Reasons {
+		if len(malware) > 0 && isMalwareReason(reason) {
+			continue
+		}
+		total++
+		reasons = keepBest(reasons, reason, remaining, cmp.Compare[string])
+	}
+	if total > 0 {
+		b.WriteString("#### What needs attention\n\n")
+		for _, reason := range reasons {
+			fmt.Fprintf(&b, "- %s\n", reportCode(reason))
+		}
+		if total > len(reasons) {
+			fmt.Fprintf(&b, "- %d more gate reasons in Hibou\n", total-len(reasons))
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(dependencyReport(g, reportCoreBudget-b.Len(), remaining-len(reasons), scope))
+	status.summary = b.String()
+}

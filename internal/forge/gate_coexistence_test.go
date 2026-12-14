@@ -139,12 +139,7 @@ func TestAdvanceGateStateTransitions(t *testing.T) {
 
 func TestBuildGateCommentIncludesFouineConfigCallout(t *testing.T) {
 	pub := &GatePublisher{}
-	body := pub.buildGateCommentBody(
-		&gateContext{fouineConfigChanged: true},
-		&delta.GateResult{Passed: true},
-		&delta.DeltaResult{},
-		gateStatus{state: "success", conclusion: "success"},
-	)
+	body := pub.finishGateSummary(&gateContext{fouineConfigChanged: true}, gateForgeStatus(&delta.GateResult{Passed: true}, &delta.DeltaResult{}, enforcementAdvisory, reportScope{}).summary)
 	if !strings.Contains(body, "Fouine policy files modified in this PR") {
 		t.Fatalf("expected Fouine config reviewer callout, got:\n%s", body)
 	}

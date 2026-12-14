@@ -1,0 +1,267 @@
+package forge
+
+import (
+	"cmp"
+	"fmt"
+	"strings"
+
+	"github.com/hibouhq/hibou/internal/delta"
+	"github.com/hibouhq/hibou/internal/store"
+)
+
+func severityRank(s string) int {
+	switch strings.ToLower(s) {
+	case "critical":
+		return 0
+	case "high":
+		return 1
+	case "medium":
+		return 2
+	case "low":
+		return 3
+	case "info":
+		return 4
+	default:
+		return 5
+	}
+}
+
+func valueOrZero[T any](p *T) (v T) {
+	if p != nil {
+		return *p
+	}
+	return v
+}
+
+func compareFinding(a, b *store.Vulnerability) int {
+	return cmp.Or(
+		cmp.Compare(severityRank(string(a.Severity)), severityRank(string(b.Severity))),
+		cmp.Compare(findingDomain(a), findingDomain(b)),
+		cmp.Compare(valueOrZero(a.FilePath), valueOrZero(b.FilePath)),
+		cmp.Compare(valueOrZero(a.StartLine), valueOrZero(b.StartLine)),
+		cmp.Compare(valueOrZero(a.EndLine), valueOrZero(b.EndLine)),
+		cmp.Compare(valueOrZero(a.ComponentPurl), valueOrZero(b.ComponentPurl)),
+		cmp.Compare(a.PrimaryIdentifierValue, b.PrimaryIdentifierValue),
+		cmp.Compare(a.Fingerprint, b.Fingerprint),
+		cmp.Compare(valueOrZero(a.ComponentName), valueOrZero(b.ComponentName)),
+		cmp.Compare(valueOrZero(a.ComponentVersion), valueOrZero(b.ComponentVersion)),
+		cmp.Compare(a.Title, b.Title), cmp.Compare(a.Severity, b.Severity))
+}
+
+// Select the display prefix before formatting. Paths are machine fields and
+// must stay intact. Never use free-form secret titles as annotation text.
+func gateAnnotations(d *delta.DeltaResult) []CheckRunAnnotation {
+	if d == nil {
+		return nil
+	}
+	var rows []*store.Vulnerability
+	for i := range d.New {
+		f := &d.New[i]
+		if strings.TrimSpace(valueOrZero(f.FilePath)) == "" || valueOrZero(f.StartLine) < 1 {
+			continue
+		}
+		rows = keepBest(rows, f, maxCheckRunAnnotations, compareFinding)
+	}
+	out := make([]CheckRunAnnotation, 0, len(rows))
+	for _, f := range rows {
+		start := int(*f.StartLine)
+		severity := strings.ToLower(string(f.Severity))
+		if severityRank(severity) == 5 {
+			severity = "unknown"
+		}
+		message := strings.TrimSpace(f.Title)
+		if findingDomain(f) == secretDomain || message == "" || strings.ContainsAny(message, "<>\r\n") || strings.Contains(message, "://") {
+			message = "Review this finding in Hibou."
+		}
+		out = append(out, CheckRunAnnotation{
+			Path:      strings.TrimPrefix(strings.TrimSpace(*f.FilePath), "./"),
+			StartLine: start,
+			EndLine:   max(start, int(valueOrZero(f.EndLine))),
+			Level:     annotationLevel(severity),
+			Title:     "hibou: new " + severity + " finding",
+			Message:   truncate(neutralizeBotTriggers(reportText(message)), 140),
+		})
+	}
+	return out
+}
+
+func topMalware(d *delta.DeltaResult) ([]*store.Vulnerability, int) {
+	total := 0
+	var rows []*store.Vulnerability
+	for i := range d.New {
+		f := &d.New[i]
+		if strings.EqualFold(strings.TrimSpace(f.Type), "malware") {
+			total++
+			rows = keepBest(rows, f, maxActions, compareFinding)
+		}
+	}
+	return rows, total
+}
+
+func malwareAlertMarkdown(rows []*store.Vulnerability) string {
+	var b strings.Builder
+	b.WriteString("> 🚨 **Malware detected in this change. Do not merge.** Remove these packages entirely and rotate exposed credentials.\n\n")
+	for _, f := range rows {
+		id := f.PrimaryIdentifierValue
+		if len(id) > 80 {
+			id = ""
+		}
+		fmt.Fprintf(&b, "- %s · %s\n", reportCode(componentLabel(*f)), advisoryMarkdownLink(id))
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+type packageRow struct {
+	change     *delta.DependencyChange
+	rank       int
+	deprecated bool
+}
+
+func packageDisplay(c *delta.DependencyChange) packageRow {
+	row := packageRow{change: c, rank: 3}
+	for _, warning := range c.Warnings {
+		warning = strings.TrimSpace(warning)
+		if len(warning) >= len("deprecated") && strings.EqualFold(warning[:len("deprecated")], "deprecated") {
+			row.deprecated = true
+			break
+		}
+	}
+	switch {
+	case c.Exempt == "" && c.Decision == "deny":
+		row.rank = 0
+	case c.Exempt == "" && c.Decision == "hold":
+		row.rank = 1
+	case len(c.Warnings) > 0 || c.Exempt != "":
+		row.rank = 2
+	}
+	return row
+}
+
+func comparePackage(x, y packageRow) int {
+	a, b := x.change, y.change
+	order := cmp.Or(cmp.Compare(x.rank, y.rank), cmp.Compare(a.Ecosystem, b.Ecosystem), cmp.Compare(a.Name, b.Name),
+		cmp.Compare(a.Version, b.Version), cmp.Compare(a.PreviousVersion, b.PreviousVersion), cmp.Compare(a.Purl, b.Purl),
+		cmp.Compare(a.Change, b.Change), cmp.Compare(len(a.Warnings), len(b.Warnings)), cmp.Compare(a.Exempt, b.Exempt))
+	if order != 0 {
+		return order
+	}
+	if x.deprecated != y.deprecated {
+		if x.deprecated {
+			return -1
+		}
+		return 1
+	}
+	if a.Until == nil && b.Until != nil {
+		return -1
+	}
+	if a.Until != nil && b.Until == nil {
+		return 1
+	}
+	return valueOrZero(a.Until).UTC().Compare(valueOrZero(b.Until).UTC())
+}
+
+func packageLine(r packageRow, mismatch bool) string {
+	c := r.change
+	version := c.Version
+	if !mismatch && c.Change == delta.DependencyUpdated && c.PreviousVersion != "" {
+		version = c.PreviousVersion + " → " + version
+	}
+	icon := [...]string{"🚫", "⏳", "⚠️", "•"}[r.rank]
+	kind := "added"
+	if c.Change == delta.DependencyUpdated {
+		kind = "updated"
+	}
+	line := fmt.Sprintf("- %s %s %s", icon, reportCode(c.Name), reportCode(version))
+	if !mismatch {
+		line += " (" + kind + ")"
+	}
+	switch {
+	case c.Exempt != "":
+		line += " · policy exception applied"
+	case r.rank == 0:
+		line += " · refused by policy"
+	case r.rank == 1:
+		line += " · in cooldown"
+		if c.Until != nil {
+			line += " until " + c.Until.UTC().Format("2006-01-02 15:04 UTC")
+		}
+	}
+	if r.deprecated {
+		line += " · ⚠ deprecated upstream"
+	} else if len(c.Warnings) > 0 {
+		line += " · package warning"
+	}
+	return line + "\n"
+}
+
+func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope) string {
+	if g == nil || g.Dependencies == nil {
+		return ""
+	}
+	deps := g.Dependencies
+	var b strings.Builder
+	if deps.Note != "" {
+		fmt.Fprintf(&b, "**Dependencies:** %s\n\n", reportCode(deps.Note))
+	}
+	if deps.Evaluated && !scope.inventoryMismatch && deps.Added+deps.Updated+deps.Removed > 0 {
+		fmt.Fprintf(&b, "**Dependencies:** %d added, %d updated, %d removed", deps.Added, deps.Updated, deps.Removed)
+		if deps.Holds+deps.Denies > 0 {
+			fmt.Fprintf(&b, " · %d in cooldown, %d refused", deps.Holds, deps.Denies)
+		}
+		b.WriteString("\n\n")
+	}
+	if len(deps.InstallGaps) > 0 {
+		fmt.Fprintf(&b, "**Install-time cooldown** · %d gaps to review in Hibou.\n\n", len(deps.InstallGaps))
+	}
+	if !deps.Evaluated || deps.Added+deps.Updated == 0 {
+		return b.String()
+	}
+	var attention, inventory []packageRow
+	flagged, total := 0, 0
+	for i := range deps.Changes {
+		c := &deps.Changes[i]
+		if c.Change == delta.DependencyRemoved {
+			continue
+		}
+		r := packageDisplay(c)
+		if r.rank < 3 {
+			flagged++
+			attention = keepBest(attention, r, maxActions, comparePackage)
+		} else if !scope.inventoryMismatch {
+			total++
+			inventory = keepBest(inventory, r, 30, comparePackage)
+		}
+	}
+	// Reserve closing tags, omission counts and cooldown guidance.
+	writeRows := func(rows []packageRow, count int) {
+		shown := 0
+		for _, row := range rows {
+			line := packageLine(row, scope.inventoryMismatch)
+			if b.Len()+len(line)+512 > budget {
+				break
+			}
+			b.WriteString(line)
+			shown++
+		}
+		if count > shown {
+			fmt.Fprintf(&b, "- %d more packages in Hibou\n", count-shown)
+		}
+	}
+	visible := min(len(attention), inline)
+	writeRows(attention[:visible], visible)
+	if flagged > visible {
+		fmt.Fprintf(&b, "\n<details><summary>%d more package policy results</summary>\n\n", flagged-visible)
+		writeRows(attention[visible:], flagged-visible)
+		b.WriteString("\n</details>\n")
+	}
+	if deps.Holds > 0 {
+		b.WriteString("\nA cooldown ends on its own. Hibou re-evaluates the check when it expires.\n")
+	}
+	if total > 0 {
+		fmt.Fprintf(&b, "\n<details><summary>%d other dependency changes</summary>\n\n", total)
+		writeRows(inventory, total)
+		b.WriteString("\n</details>\n")
+	}
+	return b.String()
+}
