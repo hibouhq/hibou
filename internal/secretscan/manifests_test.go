@@ -117,3 +117,59 @@ func TestSelectTreeEntriesDigestIsOrderIndependent(t *testing.T) {
 		t.Error("a changed blob must change the digest")
 	}
 }
+
+func TestCheckoutManifestsSHA256Repository(t *testing.T) {
+	origin := t.TempDir()
+	gitOrSkip(t, origin, "init", "-q", "--object-format=sha256", "-b", "main")
+	gitOrSkip(t, origin, "config", "uploadpack.allowFilter", "true")
+	gitOrSkip(t, origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+	write := func(rel, content string) {
+		full := filepath.Join(origin, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/sha256app\n\ngo 1.24\n")
+	write("main.go", "package main\n")
+	gitOrSkip(t, origin, "add", ".")
+	gitOrSkip(t, origin, "commit", "-q", "-m", "first sha256")
+	first := gitOrSkip(t, origin, "rev-parse", "HEAD")
+	if len(first) != 64 {
+		t.Fatalf("first commit len = %d, want 64 (%q)", len(first), first)
+	}
+	write("main.go", "package main\n\nfunc main() {}\n")
+	gitOrSkip(t, origin, "commit", "-q", "-am", "second sha256")
+	second := gitOrSkip(t, origin, "rev-parse", "HEAD")
+
+	selector := func(p string) bool { return filepath.Base(p) == "go.mod" }
+	checkout, err := CheckoutManifests(context.Background(), t.TempDir(), origin, "main", "", "", selector)
+	if err != nil {
+		t.Fatalf("CheckoutManifests(sha256 HEAD): %v", err)
+	}
+	defer checkout.Close()
+	if checkout.Commit != second {
+		t.Fatalf("commit = %q, want %q", checkout.Commit, second)
+	}
+	if len(checkout.Paths) != 1 || checkout.Paths[0] != "go.mod" {
+		t.Fatalf("paths = %v, want [go.mod]", checkout.Paths)
+	}
+
+	earlier, err := CheckoutManifests(context.Background(), t.TempDir(), origin, "main", first, "", selector)
+	if err != nil {
+		t.Fatalf("CheckoutManifests(sha256 first): %v", err)
+	}
+	defer earlier.Close()
+	if earlier.Commit != first {
+		t.Fatalf("commit = %q, want %q", earlier.Commit, first)
+	}
+	if earlier.Digest != checkout.Digest {
+		t.Fatalf("digest changed although manifests did not: %s vs %s", earlier.Digest, checkout.Digest)
+	}
+
+	if _, err := CheckoutManifests(context.Background(), t.TempDir(), origin, "main", first[:41], "", selector); err == nil {
+		t.Fatal("expected invalid 41-char commit ID to be rejected")
+	}
+}

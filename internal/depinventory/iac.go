@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/hibouhq/hibou/internal/gitoid"
 )
 
 // Infrastructure-as-code and CI dependencies (ADR-045 §9): versioned
@@ -142,8 +144,6 @@ func iacComponent(ecosystem, purl, name, version, rel string, resolution Resolut
 	}
 }
 
-var shaPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // ---- Terraform ----
 
 var (
@@ -240,7 +240,7 @@ func parseGitHubWorkflow(content, rel string) []Component {
 		}
 		seen[purl] = true
 		resolution := ResolutionDeclared
-		if shaPattern.MatchString(version) {
+		if gitoid.IsLower(version) {
 			resolution = ResolutionRecorded
 		}
 		out = append(out, iacComponent(EcosystemGitHubActions, purl, name, version, rel, resolution))
@@ -277,7 +277,7 @@ func parseGitLabCI(data []byte, rel string) []Component {
 				continue
 			}
 			resolution := ResolutionDeclared
-			if shaPattern.MatchString(version) {
+			if gitoid.IsLower(version) {
 				resolution = ResolutionRecorded
 			}
 			out = append(out, iacComponent(EcosystemGitLabCI, "pkg:generic/"+name+"@"+version+"?type=gitlab-component", name, version, rel, resolution))
@@ -292,7 +292,7 @@ func parseGitLabCI(data []byte, rel string) []Component {
 			ref = "HEAD"
 		}
 		resolution := ResolutionDeclared
-		if shaPattern.MatchString(ref) {
+		if gitoid.IsLower(ref) {
 			resolution = ResolutionRecorded
 		}
 		out = append(out, iacComponent(EcosystemGitLabCI, "pkg:generic/gitlab/"+project+"@"+ref+"?type=gitlab-include", project, ref, rel, resolution))

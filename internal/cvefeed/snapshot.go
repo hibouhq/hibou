@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/hibouhq/hibou/internal/gitoid"
 )
 
 // Snapshot streams the current corpus as an uncompressed tar, returning the
@@ -34,26 +36,23 @@ func (g *GitSource) Snapshot(ctx context.Context) (io.ReadCloser, string, time.T
 	stream := &corpusStream{dir: dir}
 
 	// `git archive` reads objects, so the ~3.2 GB working tree never exists.
-	for _, args := range [][]string{
-		{"init", "--quiet"},
-		{"remote", "add", "--", "origin", g.remoteURL()},
-		{"fetch", "--quiet", "--depth", "1", "--", "origin", defaultBranch},
-	} {
-		if err := stream.git(ctx, args...); err != nil {
-			_ = stream.Close()
-			return nil, "", time.Time{}, err
-		}
+	// Cloning directly (instead of `git init` + `fetch`) negotiates SHA-1 or
+	// SHA-256 object formats automatically with the remote.
+	if err := stream.git(ctx, "clone", "--quiet", "--depth", "1", "--branch", defaultBranch,
+		"--single-branch", "--no-checkout", "--", g.remoteURL(), "."); err != nil {
+		_ = stream.Close()
+		return nil, "", time.Time{}, err
 	}
 
-	// Whatever the fetch actually landed on, which is also what gets recorded as
+	// Whatever the clone actually landed on, which is also what gets recorded as
 	// the resume point.
-	head, err := stream.output(ctx, "rev-parse", "FETCH_HEAD")
+	head, err := stream.output(ctx, "rev-parse", "HEAD")
 	if err != nil {
 		_ = stream.Close()
 		return nil, "", time.Time{}, fmt.Errorf("resolve fetched commit: %w", err)
 	}
 	commit := strings.TrimSpace(head)
-	if !commitPattern.MatchString(commit) {
+	if !gitoid.IsFull(commit) {
 		_ = stream.Close()
 		return nil, "", time.Time{}, fmt.Errorf("cvefeed: unexpected fetched commit %q", commit)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/hibouhq/hibou/internal/auth"
 	"github.com/hibouhq/hibou/internal/config"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/gitoid"
 	"github.com/hibouhq/hibou/internal/store"
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
@@ -364,7 +365,7 @@ func (s *Server) managedReleaseSource(ctx context.Context, repo *store.Repositor
 	if err := forge.ValidateMaintenanceRef(tag); err != nil {
 		return nil, err
 	}
-	if !managedLowerCommitSHA.MatchString(snapshot.CommitSHA) {
+	if !gitoid.IsLower(snapshot.CommitSHA) {
 		return nil, errors.New("release does not pin a full commit digest")
 	}
 	return &managedReleaseSource{ReleaseID: release.ID, Version: release.Version, Tag: tag, SHA: snapshot.CommitSHA}, nil
@@ -500,7 +501,7 @@ func (s *Server) handleManagedMaintenanceCreate(w http.ResponseWriter, r *http.R
 	if !decodeManaged(w, r, &req) {
 		return
 	}
-	if req.ReleaseID == uuid.Nil || !managedFullCommitSHA.MatchString(req.SourceSHA) {
+	if req.ReleaseID == uuid.Nil || !gitoid.IsFull(req.SourceSHA) {
 		api.JSONError(w, http.StatusBadRequest, "an exact release and full confirmed source SHA are required")
 		return
 	}

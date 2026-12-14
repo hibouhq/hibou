@@ -40,10 +40,10 @@ func (g *GitHub) PublishRemediation(ctx context.Context, owner, repo string, r A
 	if r.Audit == nil {
 		return nil, errors.New("durable publication audit required")
 	}
-	if !commitSHAPattern.MatchString(r.BaseSHA) || !artifactDigestPattern.MatchString(r.ArtifactSHA) {
+	if !isCommitSHA(r.BaseSHA) || !artifactDigestPattern.MatchString(r.ArtifactSHA) {
 		return nil, errors.New("full base and artifact digests required")
 	}
-	if r.ExpectedCommitSHA != "" && !commitSHAPattern.MatchString(r.ExpectedCommitSHA) {
+	if r.ExpectedCommitSHA != "" && !isCommitSHA(r.ExpectedCommitSHA) {
 		return nil, errors.New("invalid expected remediation commit digest")
 	}
 	names, err := validateRemediationFiles(r.Files)

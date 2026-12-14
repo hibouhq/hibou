@@ -24,6 +24,7 @@ import (
 	"github.com/hibouhq/hibou/internal/config"
 	"github.com/hibouhq/hibou/internal/cooldown"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/gitoid"
 	"github.com/hibouhq/hibou/internal/packagepolicy"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
 	"github.com/hibouhq/hibou/internal/remediation"
@@ -32,11 +33,7 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
-var (
-	managedFullCommitSHA  = regexp.MustCompile(`^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$`)
-	managedLowerCommitSHA = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
-	managedPyNormRE       = regexp.MustCompile(`[-_.]+`)
-)
+var managedPyNormRE = regexp.MustCompile(`[-_.]+`)
 
 func normalizeTargetKey(manager, name string) string {
 	if strings.EqualFold(manager, "python") || strings.EqualFold(manager, "pypi") {
@@ -220,7 +217,7 @@ func checkManagedExpectedHead(w http.ResponseWriter, expected, current string) b
 	if expected == "" {
 		return true
 	}
-	if !managedFullCommitSHA.MatchString(expected) {
+	if !gitoid.IsFull(expected) {
 		api.JSONError(w, http.StatusBadRequest, "expected_head_sha must be a full 40- or 64-character hexadecimal commit SHA")
 		return false
 	}
@@ -394,7 +391,7 @@ func (s *Server) handleRemediationPrepare(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if req.ExpectedHeadSHA != "" {
-		if !managedFullCommitSHA.MatchString(req.ExpectedHeadSHA) {
+		if !gitoid.IsFull(req.ExpectedHeadSHA) {
 			api.JSONError(w, http.StatusBadRequest, "expected_head_sha must be a full 40- or 64-character hexadecimal commit SHA")
 			return
 		}
@@ -483,7 +480,7 @@ func (s *Server) handleRemediationPrepare(w http.ResponseWriter, r *http.Request
 		}
 		base, source = snapshot.CommitSHA, "refs/tags/"+strings.TrimPrefix(ref.Name, "refs/tags/")
 	}
-	if !managedLowerCommitSHA.MatchString(base) {
+	if !gitoid.IsLower(base) {
 		api.JSONError(w, http.StatusConflict, "forge did not provide a full immutable commit")
 		return
 	}
