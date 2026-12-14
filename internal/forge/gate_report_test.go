@@ -82,20 +82,18 @@ func TestGateReportDisclosure(t *testing.T) {
 
 type reportInventory struct {
 	*gatePublisherStore
-	sources map[uuid.UUID][]store.InventorySourceEvidence
+	inventory store.ReportInventory
+	err       error
 }
 
-func (s reportInventory) ListInventorySourceEvidence(_ context.Context, id uuid.UUID) ([]store.InventorySourceEvidence, error) {
-	return s.sources[id], nil
+func (s *reportInventory) CompareReportInventory(context.Context, uuid.UUID, uuid.UUID, store.ReportInventoryMode) (store.ReportInventory, error) {
+	return s.inventory, s.err
 }
 
 func TestGateReportMissingSource(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
-	sources := map[uuid.UUID][]store.InventorySourceEvidence{
-		a: {{Label: "repo", Extracted: true}, {Label: "image", ToolName: "trivy"}},
-		b: {{Label: "repo", Extracted: true}},
-	}
-	pub := &GatePublisher{store: reportInventory{newGatePublisherStore(), sources}}
+	reader := &reportInventory{gatePublisherStore: newGatePublisherStore()}
+	pub := &GatePublisher{store: reader}
 	annotation := &gateContext{claimsVerified: true, snapshot: dbgen.Snapshot{ID: b}, targetSnapshot: dbgen.Snapshot{ID: a}}
 	g := &delta.GateResult{Configured: true, Passed: true, Dependencies: &delta.DependencyDelta{Evaluated: true, Removed: 300}}
 	d := &delta.DeltaResult{Resolved: []store.Vulnerability{{Type: "dependency"}}}
@@ -105,12 +103,53 @@ func TestGateReportMissingSource(t *testing.T) {
 	if body := render(); strings.Contains(body, "300 removed") || strings.Contains(body, "1 fixed") || strings.Contains(body, "All checks clean") || !strings.Contains(body, "withheld") {
 		t.Fatal(body)
 	}
-	sources[b] = sources[a]
+	reader.inventory = store.ReportInventory{Matched: 1, Complete: true}
 	if body := render(); !strings.Contains(body, "300 removed") || !strings.Contains(body, "1 fixed") {
 		t.Fatal(body)
 	}
 	annotation.claimsVerified = false
 	if body := render(); strings.Contains(body, "1 fixed") {
+		t.Fatal(body)
+	}
+}
+
+func TestGateReportMatchedSources(t *testing.T) {
+	old := dbgen.Component{Name: "widget", Version: "1", Purl: "pkg:npm/widget@1", Ecosystem: "npm"}
+	next := dbgen.Component{Name: "widget", Version: "2", Purl: "pkg:npm/widget@2", Ecosystem: "npm"}
+	reader := &reportInventory{gatePublisherStore: newGatePublisherStore(), inventory: store.ReportInventory{Matched: 1, MissingOnHead: 1, Base: []dbgen.Component{old}, Head: []dbgen.Component{next}}}
+	pub := &GatePublisher{store: reader}
+	annotation := &gateContext{claimsVerified: true}
+	deps := &delta.DependencyDelta{Evaluated: true}
+	g := &delta.GateResult{Configured: true, Passed: true, Dependencies: deps}
+	d := &delta.DeltaResult{}
+	render := func() string {
+		return gateForgeStatus(g, d, enforcementBlocking, pub.reportScope(t.Context(), annotation, g, d)).summary
+	}
+	// A package from an image can mask the same version added by the repo.
+	if body := render(); !strings.Contains(body, "1 updated") || !strings.Contains(body, "1 → 2") || !strings.Contains(body, "One baseline inventory source") || strings.Contains(body, "All checks clean") {
+		t.Fatal(body)
+	}
+	deps.Removed = 300
+	deps.Added = 1
+	deps.Denies = 1
+	deps.Changes = []delta.DependencyChange{{Change: delta.DependencyAdded, Name: "restricted", Purl: "pkg:npm/restricted@1", Version: "1", Decision: "deny"}}
+	d.Resolved = []store.Vulnerability{{Type: "dependency"}}
+	if body := render(); strings.Contains(body, "300 removed") || strings.Contains(body, "1 fixed") || !strings.Contains(body, "refused by policy") || !strings.Contains(body, "1 updated") {
+		t.Fatal(body)
+	}
+	if deps.Removed != 300 || deps.Changes[0].Name != "restricted" || deps.Updated != 0 {
+		t.Fatal("rendering changed policy input")
+	}
+	reader.err = context.Canceled
+	if body := render(); strings.Contains(body, "1 updated") || strings.Contains(body, "300 removed") || !strings.Contains(body, "withheld") {
+		t.Fatal(body)
+	}
+	reader.err = nil
+	reader.inventory.Base = nil
+	reader.inventory.Complete = true
+	reader.inventory.MissingOnHead = 0
+	g.Dependencies = &delta.DependencyDelta{Note: "no base inventory"}
+	if body := render(); !strings.Contains(body, "1 added") || !strings.Contains(body, "policy was not evaluated") {
 		t.Fatal(body)
 	}
 }

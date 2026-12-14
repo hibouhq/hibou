@@ -39,7 +39,7 @@ func component(ecosystem, name, version string) dbgen.Component {
 func TestDiffComponents(t *testing.T) {
 	base := []dbgen.Component{component("npm", "express", "4.18.2"), component("npm", "lodash", "4.17.21"), component("golang", "golang.org/x/net", "0.16.0")}
 	head := []dbgen.Component{component("npm", "express", "4.21.2"), component("npm", "lodash", "4.17.21"), component("npm", "left-pad", "1.3.0")}
-	delta := diffComponents(base, head)
+	delta := DiffComponents(base, head)
 	if delta.Added != 1 || delta.Updated != 1 || delta.Removed != 1 {
 		t.Fatalf("counts added=%d updated=%d removed=%d", delta.Added, delta.Updated, delta.Removed)
 	}

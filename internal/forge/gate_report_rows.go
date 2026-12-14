@@ -201,10 +201,14 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 	}
 	deps := g.Dependencies
 	var b strings.Builder
-	if deps.Note != "" {
+	if scope.comparison != nil && !deps.Evaluated {
+		b.WriteString("Package policy was not evaluated.\n\n")
+	} else if deps.Note != "" {
 		fmt.Fprintf(&b, "**Dependencies:** %s\n\n", reportCode(deps.Note))
 	}
-	if deps.Evaluated && !scope.inventoryMismatch && deps.Added+deps.Updated+deps.Removed > 0 {
+	if c := scope.comparison; c != nil {
+		fmt.Fprintf(&b, "**Dependencies (matched sources):** %d added, %d updated, %d removed\n\n", c.Added, c.Updated, c.Removed)
+	} else if deps.Evaluated && !scope.inventoryMismatch && deps.Added+deps.Updated+deps.Removed > 0 {
 		fmt.Fprintf(&b, "**Dependencies:** %d added, %d updated, %d removed", deps.Added, deps.Updated, deps.Removed)
 		if deps.Holds+deps.Denies > 0 {
 			fmt.Fprintf(&b, " · %d in cooldown, %d refused", deps.Holds, deps.Denies)
@@ -214,11 +218,15 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 	if len(deps.InstallGaps) > 0 {
 		fmt.Fprintf(&b, "**Install-time cooldown** · %d gaps to review in Hibou.\n\n", len(deps.InstallGaps))
 	}
-	if !deps.Evaluated || deps.Added+deps.Updated == 0 {
+	if scope.comparison == nil && (!deps.Evaluated || deps.Added+deps.Updated == 0) {
 		return b.String()
 	}
 	var attention, inventory []packageRow
 	flagged, total := 0, 0
+	var policyRows map[string]bool
+	if scope.comparison != nil {
+		policyRows = make(map[string]bool)
+	}
 	for i := range deps.Changes {
 		c := &deps.Changes[i]
 		if c.Change == delta.DependencyRemoved {
@@ -226,18 +234,33 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 		}
 		r := packageDisplay(c)
 		if r.rank < 3 {
+			if policyRows != nil {
+				policyRows[c.Purl] = true
+			}
 			flagged++
 			attention = keepBest(attention, r, maxActions, comparePackage)
-		} else if !scope.inventoryMismatch {
+		} else if !scope.inventoryMismatch && scope.comparison == nil {
 			total++
 			inventory = keepBest(inventory, r, 30, comparePackage)
 		}
 	}
+	// Keep the gate's actionable decisions even outside the common subset.
+	// Only the matched projection can supply version transitions here.
+	if projection := scope.comparison; projection != nil {
+		for i := range projection.Changes {
+			c := &projection.Changes[i]
+			if c.Change == delta.DependencyRemoved || policyRows[c.Purl] {
+				continue
+			}
+			total++
+			inventory = keepBest(inventory, packageDisplay(c), 30, comparePackage)
+		}
+	}
 	// Reserve closing tags, omission counts and cooldown guidance.
-	writeRows := func(rows []packageRow, count int) {
+	writeRows := func(rows []packageRow, count int, hideChange bool) {
 		shown := 0
 		for _, row := range rows {
-			line := packageLine(row, scope.inventoryMismatch)
+			line := packageLine(row, hideChange)
 			if b.Len()+len(line)+512 > budget {
 				break
 			}
@@ -249,10 +272,10 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 		}
 	}
 	visible := min(len(attention), inline)
-	writeRows(attention[:visible], visible)
+	writeRows(attention[:visible], visible, scope.inventoryMismatch)
 	if flagged > visible {
 		fmt.Fprintf(&b, "\n<details><summary>%d more package policy results</summary>\n\n", flagged-visible)
-		writeRows(attention[visible:], flagged-visible)
+		writeRows(attention[visible:], flagged-visible, scope.inventoryMismatch)
 		b.WriteString("\n</details>\n")
 	}
 	if deps.Holds > 0 {
@@ -260,7 +283,7 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 	}
 	if total > 0 {
 		fmt.Fprintf(&b, "\n<details><summary>%d other dependency changes</summary>\n\n", total)
-		writeRows(inventory, total)
+		writeRows(inventory, total, false)
 		b.WriteString("\n</details>\n")
 	}
 	return b.String()

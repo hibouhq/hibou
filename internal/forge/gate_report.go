@@ -178,7 +178,9 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope) (st
 		}
 		if i == int(dependencyDomain) && g.Dependencies != nil {
 			deps := g.Dependencies
-			if !deps.Evaluated || scope.inventoryMismatch {
+			if scope.comparison != nil {
+				highlight = "Matched inventory sources only"
+			} else if !deps.Evaluated || scope.inventoryMismatch {
 				highlight = "Inventory comparison unavailable"
 			} else if deps.Holds+deps.Denies > 0 {
 				highlight = fmt.Sprintf("%d in cooldown · %d refused", deps.Holds, deps.Denies)
@@ -311,7 +313,9 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	if incomplete {
 		b.WriteString("**Coverage is incomplete.** Review the available evidence in Hibou.\n\n")
 	}
-	if scope.inventoryMismatch {
+	if scope.inventoryMismatch && scope.comparison != nil {
+		b.WriteString("Dependency changes include only inventory sources available on both commits. Dependency fixes are withheld.\n\n")
+	} else if scope.inventoryMismatch {
 		b.WriteString("Inventory sources differ or could not be verified. Dependency change totals and fixes are withheld.\n\n")
 	}
 	if scope.unverifiedBase && len(d.Resolved) > 0 {
@@ -329,8 +333,17 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	if len(g.Notes) > 0 {
 		fmt.Fprintf(&b, "%d policy notes available in Hibou.\n\n", len(g.Notes))
 	}
-	if lines := notRecheckedSummary(d.NotRechecked); len(lines) > 0 {
-		fmt.Fprintf(&b, "<details><summary>Scan scope · %d not re-checked — still counted, not fixed</summary>\n\n", len(d.NotRechecked))
+	if lines := notRecheckedSummary(d.NotRechecked); len(lines) > 0 || scope.missingOnHead > 0 {
+		if len(lines) > 0 {
+			fmt.Fprintf(&b, "<details><summary>Scan scope · %d not re-checked — still counted, not fixed</summary>\n\n", len(d.NotRechecked))
+		} else {
+			b.WriteString("<details><summary>Scan scope</summary>\n\n")
+		}
+		if scope.missingOnHead == 1 {
+			b.WriteString("- One baseline inventory source has no matching result on this PR. Packages seen only there are excluded from the comparison.\n")
+		} else if scope.missingOnHead > 1 {
+			fmt.Fprintf(&b, "- %d baseline inventory sources have no matching result on this PR. Packages seen only there are excluded from the comparison.\n", scope.missingOnHead)
+		}
 		for _, line := range lines {
 			fmt.Fprintf(&b, "- %s\n", line)
 		}

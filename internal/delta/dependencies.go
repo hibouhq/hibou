@@ -203,7 +203,7 @@ func (s *Service) evaluateDependencyDelta(ctx context.Context, repoID, orgID uui
 		return &DependencyDelta{Note: "the target branch has no inventory yet: dependency changes not evaluated"}, nil, nil
 	}
 
-	result := diffComponents(base, head)
+	result := DiffComponents(base, head)
 	result.Evaluated = true
 	if len(result.Changes) == 0 {
 		return result, nil, nil
@@ -295,15 +295,19 @@ func derefString(value *string) string {
 	return *value
 }
 
-// diffComponents lists what head has that base does not, what it dropped,
+// DiffComponents lists what head has that base does not, what it dropped,
 // and pairs version changes of the same package.
-func diffComponents(base, head []dbgen.Component) *DependencyDelta {
+func DiffComponents(base, head []dbgen.Component) *DependencyDelta {
 	basePurls := make(map[string]struct{}, len(base))
-	baseByName := make(map[string][]dbgen.Component, len(base))
+	baseByName := make(map[string]string, len(base))
 	for _, c := range base {
 		basePurls[c.Purl] = struct{}{}
 		key := componentKey(c.Ecosystem, c.Name)
-		baseByName[key] = append(baseByName[key], c)
+		// Only the first previous version is displayed. Avoid copying
+		// complete components (including license metadata) per package.
+		if _, seen := baseByName[key]; !seen {
+			baseByName[key] = c.Version
+		}
 	}
 	headPurls := make(map[string]struct{}, len(head))
 	headByName := make(map[string]struct{}, len(head))
@@ -315,9 +319,9 @@ func diffComponents(base, head []dbgen.Component) *DependencyDelta {
 			continue
 		}
 		change := DependencyChange{Change: DependencyAdded, Purl: c.Purl, Name: c.Name, Ecosystem: c.Ecosystem, Version: c.Version}
-		if previous := baseByName[componentKey(c.Ecosystem, c.Name)]; len(previous) > 0 {
+		if previous, ok := baseByName[componentKey(c.Ecosystem, c.Name)]; ok {
 			change.Change = DependencyUpdated
-			change.PreviousVersion = previous[0].Version
+			change.PreviousVersion = previous
 			result.Updated++
 		} else {
 			result.Added++

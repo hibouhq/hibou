@@ -10,48 +10,53 @@ import (
 	"github.com/hibouhq/hibou/internal/store"
 )
 
-type inventoryEvidenceReader interface {
-	ListInventorySourceEvidence(context.Context, uuid.UUID) ([]store.InventorySourceEvidence, error)
+type reportInventoryReader interface {
+	CompareReportInventory(context.Context, uuid.UUID, uuid.UUID, store.ReportInventoryMode) (store.ReportInventory, error)
 }
 
-func (a *GatePublisherStoreAdapter) ListInventorySourceEvidence(ctx context.Context, id uuid.UUID) ([]store.InventorySourceEvidence, error) {
-	return a.queries.ListInventorySourceEvidence(ctx, id)
+func (a *GatePublisherStoreAdapter) CompareReportInventory(ctx context.Context, base, head uuid.UUID, mode store.ReportInventoryMode) (store.ReportInventory, error) {
+	return a.queries.CompareReportInventory(ctx, base, head, mode)
 }
 
-// Resolve source evidence before rendering. Merged inventories cannot tell
-// which subset disappeared when a producer is absent. Withhold the comparison
-// in that case, keeping the evaluated policy decisions unchanged.
+// A merged delta can hide a repository change if an unmatched image also
+// contains the package. Check coverage even when the merged delta is empty.
+// The projection is presentation-only and carries no policy or fix decisions.
 func (a *GatePublisher) reportScope(ctx context.Context, annotation *gateContext, g *delta.GateResult, d *delta.DeltaResult) reportScope {
 	scope := reportScope{unverifiedBase: !annotation.claimsVerified}
-	need := g.Dependencies != nil && g.Dependencies.Evaluated && (g.Dependencies.Added+g.Dependencies.Updated+g.Dependencies.Removed > 0)
-	if !need && d != nil {
-		need = slices.ContainsFunc(d.Resolved, func(f store.Vulnerability) bool { return findingDomain(&f) == dependencyDomain })
-	}
-	if !need {
+	deps := g.Dependencies
+	if deps == nil && (d == nil || !slices.ContainsFunc(d.Resolved, func(f store.Vulnerability) bool { return findingDomain(&f) == dependencyDomain })) {
 		return scope
 	}
 	scope.inventoryMismatch = true
-	reader, ok := a.store.(inventoryEvidenceReader)
+	reader, ok := a.store.(reportInventoryReader)
 	if !ok {
 		return scope
 	}
-	base, err := reader.ListInventorySourceEvidence(ctx, annotation.targetSnapshot.ID)
-	if err != nil || len(base) == 0 {
-		return scope
+	mode := store.ReportCoverageOnly
+	if deps != nil {
+		mode = store.ReportPartialInventory
+		if !deps.Evaluated {
+			mode = store.ReportFullInventory
+		}
 	}
-	head, err := reader.ListInventorySourceEvidence(ctx, annotation.snapshot.ID)
+	inventory, err := reader.CompareReportInventory(ctx, annotation.targetSnapshot.ID, annotation.snapshot.ID, mode)
 	if err != nil {
 		return scope
 	}
-	// Store returns active sources in label order. An extractor upgrade
-	// alone does not change the source class.
-	scope.inventoryMismatch = !slices.EqualFunc(base, head, func(x, y store.InventorySourceEvidence) bool {
-		return x.Label != "" && x.Label == y.Label && x.Extracted == y.Extracted && x.ToolName == y.ToolName
-	})
+	scope.missingOnHead = inventory.MissingOnHead
+	if inventory.Matched == 0 {
+		return scope
+	}
+	scope.inventoryMismatch = !inventory.Complete
+	if deps != nil && (scope.inventoryMismatch || mode == store.ReportFullInventory) {
+		scope.comparison = delta.DiffComponents(inventory.Base, inventory.Head)
+	}
 	return scope
 }
 
 type reportScope struct {
 	unverifiedBase    bool
 	inventoryMismatch bool
+	missingOnHead     int
+	comparison        *delta.DependencyDelta
 }
