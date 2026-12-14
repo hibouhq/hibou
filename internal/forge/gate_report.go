@@ -108,10 +108,11 @@ const (
 	dependencyDomain
 	licenseDomain
 	otherDomain
+	sharedDomain
 	domainCount
 )
 
-var domainLabels = [domainCount]string{"Code & IaC", "Secrets", "Dependencies", "Licenses", "Other"}
+var domainLabels = [domainCount]string{"Code & IaC", "Secrets", "Dependencies", "Licenses", "Other", "Shared policy"}
 
 func findingDomain(f *store.Vulnerability) reportDomain {
 	switch strings.ToLower(strings.TrimSpace(f.Type)) {
@@ -133,7 +134,7 @@ type reportCounts struct{ added, fixed, unchecked int }
 // Render observed domains only. A missing row is not evidence that an engine
 // ran successfully. The aggregate verdict does not identify which rule blocked
 // an individual finding, so avoid assigning that verdict to every row.
-func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope) (string, int, int) {
+func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope, enforcement string) (string, int, int) {
 	var counts [domainCount]reportCounts
 	var fixed, absent int
 	for i := range d.New {
@@ -152,18 +153,21 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope) (st
 		counts[findingDomain(&d.NotRechecked[i])].unchecked++
 	}
 	var b strings.Builder
+	breach := [domainCount]bool{codeDomain: g.Breaches.Code, secretDomain: g.Breaches.Secrets, dependencyDomain: g.Breaches.Dependencies, licenseDomain: g.Breaches.Licenses, sharedDomain: g.Breaches.Shared}
 	for i, c := range counts {
 		label := domainLabels[i]
 		highlight := "—"
+		incomplete := c.unchecked > 0
 		added := fmt.Sprint(c.added)
 		resolved := fmt.Sprint(c.fixed)
 		if i == int(licenseDomain) && g.LicenseSummary != nil {
 			l := g.LicenseSummary
-			if l.Evaluated && l.Violations == 0 && c == (reportCounts{}) {
+			if l.Evaluated && l.Violations == 0 && c == (reportCounts{}) && !breach[i] {
 				continue
 			}
 			if !l.Evaluated {
 				highlight = "No inventory to evaluate"
+				incomplete = true
 			} else if l.DeltaScoped {
 				highlight = "New policy violations"
 			} else {
@@ -178,6 +182,7 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope) (st
 		}
 		if i == int(dependencyDomain) && g.Dependencies != nil {
 			deps := g.Dependencies
+			incomplete = incomplete || !deps.Evaluated || scope.inventoryMismatch || deps.Note != ""
 			if scope.comparison != nil {
 				highlight = "Matched inventory sources only"
 			} else if !deps.Evaluated || scope.inventoryMismatch {
@@ -186,13 +191,29 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope) (st
 				highlight = fmt.Sprintf("%d in cooldown · %d refused", deps.Holds, deps.Denies)
 			}
 		}
-		if c == (reportCounts{}) && highlight == "—" {
+		if c == (reportCounts{}) && highlight == "—" && !breach[i] && !incomplete {
 			continue
 		}
-		if b.Len() == 0 {
-			b.WriteString("| Check | New | Fixed | Not re-checked | Highlights |\n| :--- | ---: | ---: | ---: | :--- |\n")
+		outcome := "Reported"
+		switch {
+		case breach[i] && enforcement == enforcementBlocking:
+			outcome = "Blocking"
+		case breach[i]:
+			outcome = "Advisory"
+		case incomplete:
+			outcome = "Incomplete"
+		case i == int(dependencyDomain) && g.Dependencies != nil && g.Dependencies.Holds > 0:
+			outcome = "Advisory"
 		}
-		fmt.Fprintf(&b, "| **%s** | %s | %s | %d | %s |\n", label, added, resolved, c.unchecked, highlight)
+		unchecked := fmt.Sprint(c.unchecked)
+		if i == int(sharedDomain) {
+			added, resolved, unchecked = "—", "—", "—"
+			highlight = "Applies across domains"
+		}
+		if b.Len() == 0 {
+			b.WriteString("| Check | New | Fixed | Not re-checked | Outcome | Highlights |\n| :--- | ---: | ---: | ---: | :--- | :--- |\n")
+		}
+		fmt.Fprintf(&b, "| **%s** | %s | %s | %s | %s | %s |\n", label, added, resolved, unchecked, outcome, highlight)
 	}
 	return b.String(), fixed, absent
 }
@@ -228,12 +249,15 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	if g == nil {
 		g = &delta.GateResult{}
 	}
-	table, fixed, absent := scorecard(g, d, scope)
+	table, fixed, absent := scorecard(g, d, scope, status.enforcement)
 	incomplete = incomplete || len(d.NotRechecked) > 0 || absent > 0 || scope.inventoryMismatch
 	if deps := g.Dependencies; deps != nil && (!deps.Evaluated || deps.Note != "") {
 		incomplete = true
 	}
 	if l := g.LicenseSummary; l != nil && !l.Evaluated {
+		incomplete = true
+	}
+	if g.CoverageIncomplete {
 		incomplete = true
 	}
 	for _, note := range g.Notes {
@@ -383,6 +407,10 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 		}
 		b.WriteString("\n")
 	}
+	if g.Dependencies != nil && (g.Dependencies.Added+g.Dependencies.Updated > 0 || scope.comparison != nil) {
+		scope.packages = packageObservationsByPURL(d)
+	}
 	b.WriteString(dependencyReport(g, reportCoreBudget-b.Len(), remaining-len(reasons), scope))
+	b.WriteString(reportFileLinks(scope.blobRoot, status.annotations, reportCoreBudget-b.Len()))
 	status.summary = b.String()
 }

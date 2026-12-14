@@ -3,6 +3,7 @@ package delta
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -657,4 +658,13 @@ func TestLicenseReportCountsBeforeReasonLimit(t *testing.T) {
 	if g.LicenseSummary == nil || !g.LicenseSummary.Evaluated || !g.LicenseSummary.DeltaScoped || g.LicenseSummary.Violations != 27 || len(g.Reasons) != 21 {
 		t.Fatalf("%+v", g)
 	}
+	if !g.Breaches.Licenses || !g.LicenseSummary.Denied("pkg:npm/demo", "26") || g.LicenseSummary.Denied("pkg:npm/demo", "27") {
+		t.Fatal("incorrect license attribution")
+	}
+	slices.Reverse(components)
+	again, err := service.EvaluateGatesWithConfig(t.Context(), uuid.New(), uuid.New(), &DeltaResult{}, &GateConfig{HeadSnapshotID: head, BaseSnapshotID: base, Licenses: &LicenseGate{DenyCategories: []string{"copyleft"}}})
+	if err != nil || !slices.Equal(g.Reasons, again.Reasons) {
+		t.Fatalf("unstable reason prefix %v %v", again, err)
+	}
+
 }

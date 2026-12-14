@@ -112,10 +112,40 @@ func malwareAlertMarkdown(rows []*store.Vulnerability) string {
 	return b.String()
 }
 
+// Group existing observations only by exact versioned PURL. A display name
+// can refer to multiple ecosystems and versions on the same PR.
+type packageObservations struct {
+	top   *store.Vulnerability
+	count int
+}
+
+func packageObservationsByPURL(d *delta.DeltaResult) map[string]packageObservations {
+	var groups map[string]packageObservations
+	for i := range d.New {
+		f := &d.New[i]
+		purl := valueOrZero(f.ComponentPurl)
+		if purl == "" || findingDomain(f) != dependencyDomain || strings.EqualFold(strings.TrimSpace(f.Type), "malware") {
+			continue
+		}
+		if groups == nil {
+			groups = make(map[string]packageObservations)
+		}
+		group := groups[purl]
+		group.count++
+		if group.top == nil || compareFinding(f, group.top) < 0 {
+			group.top = f
+		}
+		groups[purl] = group
+	}
+	return groups
+}
+
 type packageRow struct {
-	change     *delta.DependencyChange
-	rank       int
-	deprecated bool
+	observations  packageObservations
+	licenseDenied bool
+	change        *delta.DependencyChange
+	rank          int
+	deprecated    bool
 }
 
 func packageDisplay(c *delta.DependencyChange) packageRow {
@@ -138,9 +168,22 @@ func packageDisplay(c *delta.DependencyChange) packageRow {
 	return row
 }
 
+func (r packageRow) priority() int {
+	if r.rank == 0 || r.licenseDenied {
+		return 0
+	}
+	if f := r.observations.top; f != nil {
+		if s := severityRank(string(f.Severity)); s <= 1 {
+			return 1 + s
+		}
+		return min(r.rank+2, 4)
+	}
+	return r.rank + 2
+}
+
 func comparePackage(x, y packageRow) int {
 	a, b := x.change, y.change
-	order := cmp.Or(cmp.Compare(x.rank, y.rank), cmp.Compare(a.Ecosystem, b.Ecosystem), cmp.Compare(a.Name, b.Name),
+	order := cmp.Or(cmp.Compare(x.priority(), y.priority()), cmp.Compare(x.rank, y.rank), cmp.Compare(a.Ecosystem, b.Ecosystem), cmp.Compare(a.Name, b.Name),
 		cmp.Compare(a.Version, b.Version), cmp.Compare(a.PreviousVersion, b.PreviousVersion), cmp.Compare(a.Purl, b.Purl),
 		cmp.Compare(a.Change, b.Change), cmp.Compare(len(a.Warnings), len(b.Warnings)), cmp.Compare(a.Exempt, b.Exempt))
 	if order != 0 {
@@ -161,13 +204,27 @@ func comparePackage(x, y packageRow) int {
 	return valueOrZero(a.Until).UTC().Compare(valueOrZero(b.Until).UTC())
 }
 
-func packageLine(r packageRow, mismatch bool) string {
+func packageLine(r packageRow, mismatch bool, root string) string {
 	c := r.change
 	version := c.Version
 	if !mismatch && c.Change == delta.DependencyUpdated && c.PreviousVersion != "" {
 		version = c.PreviousVersion + " → " + version
 	}
 	icon := [...]string{"🚫", "⏳", "⚠️", "•"}[r.rank]
+	if r.licenseDenied {
+		icon = "🚫"
+	} else if f := r.observations.top; f != nil && r.rank != 0 {
+		switch severityRank(string(f.Severity)) {
+		case 0:
+			icon = "🔴"
+		case 1:
+			icon = "🟠"
+		default:
+			if r.rank == 3 {
+				icon = "⚠️"
+			}
+		}
+	}
 	kind := "added"
 	if c.Change == delta.DependencyUpdated {
 		kind = "updated"
@@ -187,10 +244,26 @@ func packageLine(r packageRow, mismatch bool) string {
 			line += " until " + c.Until.UTC().Format("2006-01-02 15:04 UTC")
 		}
 	}
+	if r.licenseDenied {
+		line += " · license policy violation"
+	}
 	if r.deprecated {
 		line += " · ⚠ deprecated upstream"
 	} else if len(c.Warnings) > 0 {
 		line += " · package warning"
+	}
+	if f := r.observations.top; f != nil {
+		if id := strings.TrimSpace(f.PrimaryIdentifierValue); id != "" && len(id) <= 80 {
+			line += " · " + advisoryMarkdownLink(id)
+		} else {
+			line += " · reported finding"
+		}
+		if r.observations.count > 1 {
+			line += fmt.Sprintf(" + %d more", r.observations.count-1)
+		}
+		if loc := reportLocation(root, valueOrZero(f.FilePath), int(valueOrZero(f.StartLine))); loc != "" {
+			line += " · " + loc
+		}
 	}
 	return line + "\n"
 }
@@ -206,7 +279,7 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 	} else if deps.Note != "" {
 		fmt.Fprintf(&b, "**Dependencies:** %s\n\n", reportCode(deps.Note))
 	}
-	if c := scope.comparison; c != nil {
+	if c := scope.comparison; c != nil && c.Added+c.Updated+c.Removed > 0 {
 		fmt.Fprintf(&b, "**Dependencies (matched sources):** %d added, %d updated, %d removed\n\n", c.Added, c.Updated, c.Removed)
 	} else if deps.Evaluated && !scope.inventoryMismatch && deps.Added+deps.Updated+deps.Removed > 0 {
 		fmt.Fprintf(&b, "**Dependencies:** %d added, %d updated, %d removed", deps.Added, deps.Updated, deps.Removed)
@@ -233,7 +306,9 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 			continue
 		}
 		r := packageDisplay(c)
-		if r.rank < 3 {
+		r.observations = scope.packages[c.Purl]
+		r.licenseDenied = g.LicenseSummary.Denied(c.Purl, c.Version)
+		if r.rank < 3 || r.licenseDenied || (r.observations.top != nil && scope.comparison == nil) {
 			if policyRows != nil {
 				policyRows[c.Purl] = true
 			}
@@ -252,15 +327,23 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 			if c.Change == delta.DependencyRemoved || policyRows[c.Purl] {
 				continue
 			}
+			r := packageDisplay(c)
+			r.observations = scope.packages[c.Purl]
+			r.licenseDenied = g.LicenseSummary.Denied(c.Purl, c.Version)
+			if r.observations.top != nil || r.licenseDenied {
+				flagged++
+				attention = keepBest(attention, r, maxActions, comparePackage)
+				continue
+			}
 			total++
-			inventory = keepBest(inventory, packageDisplay(c), 30, comparePackage)
+			inventory = keepBest(inventory, r, 30, comparePackage)
 		}
 	}
 	// Reserve closing tags, omission counts and cooldown guidance.
 	writeRows := func(rows []packageRow, count int, hideChange bool) {
 		shown := 0
 		for _, row := range rows {
-			line := packageLine(row, hideChange)
+			line := packageLine(row, hideChange, scope.blobRoot)
 			if b.Len()+len(line)+512 > budget {
 				break
 			}
@@ -274,7 +357,7 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 	visible := min(len(attention), inline)
 	writeRows(attention[:visible], visible, scope.inventoryMismatch)
 	if flagged > visible {
-		fmt.Fprintf(&b, "\n<details><summary>%d more package policy results</summary>\n\n", flagged-visible)
+		fmt.Fprintf(&b, "\n<details><summary>%d more packages to review</summary>\n\n", flagged-visible)
 		writeRows(attention[visible:], flagged-visible, scope.inventoryMismatch)
 		b.WriteString("\n</details>\n")
 	}
@@ -282,7 +365,11 @@ func dependencyReport(g *delta.GateResult, budget, inline int, scope reportScope
 		b.WriteString("\nA cooldown ends on its own. Hibou re-evaluates the check when it expires.\n")
 	}
 	if total > 0 {
-		fmt.Fprintf(&b, "\n<details><summary>%d other dependency changes</summary>\n\n", total)
+		noun := "changes"
+		if total == 1 {
+			noun = "change"
+		}
+		fmt.Fprintf(&b, "\n<details><summary>%d other dependency %s</summary>\n\n", total, noun)
 		writeRows(inventory, total, false)
 		b.WriteString("\n</details>\n")
 	}

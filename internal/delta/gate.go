@@ -1,10 +1,12 @@
 package delta
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,11 +26,31 @@ type LicenseSummary struct {
 	Evaluated   bool
 	DeltaScoped bool
 	Violations  int
+	denied      map[licensePackage]struct{}
+}
+
+type licensePackage struct{ purl, version string }
+
+// Denied reports an exact package decision after exemptions and waivers.
+func (s *LicenseSummary) Denied(purl, version string) bool {
+	if s == nil || purl == "" {
+		return false
+	}
+	_, ok := s.denied[licensePackage{purl, version}]
+	return ok
+}
+
+// GateBreaches attributes only rules that actually produced reasons.
+// Shared thresholds span domains. A zero value makes no claim about coverage.
+type GateBreaches struct {
+	Code, Secrets, Dependencies, Licenses, Shared bool
 }
 
 type GateResult struct {
-	LicenseSummary *LicenseSummary `json:"-"`
-	Passed         bool            `json:"passed"`
+	CoverageIncomplete bool            `json:"-"`
+	Breaches           GateBreaches    `json:"-"`
+	LicenseSummary     *LicenseSummary `json:"-"`
+	Passed             bool            `json:"passed"`
 	// Configured is false when no threshold of any kind applies, so a green
 	// "passed" can be told apart from "nothing was checked".
 	Configured bool     `json:"configured"`
@@ -223,6 +245,7 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 	licensePolicyApplied := false
 	var licenseSummary *LicenseSummary
 	reasons := evaluateMalwareBlock(delta.New)
+	var breaches GateBreaches
 	// KEV blocks unconditionally for the same reason malware does: CISA having
 	// evidence of active exploitation is a stronger fact than any CVSS score,
 	// so a KEV-listed vulnerability is merge-blocking regardless of which gate
@@ -236,8 +259,14 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 		return nil, err
 	}
 	reasons = append(reasons, kevReasons...)
-	reasons = append(reasons, evaluateStoredVulnerabilityGates(gates, delta.New)...)
-	reasons = append(reasons, evaluateConfiguredCodeGates(gates, delta.New, codeGate)...)
+	breaches.Dependencies = len(reasons) > 0
+	// Stored severity limits count all types, unlike file-specific rules.
+	sharedReasons := evaluateStoredVulnerabilityGates(gates, delta.New)
+	breaches.Shared = len(sharedReasons) > 0
+	reasons = append(reasons, sharedReasons...)
+	codeReasons := evaluateConfiguredCodeGates(gates, delta.New, codeGate)
+	breaches.Code = len(codeReasons) > 0
+	reasons = append(reasons, codeReasons...)
 	if cfg != nil && cfg.CWE != nil {
 		cweReasons, err := s.evaluateCWEGate(ctx, delta.New, cfg.CWE)
 		if err != nil {
@@ -245,13 +274,18 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 			// "no denied CWE was introduced".
 			return nil, err
 		}
+		breaches.Shared = breaches.Shared || len(cweReasons) > 0
 		reasons = append(reasons, cweReasons...)
 	}
 	if cfg != nil && cfg.Vulnerabilities != nil {
-		reasons = append(reasons, evaluateNewVulnerabilityGate(delta.New, cfg.Vulnerabilities)...)
+		dependencyThresholds := evaluateNewVulnerabilityGate(delta.New, cfg.Vulnerabilities)
+		breaches.Dependencies = breaches.Dependencies || len(dependencyThresholds) > 0
+		reasons = append(reasons, dependencyThresholds...)
 	}
 	if cfg != nil && cfg.Secrets != nil {
-		reasons = append(reasons, evaluateNewSecretsGate(delta.New, cfg.Secrets)...)
+		secretReasons := evaluateNewSecretsGate(delta.New, cfg.Secrets)
+		breaches.Secrets = len(secretReasons) > 0
+		reasons = append(reasons, secretReasons...)
 	}
 	// Licenses are resolved rather than read straight off the file config: an
 	// org-level policy applies even to a repository whose `.hibou.yaml` says
@@ -270,6 +304,7 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 			if licenseErr != nil {
 				return nil, licenseErr
 			}
+			breaches.Licenses = len(licenseReasons) > 0
 			reasons = append(reasons, licenseReasons...)
 			notes = append(notes, policyNotes...)
 			notes = append(notes, licenseNotes...)
@@ -291,11 +326,13 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 		dependencies.InstallGaps = gaps
 	}
 	dependencyReasons = append(dependencyReasons, gapReasons...)
+	breaches.Dependencies = breaches.Dependencies || len(dependencyReasons) > 0
 	reasons = append(reasons, dependencyReasons...)
 	notes = append(notes, dependencyNotes...)
 	notes = append(notes, gapNotes...)
 	return &GateResult{
-		Passed: len(reasons) == 0,
+		Breaches: breaches,
+		Passed:   len(reasons) == 0,
 		// An org license policy is a configured threshold even though it appears
 		// in neither the stored gates nor the repo's file. Without it here, a
 		// repo governed solely by the org policy reports Configured=false and
@@ -709,13 +746,25 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 	}
 
 	const maxReasons = 20
-	reasons = make([]string, 0, maxReasons)
+	// Retain a deterministic prefix before formatting. The database supplies
+	// components in no particular order, including on an unchanged retry.
+	type violationRow struct {
+		component *dbgen.Component
+		violation *license.Violation
+	}
+	compare := func(a, b violationRow) int {
+		x, y := a.component, b.component
+		return cmp.Or(cmp.Compare(x.Purl, y.Purl), cmp.Compare(x.Version, y.Version), cmp.Compare(x.Name, y.Name), cmp.Compare(a.violation.License, b.violation.License))
+	}
+	var selected []violationRow
+	var denied map[licensePackage]struct{}
 	violations := 0
 	inherited := 0
 	exempted := 0
 	accepted := 0
 
-	for _, component := range components {
+	for i := range components {
+		component := &components[i]
 		// Normalized, matching the policy simulator and the org overview. Left
 		// raw, the gate and its own preview disagreed on any expression whose
 		// spelling normalization changes.
@@ -740,14 +789,30 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 			}
 		}
 		violations++
-		if len(reasons) >= maxReasons {
+		if summary != nil && component.Purl != "" {
+			if denied == nil {
+				denied = make(map[licensePackage]struct{})
+			}
+			denied[licensePackage{component.Purl, component.Version}] = struct{}{}
+		}
+		row := violationRow{component, violation}
+		if len(selected) == maxReasons && compare(row, selected[maxReasons-1]) >= 0 {
 			continue
 		}
-		reasons = append(reasons, licenseViolationReason(component.Name, component.Version, deltaScoped, violation))
+		pos, _ := slices.BinarySearchFunc(selected, row, compare)
+		if len(selected) < maxReasons {
+			selected = append(selected, row)
+		}
+		copy(selected[pos+1:], selected[pos:])
+		selected[pos] = row
+	}
+	reasons = make([]string, 0, len(selected)+1)
+	for _, row := range selected {
+		reasons = append(reasons, licenseViolationReason(row.component.Name, row.component.Version, deltaScoped, row.violation))
 	}
 
 	if summary != nil {
-		*summary = LicenseSummary{Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Violations: violations}
+		*summary = LicenseSummary{Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Violations: violations, denied: denied}
 	}
 	if violations > len(reasons) {
 		reasons = append(reasons, fmt.Sprintf("… and %d more license violations", violations-len(reasons)))

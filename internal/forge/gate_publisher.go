@@ -1150,6 +1150,7 @@ func (a *GatePublisher) evaluateGate(ctx context.Context, annotation *gateContex
 	}
 	a.applyCoverageCheck(ctx, annotation, gateResult)
 	if annotation.incompleteRequired {
+		gateResult.CoverageIncomplete = true
 		gateResult.Reasons = append(gateResult.Reasons, "Required CI analysis missing or timed out")
 		gateResult.Passed = false
 		gateResult.Configured = true
@@ -1168,8 +1169,12 @@ func (a *GatePublisher) applyCoverageCheck(ctx context.Context, annotation *gate
 	blocking, advisory, err := a.coverageCheck(ctx, annotation.repo.ID, annotation.snapshot.ID)
 	if err != nil {
 		a.log.Warn().Err(err).Str("repo_id", annotation.repo.ID.String()).Msg("evaluate scan coverage")
+		gateResult.CoverageIncomplete = true
 		gateResult.Notes = append(gateResult.Notes, "Scan coverage: evaluation unavailable")
 		return
+	}
+	if len(blocking)+len(advisory) > 0 {
+		gateResult.CoverageIncomplete = true
 	}
 	for _, gap := range blocking {
 		gateResult.Reasons = append(gateResult.Reasons, "Scan coverage: "+gap)

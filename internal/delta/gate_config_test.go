@@ -158,3 +158,25 @@ func TestMalwareBlockIsUnconditional(t *testing.T) {
 		t.Fatalf("gate with no configured sections must fail on malware, got passed=%v reasons=%v", result.Passed, result.Reasons)
 	}
 }
+
+func TestGateBreachAttribution(t *testing.T) {
+	repo, org := uuid.New(), uuid.New()
+	mock := newMockStore()
+	mock.repoGates[repo] = []dbgen.QualityGate{{Name: "overall", Enabled: true, MaxHigh: 0}}
+	service := NewService(mock, zerolog.Nop())
+	zero := 0
+	d := &DeltaResult{New: []storepkg.Vulnerability{{Type: "sast", Severity: "high"}, {Type: "secret", Severity: "high"}, {Type: "dependency", Severity: "high"}}}
+	for _, tc := range []struct {
+		cfg  GateConfig
+		want GateBreaches
+	}{
+		{GateConfig{}, GateBreaches{Shared: true}},
+		{GateConfig{Code: &CodeGate{MaxHigh: &zero}}, GateBreaches{Code: true, Shared: true}},
+		{GateConfig{Secrets: &SecretsGate{MaxNew: &zero}, Vulnerabilities: &VulnerabilityGate{MaxHigh: &zero}}, GateBreaches{Secrets: true, Dependencies: true, Shared: true}},
+	} {
+		g, err := service.EvaluateGatesWithConfig(t.Context(), repo, org, d, &tc.cfg)
+		if err != nil || g.Passed || g.Breaches != tc.want {
+			t.Fatalf("got %+v err=%v want %+v", g, err, tc.want)
+		}
+	}
+}

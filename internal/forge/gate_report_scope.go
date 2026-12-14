@@ -22,7 +22,7 @@ func (a *GatePublisherStoreAdapter) CompareReportInventory(ctx context.Context, 
 // contains the package. Check coverage even when the merged delta is empty.
 // The projection is presentation-only and carries no policy or fix decisions.
 func (a *GatePublisher) reportScope(ctx context.Context, annotation *gateContext, g *delta.GateResult, d *delta.DeltaResult) reportScope {
-	scope := reportScope{unverifiedBase: !annotation.claimsVerified}
+	scope := reportScope{blobRoot: reportBlobRoot(annotation), unverifiedBase: !annotation.claimsVerified}
 	deps := g.Dependencies
 	if deps == nil && (d == nil || !slices.ContainsFunc(d.Resolved, func(f store.Vulnerability) bool { return findingDomain(&f) == dependencyDomain })) {
 		return scope
@@ -55,6 +55,8 @@ func (a *GatePublisher) reportScope(ctx context.Context, annotation *gateContext
 }
 
 type reportScope struct {
+	blobRoot          string
+	packages          map[string]packageObservations
 	unverifiedBase    bool
 	inventoryMismatch bool
 	missingOnHead     int
