@@ -263,7 +263,7 @@ func TestForgePollingUnreadablePRDoesNotBlockOrClose(t *testing.T) {
 			if err := reconcileTestScope(t, srv, repo, "pull_requests"); err != nil {
 				t.Fatal(err)
 			}
-			fake.prErrs = map[int]error{7: &forge.APIError{Status: status}}
+			fake.prErrs = map[int]error{7: &forge.APIError{Provider: fake.ID(), Status: status}}
 			closedAt := time.Date(2020, 1, 2, 12, 0, 0, 0, time.UTC)
 			other.Action, other.ClosedAt = "closed", &closedAt
 			fake.prs = []forge.PullRequestEvent{other}
@@ -671,7 +671,7 @@ type failingConfigForge struct {
 
 func (f *failingConfigForge) GetFileContent(context.Context, string, string, string, string) ([]byte, error) {
 	if f.failReads.Load() {
-		return nil, &forge.APIError{Status: http.StatusBadGateway, Path: ".hibou.yaml"}
+		return nil, &forge.APIError{Provider: f.ID(), Status: http.StatusBadGateway, Path: ".hibou.yaml"}
 	}
 	return []byte("version: 1\n"), nil
 }

@@ -75,11 +75,11 @@ func TestReconciliationRateLimitSharedAcrossRequests(t *testing.T) {
 	g := NewGitHub("", "", "", WithAPIURL(server.URL))
 	_, err := g.ReadOpenPullRequests(context.Background(), "acme", "app")
 	var limited *APIError
-	if !errors.As(err, &limited) || time.Until(limited.RetryAt) < time.Minute {
+	if !errors.As(err, &limited) || limited.Provider != g.ID() || time.Until(limited.RetryAt) < time.Minute {
 		t.Fatalf("rate error=%v", err)
 	}
 	_, err = g.ReadReleases(context.Background(), "acme", "app")
-	if !errors.As(err, &limited) || calls != 1 {
+	if !errors.As(err, &limited) || limited.Provider != g.ID() || calls != 1 {
 		t.Fatalf("shared rate budget bypassed: calls=%d err=%v", calls, err)
 	}
 }

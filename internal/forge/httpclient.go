@@ -4,6 +4,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -57,4 +59,31 @@ type responseTooLargeError struct{}
 
 func (*responseTooLargeError) Error() string {
 	return "forge response exceeds the size limit"
+}
+
+// retryDeadline accepts HTTP delay seconds or an HTTP date. A missing,
+// expired or malformed hint must not turn a 429 into a tight retry loop.
+func retryDeadline(value string, now time.Time) time.Time {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil && seconds > 0 {
+		return now.Add(time.Duration(seconds) * time.Second)
+	}
+	if date, err := http.ParseTime(value); err == nil && date.After(now) {
+		return date
+	}
+	return time.Time{}
+}
+
+// Return a typed error so publication can persist the provider cooldown.
+// Other failures keep the existing provider-specific handling.
+func providerBackoff(provider string, req *http.Request, resp *http.Response) *APIError {
+	now := time.Now()
+	retry := retryDeadline(resp.Header.Get("Retry-After"), now)
+	if retry.IsZero() {
+		if resp.StatusCode != http.StatusTooManyRequests {
+			return nil
+		}
+		retry = now.Add(time.Minute)
+	}
+	return &APIError{Provider: provider, Status: resp.StatusCode, Path: req.URL.Path, RetryAt: retry}
 }

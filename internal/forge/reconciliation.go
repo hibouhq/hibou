@@ -92,6 +92,7 @@ func PruneResponseCache(ctx context.Context) {
 }
 
 type APIError struct {
+	Provider          string
 	Status            int
 	Path              string
 	RetryAt           time.Time
@@ -100,7 +101,7 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	if !e.RetryAt.IsZero() {
-		return fmt.Sprintf("github %s: HTTP %d; retry after %s", e.Path, e.Status, e.RetryAt.UTC().Format(time.RFC3339))
+		return fmt.Sprintf("%s %s: HTTP %d; retry after %s", e.Provider, e.Path, e.Status, e.RetryAt.UTC().Format(time.RFC3339))
 	}
-	return fmt.Sprintf("github %s: HTTP %d (check App permissions and repository access)", e.Path, e.Status)
+	return fmt.Sprintf("%s %s: HTTP %d (check App permissions and repository access)", e.Provider, e.Path, e.Status)
 }

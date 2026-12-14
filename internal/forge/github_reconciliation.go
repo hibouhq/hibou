@@ -328,7 +328,7 @@ func (g *GitHub) sendRequest(request *http.Request) (*http.Response, error) {
 	until := g.retryAt
 	g.retryMu.Unlock()
 	if time.Now().Before(until) {
-		return nil, &APIError{Status: http.StatusTooManyRequests, Path: request.URL.Path, RetryAt: until}
+		return nil, &APIError{Provider: g.ID(), Status: http.StatusTooManyRequests, Path: request.URL.Path, RetryAt: until}
 	}
 	response, err := g.httpClient.Do(request)
 	if err != nil {
@@ -347,22 +347,15 @@ func (g *GitHub) sendRequest(request *http.Request) (*http.Response, error) {
 }
 
 func (g *GitHub) responseError(request *http.Request, response *http.Response) error {
-	retry := time.Time{}
 	now := time.Now()
 	var detail struct {
 		Message string `json:"message"`
 	}
 	// Only classify known reasons; never expose response bodies in settings.
 	_ = json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&detail)
-	if value := response.Header.Get("Retry-After"); value != "" {
-		if seconds, err := strconv.Atoi(value); err == nil {
-			retry = now.Add(time.Duration(seconds) * time.Second)
-		} else if date, err := http.ParseTime(value); err == nil {
-			retry = date
-		}
-	}
+	retry := retryDeadline(response.Header.Get("Retry-After"), now)
 	if response.Header.Get("X-RateLimit-Remaining") == "0" {
-		if epoch, err := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && time.Unix(epoch, 0).After(retry) {
+		if epoch, err := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && time.Unix(epoch, 0).After(now) && time.Unix(epoch, 0).After(retry) {
 			retry = time.Unix(epoch, 0)
 		}
 	}
@@ -380,6 +373,6 @@ func (g *GitHub) responseError(request *http.Request, response *http.Response) e
 		}
 		g.retryMu.Unlock()
 	}
-	return &APIError{Status: response.StatusCode, Path: request.URL.Path, RetryAt: retry,
+	return &APIError{Provider: g.ID(), Status: response.StatusCode, Path: request.URL.Path, RetryAt: retry,
 		IntegrationDenied: detail.Message == "Resource not accessible by integration"}
 }

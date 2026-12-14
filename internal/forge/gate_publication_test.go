@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,7 +18,15 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
-func TestGatePublicationReplicas(t *testing.T) {
+type publicationFixture struct {
+	ctx  context.Context
+	db   *sql.DB
+	gate *gateContext
+	exec func(string, ...any)
+}
+
+func newPublicationFixture(t *testing.T, providerType string) publicationFixture {
+	t.Helper()
 	url := os.Getenv("HIBOU_DATABASE_URL")
 	if url == "" {
 		t.Skip("requires HIBOU_DATABASE_URL pointing to a test database")
@@ -26,7 +35,7 @@ func TestGatePublicationReplicas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	if err = store.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -37,13 +46,16 @@ func TestGatePublicationReplicas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Exec("DELETE FROM organizations WHERE id=$1", org.ID)
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM forge_reconciliation_backoff WHERE provider=$1", name)
+		_, _ = db.Exec("DELETE FROM organizations WHERE id=$1", org.ID)
+	})
 	repo, err := q.CreateRepository(ctx, org.ID, nil, name, name, name, "acme/"+name, "main", "active")
 	if err != nil {
 		t.Fatal(err)
 	}
 	head := strings.Repeat("a", 40)
-	ref, err := q.CreateRef(ctx, repo.ID, "refs/pull/42", store.RefTypePullRequest, nil, nil, &head)
+	ref, err := q.CreateRef(ctx, repo.ID, PRRefName(providerType, 42), store.RefTypePullRequest, nil, nil, &head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +69,15 @@ func TestGatePublicationReplicas(t *testing.T) {
 	exec("INSERT INTO pr_check_heads(repo_id,ref_name,head_sha,generation,admitted) VALUES($1,$2,$3,1,true)", repo.ID, ref.Name, head)
 	ctx = context.WithValue(ctx, reportingKey{}, reportingRun{repo: repo.ID, state: store.PRCheckState{Generation: 1}})
 
+	g := &gateContext{owner: "acme", name: name, repo: dbgen.Repository{ID: repo.ID, Provider: name, ProviderID: repo.ProviderID}, prRef: dbgen.Ref{ID: ref.ID, Name: ref.Name, RepoID: repo.ID}, snapshot: dbgen.Snapshot{CommitSha: head}}
+	return publicationFixture{ctx: ctx, db: db, gate: g, exec: exec}
+}
+
+func TestGatePublicationReplicas(t *testing.T) {
+	f := newPublicationFixture(t, "github")
+	ctx, db, g, exec := f.ctx, f.db, f.gate, f.exec
+	q := store.NewQueries(db)
+	repo, ref, head, name := g.repo, g.prRef, g.snapshot.CommitSha, g.name
 	var mu sync.Mutex
 	var calls, checks, comments, annotations int
 	var check, comment map[string]any
@@ -122,7 +143,7 @@ func TestGatePublicationReplicas(t *testing.T) {
 	}))
 	defer server.Close()
 	provider := NewGitHub("", "", "", WithAPIURL(server.URL), WithAppCredentials(1, testAppKeyPEM(t)))
-	g := &gateContext{provider: provider, owner: "acme", name: name, repo: dbgen.Repository{ID: repo.ID, Provider: name, ProviderID: repo.ProviderID}, prRef: dbgen.Ref{ID: ref.ID, Name: ref.Name, RepoID: repo.ID}, snapshot: dbgen.Snapshot{CommitSha: head}}
+	g.provider = provider
 	a := &GatePublisher{activation: q}
 	b := &GatePublisher{activation: store.NewQueries(db)}
 	status := gateStatus{summary: "ready", title: "gate", conclusion: "success", annotations: []CheckRunAnnotation{{StartLine: 1, Path: "go.mod", Message: "example"}}}
@@ -238,9 +259,8 @@ func TestGatePublicationReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defer db.Exec("DELETE FROM forge_reconciliation_backoff WHERE provider=$1", name)
 	_, err = a.publishSurface(ctx, g, "status", head+"/paused", "paused", func(context.Context) (string, error) {
-		return "", &APIError{Status: 429, RetryAt: time.Now().Add(time.Hour)}
+		return "", &APIError{Provider: provider.ID(), Status: 429, RetryAt: time.Now().Add(time.Hour)}
 	})
 	if err == nil {
 		t.Fatal("rate limit swallowed")

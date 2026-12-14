@@ -568,6 +568,9 @@ func (g *GitLab) doWithStatus(request *http.Request, out any) (int, error) {
 	defer response.Body.Close()
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		if cooldown := providerBackoff(g.ID(), request, response); cooldown != nil {
+			return response.StatusCode, cooldown
+		}
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		message := strings.TrimSpace(string(body))
 		if message == "" {
