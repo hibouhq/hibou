@@ -697,3 +697,58 @@ func assertSnapshotProcessingCompleted(t *testing.T, srv *Server, snapshotID uui
 func stringPtrForProcessingTest(value string) *string {
 	return &value
 }
+
+func TestSBOMSourceLicenseAssertions(t *testing.T) {
+	srv, snapshotID := newArtifactProcessingTestServer(t)
+	ctx := t.Context()
+	var orgID uuid.UUID
+	if err := srv.db.QueryRowContext(ctx, "SELECT org_id FROM snapshots WHERE id=$1", snapshotID).Scan(&orgID); err != nil {
+		t.Fatal(err)
+	}
+	writeArtifactForProcessingTest(t, srv, snapshotID, "sbom", stringPtrForProcessingTest("cyclonedx-json"), nil, `{
+		"bomFormat":"CycloneDX","specVersion":"1.5","components":[
+		{"bom-ref":"a","name":"dual","version":"1","purl":"pkg:npm/dual@1","licenses":[{"license":{"id":" MIT "}},{"license":{"id":"ISC"}}]},
+		{"bom-ref":"b","name":"dual","version":"1","purl":"pkg:npm/dual@1","licenses":[{"expression":"MIT or ISC"}]},
+		{"bom-ref":"c","name":"dual","version":"1","purl":"pkg:npm/dual@1","licenses":[{"license":{"id":"NONE"}}]}]}`)
+	writeArtifactForProcessingTest(t, srv, snapshotID, "sbom", stringPtrForProcessingTest("spdx-json"), nil, `{
+		"spdxVersion":"SPDX-2.3","packages":[{"SPDXID":"SPDXRef-1","name":"dual","versionInfo":"1",
+		"licenseDeclared":"Apache-2.0","licenseConcluded":"MIT",
+		"externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:npm/dual@1"}]}]}`)
+	processArtifactSnapshotForTest(t, srv, snapshotID)
+	claims, err := srv.queries.ListSourceLicenseAssertions(ctx, orgID, snapshotID)
+	if err != nil || len(claims) != 4 {
+		t.Fatalf("claims %+v, err %v", claims, err)
+	}
+	want := map[string]string{
+		"cyclonedx/a":              "unspecified: MIT ,ISC:MIT,ISC",
+		"cyclonedx/b":              "expression:MIT or ISC:MIT OR ISC",
+		"spdx-declared/SPDXRef-1":  "expression:Apache-2.0:Apache-2.0",
+		"spdx-concluded/SPDXRef-1": "expression:MIT:MIT",
+	}
+	var cdxLabel string
+	sources := map[int64]bool{}
+	for _, c := range claims {
+		sources[c.SourceID] = true
+		if c.SourceKind == "cyclonedx" {
+			cdxLabel = c.Label
+		}
+		key := c.SourceKind + "/" + c.Occurrence
+		got := c.Relationship + ":" + strings.Join(c.Raw, ",") + ":" + strings.Join(c.Licenses, ",")
+		if c.ComponentID != claims[0].ComponentID || got != want[key] {
+			t.Errorf("claim %s got %q want %q", key, got, want[key])
+		}
+		delete(want, key)
+	}
+	if len(sources) != 2 || len(want) != 0 {
+		t.Fatalf("sources %v missing %v", sources, want)
+	}
+	empty := loadedSnapshotArtifact{artifact: store.SnapshotArtifact{Filename: strings.TrimPrefix(cdxLabel, "sbom:")}, content: []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}`)}
+	if err := srv.ingestCycloneDXSBOMArtifact(ctx, srv.queries, &store.Snapshot{ID: snapshotID}, empty); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := srv.queries.ListSourceLicenseAssertions(ctx, orgID, snapshotID)
+	if err != nil || len(remaining) != 2 || remaining[0].Label == cdxLabel || remaining[1].Label == cdxLabel {
+		t.Fatalf("after empty replacement %+v %v", remaining, err)
+	}
+
+}

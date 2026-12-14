@@ -9,13 +9,24 @@ import (
 	"github.com/hibouhq/hibou/internal/license"
 )
 
+// LicenseClaim retains declaration provenance even when the inventory
+// collapses several package occurrences into one component.
+type LicenseClaim struct {
+	SourceKind   string
+	Occurrence   string
+	Relationship string
+	Raw          []string
+	Licenses     []string
+}
+
 type ParsedComponent struct {
-	PURL      string
-	Name      string
-	Version   string
-	Ecosystem string
-	Licenses  []string
-	BomRefs   []string
+	LicenseClaims []LicenseClaim `json:"-"`
+	PURL          string
+	Name          string
+	Version       string
+	Ecosystem     string
+	Licenses      []string
+	BomRefs       []string
 	// Properties are the CycloneDX component properties, by name; a name
 	// may repeat (one "hibou:scope" per scope). The built-in extractor
 	// carries relationship, scope, module and registry this way
@@ -83,19 +94,27 @@ type cycloneDXLicense struct {
 	} `json:"license"`
 }
 
-func componentLicenses(ecosystem string, entries []cycloneDXLicense) []string {
-	out := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		value := strings.TrimSpace(entry.License.ID)
-		if value == "" {
-			value = strings.TrimSpace(entry.Expression)
-		}
-		if value == "" {
-			value = strings.TrimSpace(entry.License.Name)
-		}
-		out = append(out, value)
+func cycloneDXClaim(ecosystem, ref string, entries []cycloneDXLicense) LicenseClaim {
+	if len(entries) == 0 {
+		return LicenseClaim{}
 	}
-	return license.NormalizeSourceLicenses("cyclonedx", ecosystem, out)
+	raw := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		value := entry.License.ID
+		if strings.TrimSpace(value) == "" {
+			value = entry.Expression
+		}
+		if strings.TrimSpace(value) == "" {
+			value = entry.License.Name
+		}
+		raw = append(raw, value)
+	}
+	claim := LicenseClaim{SourceKind: "cyclonedx", Occurrence: ref, Relationship: "unspecified", Raw: raw,
+		Licenses: license.NormalizeSourceLicenses("cyclonedx", ecosystem, raw)}
+	if len(entries) == 1 && strings.TrimSpace(entries[0].Expression) != "" && strings.TrimSpace(entries[0].License.ID) == "" {
+		claim.Relationship = "expression"
+	}
+	return claim
 }
 
 type cycloneDXDependency struct {
@@ -181,20 +200,25 @@ func collectCycloneDXComponent(component cycloneDXComponent, seen map[string]int
 		ecosystem := ecosystemFromPURL(purl)
 		if ecosystem != "" {
 			key := purl + "@" + version
-			if index, ok := seen[key]; ok {
-				appendComponentBomRef(parsed, index, bomRef)
-			} else {
-				seen[key] = len(parsed.Components)
+			claim := cycloneDXClaim(ecosystem, bomRef, component.Licenses)
+			index, ok := seen[key]
+			if !ok {
+				index = len(parsed.Components)
+				seen[key] = index
 				parsed.Components = append(parsed.Components, ParsedComponent{
 					PURL:       purl,
 					Name:       name,
 					Version:    version,
 					Ecosystem:  ecosystem,
-					Licenses:   componentLicenses(ecosystem, component.Licenses),
+					Licenses:   claim.Licenses,
 					BomRefs:    nil,
 					Properties: componentProperties(component.Properties),
 				})
-				appendComponentBomRef(parsed, len(parsed.Components)-1, bomRef)
+			}
+			appendComponentBomRef(parsed, index, bomRef)
+			if len(claim.Licenses) > 0 {
+				c := &parsed.Components[index]
+				c.LicenseClaims = append(c.LicenseClaims, claim)
 			}
 		}
 	}

@@ -38,19 +38,22 @@ type InventoryEdge struct {
 
 // InventoryDocument is what one source contributes.
 type InventoryDocument struct {
-	Rows  []InventoryRow
-	Edges []InventoryEdge
-	Root  *uuid.UUID
+	LicenseAssertions []InventoryLicenseAssertion
+	Rows              []InventoryRow
+	Edges             []InventoryEdge
+	Root              *uuid.UUID
 }
 
 // InventorySource is one piece of evidence of a snapshot.
 type InventorySource struct {
-	ID              int64
-	Label           string
-	SetID           *int64
-	ArtifactID      *uuid.UUID
-	ExtractionRunID *uuid.UUID
-	Revoked         bool
+	LicenseSetID            *int64
+	LicenseOriginArtifactID *uuid.UUID
+	ID                      int64
+	Label                   string
+	SetID                   *int64
+	ArtifactID              *uuid.UUID
+	ExtractionRunID         *uuid.UUID
+	Revoked                 bool
 }
 
 const inventoryStageBatch = 2000
@@ -113,12 +116,21 @@ func (q *Queries) stageInventory(ctx context.Context, key uuid.UUID, doc Invento
 // AttachInventorySource records that the snapshot has this source, with
 // the set it contributed (nil for a source known through its label only).
 func (q *Queries) AttachInventorySource(ctx context.Context, snapshotID uuid.UUID, label string, setID *int64, artifactID, extractionRunID *uuid.UUID) error {
-	var set sql.NullInt64
+	return q.attachInventorySource(ctx, snapshotID, InventorySource{Label: label, SetID: setID, ArtifactID: artifactID, ExtractionRunID: extractionRunID})
+}
+
+func (q *Queries) attachInventorySource(ctx context.Context, snapshotID uuid.UUID, source InventorySource) error {
+	var set, licenseSet sql.NullInt64
+	if source.LicenseSetID != nil {
+		licenseSet = sql.NullInt64{Int64: *source.LicenseSetID, Valid: true}
+	}
+	setID := source.SetID
 	if setID != nil {
 		set = sql.NullInt64{Int64: *setID, Valid: true}
 	}
 	_, err := q.db.UpsertInventorySource(ctx, dbgen.UpsertInventorySourceParams{
-		SnapshotID: snapshotID, Label: label, SetID: set, ArtifactID: nullUUID(artifactID), ExtractionRunID: nullUUID(extractionRunID),
+		SnapshotID: snapshotID, Label: source.Label, SetID: set, ArtifactID: nullUUID(source.ArtifactID), ExtractionRunID: nullUUID(source.ExtractionRunID),
+		LicenseSetID: licenseSet, LicenseOriginArtifactID: nullUUID(source.LicenseOriginArtifactID),
 	})
 	return err
 }
@@ -132,6 +144,14 @@ func (q *Queries) ListInventorySources(ctx context.Context, snapshotID uuid.UUID
 	out := make([]InventorySource, 0, len(rows))
 	for _, row := range rows {
 		source := InventorySource{ID: row.ID, Label: row.Label, Revoked: row.Revoked}
+		if row.LicenseSetID.Valid {
+			id := row.LicenseSetID.Int64
+			source.LicenseSetID = &id
+		}
+		if row.LicenseOriginArtifactID.Valid {
+			id := row.LicenseOriginArtifactID.UUID
+			source.LicenseOriginArtifactID = &id
+		}
 		if row.SetID.Valid {
 			id := row.SetID.Int64
 			source.SetID = &id
@@ -266,6 +286,18 @@ func (q *Queries) RecomputeSnapshotInventory(ctx context.Context, snapshotID uui
 // the source on the snapshot and recomputes the effective inventory.
 // Returns the number of components the source contributed.
 func (q *Queries) IngestInventorySource(ctx context.Context, snapshotID uuid.UUID, label string, artifactID, extractionRunID *uuid.UUID, doc InventoryDocument) (int, error) {
+	if q.tx == nil && len(doc.LicenseAssertions) > 0 {
+		tx, err := q.BeginTx(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback()
+		n, err := q.WithTx(tx).IngestInventorySource(ctx, snapshotID, label, artifactID, extractionRunID, doc)
+		if err != nil {
+			return 0, err
+		}
+		return n, tx.Commit()
+	}
 	snapshot, err := q.db.GetSnapshotByID(ctx, snapshotID)
 	if err != nil {
 		return 0, fmt.Errorf("load snapshot: %w", err)
@@ -274,7 +306,12 @@ func (q *Queries) IngestInventorySource(ctx context.Context, snapshotID uuid.UUI
 	if err != nil {
 		return 0, fmt.Errorf("store inventory set: %w", err)
 	}
-	if err := q.AttachInventorySource(ctx, snapshotID, label, &setID, artifactID, extractionRunID); err != nil {
+	licenseID, err := q.storeLicenseAssertions(ctx, snapshot.OrgID, doc)
+	if err != nil {
+		return 0, fmt.Errorf("store license assertions: %w", err)
+	}
+	source := InventorySource{Label: label, SetID: &setID, LicenseSetID: licenseID, ArtifactID: artifactID, ExtractionRunID: extractionRunID}
+	if err := q.attachInventorySource(ctx, snapshotID, source); err != nil {
 		return 0, fmt.Errorf("attach inventory source: %w", err)
 	}
 	if _, _, err := q.RecomputeSnapshotInventory(ctx, snapshotID); err != nil {
@@ -292,10 +329,21 @@ func (q *Queries) IngestInventorySource(ctx context.Context, snapshotID uuid.UUI
 // rows. A source from before inventory sets is rebuilt from its label
 // first. Returns the component count of the shared set.
 func (q *Queries) ReuseInventorySource(ctx context.Context, fromSnapshotID, toSnapshotID uuid.UUID, label string, extractionRunID *uuid.UUID) (int, error) {
-	setID, err := q.InventorySourceSet(ctx, fromSnapshotID, label)
+	sources, err := q.ListInventorySources(ctx, fromSnapshotID)
 	if err != nil {
 		return 0, err
 	}
+	var source InventorySource
+	for _, candidate := range sources {
+		if candidate.Label == label {
+			if candidate.Revoked {
+				return 0, errors.New("cannot reuse revoked inventory source")
+			}
+			source = candidate
+			break
+		}
+	}
+	setID := source.SetID
 	if setID == nil {
 		rebuilt, err := q.rebuildLegacyInventorySource(ctx, fromSnapshotID, label)
 		if err != nil {
@@ -306,7 +354,14 @@ func (q *Queries) ReuseInventorySource(ctx context.Context, fromSnapshotID, toSn
 		}
 		setID = rebuilt
 	}
-	if err := q.AttachInventorySource(ctx, toSnapshotID, label, setID, nil, extractionRunID); err != nil {
+	if source.LicenseSetID != nil && source.LicenseOriginArtifactID == nil {
+		source.LicenseOriginArtifactID = source.ArtifactID
+	}
+	reused := InventorySource{
+		Label: label, SetID: setID, ExtractionRunID: extractionRunID,
+		LicenseSetID: source.LicenseSetID, LicenseOriginArtifactID: source.LicenseOriginArtifactID,
+	}
+	if err := q.attachInventorySource(ctx, toSnapshotID, reused); err != nil {
 		return 0, fmt.Errorf("attach reused source: %w", err)
 	}
 	if _, _, err := q.RecomputeSnapshotInventory(ctx, toSnapshotID); err != nil {
@@ -427,7 +482,7 @@ func (q *Queries) InventorySetStatsEstimate(ctx context.Context) (InventorySetSt
 	return InventorySetStats{Sets: row.Sets, ComponentRows: row.ComponentRows, EdgeRows: row.EdgeRows, SnapshotsWithInventory: row.SnapshotsWithInventory}, nil
 }
 
-// CollectInventorySets deletes up to limit sets nothing references any
+// CollectInventorySets deletes up to limit inventory and license sets nothing references any
 // more, in its own transaction with the guard flag the immutability
 // triggers require. Returns how many sets went.
 func (q *Queries) CollectInventorySets(ctx context.Context, limit int) (int64, error) {
@@ -446,6 +501,24 @@ func (q *Queries) CollectInventorySets(ctx context.Context, limit int) (int64, e
 	if err != nil {
 		_ = tx.Rollback()
 		return 0, err
+	}
+	if remaining := int64(limit) - deleted; remaining > 0 {
+		result, err := tx.ExecContext(ctx, `WITH gc AS (
+			SELECT ls.id FROM license_assertion_sets ls
+			WHERE ls.created_at < now() - interval '1 hour'
+			  AND NOT EXISTS (SELECT FROM inventory_sources src WHERE src.license_set_id=ls.id)
+			ORDER BY ls.created_at,ls.id LIMIT $1 FOR UPDATE OF ls SKIP LOCKED
+		) DELETE FROM license_assertion_sets ls USING gc WHERE ls.id=gc.id`, remaining)
+		if err != nil {
+			_ = tx.Rollback()
+			return 0, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			_ = tx.Rollback()
+			return 0, err
+		}
+		deleted += n
 	}
 	if err := tx.Commit(); err != nil {
 		_ = tx.Rollback()

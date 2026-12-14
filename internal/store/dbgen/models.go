@@ -1961,13 +1961,15 @@ type InventorySetEdge struct {
 }
 
 type InventorySource struct {
-	ID              int64         `json:"id"`
-	SnapshotID      uuid.UUID     `json:"snapshot_id"`
-	SetID           sql.NullInt64 `json:"set_id"`
-	Label           string        `json:"label"`
-	ArtifactID      uuid.NullUUID `json:"artifact_id"`
-	ExtractionRunID uuid.NullUUID `json:"extraction_run_id"`
-	CreatedAt       time.Time     `json:"created_at"`
+	ID                      int64         `json:"id"`
+	SnapshotID              uuid.UUID     `json:"snapshot_id"`
+	SetID                   sql.NullInt64 `json:"set_id"`
+	Label                   string        `json:"label"`
+	ArtifactID              uuid.NullUUID `json:"artifact_id"`
+	ExtractionRunID         uuid.NullUUID `json:"extraction_run_id"`
+	CreatedAt               time.Time     `json:"created_at"`
+	LicenseSetID            sql.NullInt64 `json:"license_set_id"`
+	LicenseOriginArtifactID uuid.NullUUID `json:"license_origin_artifact_id"`
 }
 
 type InventoryStagingComponent struct {
@@ -1993,6 +1995,24 @@ type KevEntry struct {
 	KnownRansomwareCampaignUse bool         `json:"known_ransomware_campaign_use"`
 	// When the source's catalog last contained this row (last seen), not when its fields last changed.
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type LicenseAssertionSet struct {
+	ID        int64     `json:"id"`
+	OrgID     uuid.UUID `json:"org_id"`
+	Digest    []byte    `json:"digest"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type LicenseAssertionSetEntry struct {
+	LicenseSetID  int64     `json:"license_set_id"`
+	ComponentID   uuid.UUID `json:"component_id"`
+	BindingDigest []byte    `json:"binding_digest"`
+	SourceKind    string    `json:"source_kind"`
+	Occurrence    string    `json:"occurrence"`
+	Relationship  string    `json:"relationship"`
+	Licenses      []string  `json:"licenses"`
+	LicensesRaw   []string  `json:"licenses_raw"`
 }
 
 type LicenseException struct {

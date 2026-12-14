@@ -226,7 +226,7 @@ func (q *Queries) ListInventorySetEdges(ctx context.Context, setID int64) ([]Lis
 }
 
 const listInventorySourcesBySnapshot = `-- name: ListInventorySourcesBySnapshot :many
-SELECT src.id, src.label, src.set_id, src.artifact_id, src.extraction_run_id, src.created_at,
+SELECT src.id, src.label, src.set_id, src.license_set_id, src.license_origin_artifact_id, src.artifact_id, src.extraction_run_id, src.created_at,
        (a.id IS NOT NULL AND a.revoked_at IS NOT NULL)::boolean AS revoked
 FROM inventory_sources src
 LEFT JOIN snapshot_artifacts a ON a.id = src.artifact_id
@@ -235,13 +235,15 @@ ORDER BY src.created_at, src.id
 `
 
 type ListInventorySourcesBySnapshotRow struct {
-	ID              int64         `json:"id"`
-	Label           string        `json:"label"`
-	SetID           sql.NullInt64 `json:"set_id"`
-	ArtifactID      uuid.NullUUID `json:"artifact_id"`
-	ExtractionRunID uuid.NullUUID `json:"extraction_run_id"`
-	CreatedAt       time.Time     `json:"created_at"`
-	Revoked         bool          `json:"revoked"`
+	ID                      int64         `json:"id"`
+	Label                   string        `json:"label"`
+	SetID                   sql.NullInt64 `json:"set_id"`
+	LicenseSetID            sql.NullInt64 `json:"license_set_id"`
+	LicenseOriginArtifactID uuid.NullUUID `json:"license_origin_artifact_id"`
+	ArtifactID              uuid.NullUUID `json:"artifact_id"`
+	ExtractionRunID         uuid.NullUUID `json:"extraction_run_id"`
+	CreatedAt               time.Time     `json:"created_at"`
+	Revoked                 bool          `json:"revoked"`
 }
 
 func (q *Queries) ListInventorySourcesBySnapshot(ctx context.Context, snapshotID uuid.UUID) ([]ListInventorySourcesBySnapshotRow, error) {
@@ -257,6 +259,8 @@ func (q *Queries) ListInventorySourcesBySnapshot(ctx context.Context, snapshotID
 			&i.ID,
 			&i.Label,
 			&i.SetID,
+			&i.LicenseSetID,
+			&i.LicenseOriginArtifactID,
 			&i.ArtifactID,
 			&i.ExtractionRunID,
 			&i.CreatedAt,
@@ -459,21 +463,32 @@ func (q *Queries) StageInventorySourceFromLabel(ctx context.Context, arg StageIn
 }
 
 const upsertInventorySource = `-- name: UpsertInventorySource :one
-INSERT INTO inventory_sources (snapshot_id, label, set_id, artifact_id, extraction_run_id)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO inventory_sources (snapshot_id, label, set_id, artifact_id, extraction_run_id, license_set_id, license_origin_artifact_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (snapshot_id, label) DO UPDATE SET
     set_id = COALESCE(EXCLUDED.set_id, inventory_sources.set_id),
+    -- Replacing inventory also replaces its claims, including an empty set.
+    license_set_id = CASE
+        WHEN EXCLUDED.set_id IS NOT NULL THEN EXCLUDED.license_set_id
+        WHEN inventory_sources.artifact_id IS NOT NULL AND EXCLUDED.artifact_id <> inventory_sources.artifact_id THEN NULL
+        ELSE inventory_sources.license_set_id END,
+    license_origin_artifact_id = CASE
+        WHEN EXCLUDED.set_id IS NOT NULL THEN EXCLUDED.license_origin_artifact_id
+        WHEN inventory_sources.artifact_id IS NOT NULL AND EXCLUDED.artifact_id <> inventory_sources.artifact_id THEN NULL
+        ELSE inventory_sources.license_origin_artifact_id END,
     artifact_id = COALESCE(EXCLUDED.artifact_id, inventory_sources.artifact_id),
     extraction_run_id = COALESCE(EXCLUDED.extraction_run_id, inventory_sources.extraction_run_id)
 RETURNING id
 `
 
 type UpsertInventorySourceParams struct {
-	SnapshotID      uuid.UUID     `json:"snapshot_id"`
-	Label           string        `json:"label"`
-	SetID           sql.NullInt64 `json:"set_id"`
-	ArtifactID      uuid.NullUUID `json:"artifact_id"`
-	ExtractionRunID uuid.NullUUID `json:"extraction_run_id"`
+	SnapshotID              uuid.UUID     `json:"snapshot_id"`
+	Label                   string        `json:"label"`
+	SetID                   sql.NullInt64 `json:"set_id"`
+	ArtifactID              uuid.NullUUID `json:"artifact_id"`
+	ExtractionRunID         uuid.NullUUID `json:"extraction_run_id"`
+	LicenseSetID            sql.NullInt64 `json:"license_set_id"`
+	LicenseOriginArtifactID uuid.NullUUID `json:"license_origin_artifact_id"`
 }
 
 // A source re-ingested under the same label (a restored artifact, a
@@ -486,6 +501,8 @@ func (q *Queries) UpsertInventorySource(ctx context.Context, arg UpsertInventory
 		arg.SetID,
 		arg.ArtifactID,
 		arg.ExtractionRunID,
+		arg.LicenseSetID,
+		arg.LicenseOriginArtifactID,
 	)
 	var id int64
 	err := row.Scan(&id)

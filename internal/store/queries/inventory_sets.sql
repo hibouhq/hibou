@@ -20,16 +20,25 @@ DELETE FROM inventory_staging_edges WHERE staging_key = $1;
 -- A source re-ingested under the same label (a restored artifact, a
 -- re-extraction) replaces its set; a NULL set, artifact or run keeps what
 -- is recorded, so a link can be added after the fact.
-INSERT INTO inventory_sources (snapshot_id, label, set_id, artifact_id, extraction_run_id)
-VALUES (sqlc.arg(snapshot_id), sqlc.arg(label), sqlc.narg(set_id), sqlc.narg(artifact_id), sqlc.narg(extraction_run_id))
+INSERT INTO inventory_sources (snapshot_id, label, set_id, artifact_id, extraction_run_id, license_set_id, license_origin_artifact_id)
+VALUES (sqlc.arg(snapshot_id), sqlc.arg(label), sqlc.narg(set_id), sqlc.narg(artifact_id), sqlc.narg(extraction_run_id), sqlc.narg(license_set_id), sqlc.narg(license_origin_artifact_id))
 ON CONFLICT (snapshot_id, label) DO UPDATE SET
     set_id = COALESCE(EXCLUDED.set_id, inventory_sources.set_id),
+    -- Replacing inventory also replaces its claims, including an empty set.
+    license_set_id = CASE
+        WHEN EXCLUDED.set_id IS NOT NULL THEN EXCLUDED.license_set_id
+        WHEN inventory_sources.artifact_id IS NOT NULL AND EXCLUDED.artifact_id <> inventory_sources.artifact_id THEN NULL
+        ELSE inventory_sources.license_set_id END,
+    license_origin_artifact_id = CASE
+        WHEN EXCLUDED.set_id IS NOT NULL THEN EXCLUDED.license_origin_artifact_id
+        WHEN inventory_sources.artifact_id IS NOT NULL AND EXCLUDED.artifact_id <> inventory_sources.artifact_id THEN NULL
+        ELSE inventory_sources.license_origin_artifact_id END,
     artifact_id = COALESCE(EXCLUDED.artifact_id, inventory_sources.artifact_id),
     extraction_run_id = COALESCE(EXCLUDED.extraction_run_id, inventory_sources.extraction_run_id)
 RETURNING id;
 
 -- name: ListInventorySourcesBySnapshot :many
-SELECT src.id, src.label, src.set_id, src.artifact_id, src.extraction_run_id, src.created_at,
+SELECT src.id, src.label, src.set_id, src.license_set_id, src.license_origin_artifact_id, src.artifact_id, src.extraction_run_id, src.created_at,
        (a.id IS NOT NULL AND a.revoked_at IS NOT NULL)::boolean AS revoked
 FROM inventory_sources src
 LEFT JOIN snapshot_artifacts a ON a.id = src.artifact_id

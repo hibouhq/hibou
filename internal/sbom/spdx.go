@@ -53,12 +53,23 @@ func ParseSPDXJSON(data []byte) ([]ParsedComponent, error) {
 		purl := spdxPackagePURL(pkg.ExternalRefs)
 		name := canonicalComponentName(purl, "", pkg.Name)
 		ecosystem := ecosystemFromPURL(purl)
+		var claims []LicenseClaim
+		for _, field := range []struct{ kind, raw string }{{"spdx-concluded", pkg.LicenseConcluded}, {"spdx-declared", pkg.LicenseDeclared}} {
+			if field.raw == "" {
+				continue
+			}
+			raw := []string{field.raw}
+			if normalized := license.NormalizeSourceLicenses("spdx", ecosystem, raw); len(normalized) > 0 {
+				claims = append(claims, LicenseClaim{SourceKind: field.kind, Occurrence: pkg.SPDXID, Relationship: "expression", Raw: raw, Licenses: normalized})
+			}
+		}
 		components = append(components, ParsedComponent{
-			PURL:      purl,
-			Name:      name,
-			Version:   version,
-			Ecosystem: ecosystem,
-			Licenses:  license.NormalizeSourceLicenses("spdx", ecosystem, []string{pkg.LicenseConcluded, pkg.LicenseDeclared}),
+			LicenseClaims: claims,
+			PURL:          purl,
+			Name:          name,
+			Version:       version,
+			Ecosystem:     ecosystem,
+			Licenses:      license.NormalizeSourceLicenses("spdx", ecosystem, []string{pkg.LicenseConcluded, pkg.LicenseDeclared}),
 		})
 	}
 

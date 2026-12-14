@@ -874,6 +874,7 @@ func (s *Server) ingestCycloneDXSBOMArtifact(ctx context.Context, queries *store
 		}
 		// The built-in extractor's properties (relationship, scope, module,
 		// registry, layer) become labels next to the artifact's own (ADR-045 §5).
+		appendLicenseClaims(&doc, storedComponent.ID, component.LicenseClaims)
 		doc.Rows = append(doc.Rows, store.InventoryRow{ComponentID: storedComponent.ID, Labels: componentLabelsWithProperties(provenance, component)})
 		for _, bomRef := range component.BomRefs {
 			componentIDsByBomRef[bomRef] = storedComponent.ID
@@ -900,19 +901,32 @@ func (s *Server) ingestSPDXSBOMArtifact(ctx context.Context, queries *store.Quer
 		if err != nil {
 			return fmt.Errorf("upsert component %s: %w", component.PURL, err)
 		}
+		appendLicenseClaims(&doc, storedComponent.ID, component.LicenseClaims)
 		doc.Rows = append(doc.Rows, store.InventoryRow{ComponentID: storedComponent.ID, Labels: provenance})
 	}
 	return ingestInventoryDocument(ctx, queries, snapshot, artifact.artifact, doc)
 }
 
+func appendLicenseClaims(doc *store.InventoryDocument, id uuid.UUID, claims []sbom.LicenseClaim) {
+	for _, c := range claims {
+		doc.LicenseAssertions = append(doc.LicenseAssertions, store.InventoryLicenseAssertion{
+			ComponentID: id, SourceKind: c.SourceKind, Occurrence: c.Occurrence, Relationship: c.Relationship, Raw: c.Raw, Licenses: c.Licenses,
+		})
+	}
+}
+
 // ingestInventoryDocument stores the artifact's rows as its own inventory
 // set, records it as a source of the snapshot and recomputes the
-// snapshot's effective inventory (ADR-045, Database section). An
-// unnamed artifact has no label to be known by and contributes nothing.
+// snapshot's effective inventory (ADR-045, Database section).
 func ingestInventoryDocument(ctx context.Context, queries *store.Queries, snapshot *store.Snapshot, artifact store.SnapshotArtifact, doc store.InventoryDocument) error {
 	label := inventorySourceLabel(artifact)
-	if label == "" || len(doc.Rows) == 0 {
+	if label == "" {
 		return nil
+	}
+	if len(doc.Rows) == 0 {
+		// An empty or unrecognized document cannot establish removals.
+		// It also cannot vouch for declarations from a previous import.
+		return queries.ClearSourceLicenseAssertions(ctx, snapshot.ID, label)
 	}
 	var artifactID *uuid.UUID
 	if artifact.ID != uuid.Nil {
