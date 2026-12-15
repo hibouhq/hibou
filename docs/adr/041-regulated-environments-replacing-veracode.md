@@ -86,7 +86,7 @@ one first.
   coverage including DAST (11); an air-gap kit (12); a FIPS 140-3 build (13);
   a hardened deployment baseline (14); NIST 800-53 control statements (15);
   hibou's own supply chain and PSIRT (16); evidence for customers' own
-  attestations (17); Veracode import and parallel-run comparison (18).
+  attestations (17); customer import of existing Veracode reports (18).
 - *Long term, 9–24 months — third-party trust:* a digest-only notary run by
   whoever backs hibou (19); a vendor-operated single-tenant option in the
   customer's cloud account (20); published detection benchmarks per CWE (21);
@@ -102,9 +102,8 @@ one first.
   self-hosted product. Never write that hibou "is SOC 2 certified".
 - Every framework requirement states covers / supports / does not address;
   no implied coverage.
-- Success means: an audit closed with hibou as the only evidence; hibou
-  authorized inside a federal boundary; no unexplained detection gap in a
-  parallel run against the incumbent.
+- Success means an audit closed with Hibou as the only evidence and
+  authorization for Hibou inside a federal boundary.
 
 ## Context
 
@@ -135,8 +134,7 @@ Need 3 is the one that looks fatal and is not: **hibou's deployment model is
 the stronger answer for the most sensitive buyers**. Code that never leaves
 the customer's network needs no third-party cloud authorization, and
 air-gapped and classified environments cannot use a SaaS scanner at all,
-whatever its clearances (`COMPARISON.md` already notes Veracode "cannot serve
-air-gapped environments"). The work for need 3 is making hibou *easy to put
+whatever its clearances. The work for need 3 is making hibou *easy to put
 inside a customer's authorization boundary*, not obtaining FedRAMP.
 
 ### The trust gap of a self-hosted tool
@@ -322,11 +320,12 @@ layers make faking detectable and checkable, which is what an audit tests.
     behind the CISA Secure Software Development Attestation (NIST SSDF
     practices) and the CRA technical documentation from hibou data, so the
     tool helps its users attest, not just itself.
-18. **Migration path.** Import Veracode results (SARIF, or its JSON
-    exports via a converter) and run both in parallel for a period, with
-    a parity report: findings each platform reports that the other does
-    not, by CWE and severity. Replacing an incumbent is a measured
-    decision, not a leap.
+18. **Customer report import.** Customers may import their own Veracode
+    reports (SARIF or converted JSON) for internal review where their
+    agreement permits. Exclude parallel runs, parity reports and competitive
+    benchmarking, including internal comparisons. See the
+    [End User Assessment Agreement](https://info.veracode.com/end-user-assessment-agreement.html)
+    §§3.2 and 4.4.
 
 ### Long term (9–24 months): third-party trust
 
@@ -432,9 +431,7 @@ Hibou can replace a Veracode-class platform for a regulated customer when:
    evidence.
 2. A US federal or defence customer authorizes hibou inside its boundary
    using the FIPS build, the hardened baseline and the control statements.
-3. A parallel run shows no unexplained detection gap per CWE against the
-   incumbent (item 18), within the benchmark rates published (item 21).
-4. An external auditor verifies a report end to end (provenance, anchors,
+3. An external auditor verifies a report end to end (provenance, anchors,
    a reproduction) through the auditor role, without trusting the
    customer's hibou administrators.
 

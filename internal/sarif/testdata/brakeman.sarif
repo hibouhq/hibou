@@ -10,52 +10,55 @@
      "rules": [
       {
        "id": "BRAKE0120",
-       "name": "EOLRails/Unmaintained Dependency",
+       "name": "RowLabel",
        "fullDescription": {
-        "text": "Checks for unsupported versions of Rails."
+        "text": "Example label 0 in the Hibou parser example."
        },
-       "helpUri": "https://brakemanscanner.org/docs/warning_types/unmaintained_dependency/",
+       "helpUri": "https://example.org/fixtures/0",
        "help": {
-        "text": "More info: https://brakemanscanner.org/docs/warning_types/unmaintained_dependency/.",
-        "markdown": "[More info](https://brakemanscanner.org/docs/warning_types/unmaintained_dependency/)."
+        "text": "Check marker 0.",
+        "markdown": "Check marker **0**."
        },
        "properties": {
         "tags": [
-         "EOLRails"
+         "fixture",
+         "example-label"
         ]
        }
       },
       {
        "id": "BRAKE0013",
-       "name": "Evaluation/Dangerous Eval",
+       "name": "ColumnLabel",
        "fullDescription": {
-        "text": "Searches for evaluation of user input."
+        "text": "Example label 1 in the Hibou parser example."
        },
-       "helpUri": "https://brakemanscanner.org/docs/warning_types/dangerous_eval/",
+       "helpUri": "https://example.org/fixtures/1",
        "help": {
-        "text": "More info: https://brakemanscanner.org/docs/warning_types/dangerous_eval/.",
-        "markdown": "[More info](https://brakemanscanner.org/docs/warning_types/dangerous_eval/)."
+        "text": "Check marker 1.",
+        "markdown": "Check marker **1**."
        },
        "properties": {
         "tags": [
-         "Evaluation"
+         "fixture",
+         "example-label"
         ]
        }
       },
       {
        "id": "BRAKE0014",
-       "name": "Execute/Command Injection",
+       "name": "PageLabel",
        "fullDescription": {
-        "text": "Finds instances of possible command injection."
+        "text": "Example label 2 in the Hibou parser example."
        },
-       "helpUri": "https://brakemanscanner.org/docs/warning_types/command_injection/",
+       "helpUri": "https://example.org/fixtures/2",
        "help": {
-        "text": "More info: https://brakemanscanner.org/docs/warning_types/command_injection/.",
-        "markdown": "[More info](https://brakemanscanner.org/docs/warning_types/command_injection/)."
+        "text": "Check marker 2.",
+        "markdown": "Check marker **2**."
        },
        "properties": {
         "tags": [
-         "Execute"
+         "fixture",
+         "example-label"
         ]
        }
       }
@@ -68,7 +71,7 @@
      "ruleIndex": 0,
      "level": "error",
      "message": {
-      "text": "Support for Rails 7.1.0 ended on 2025-10-01."
+      "text": "Sample label 0 selected."
      },
      "locations": [
       {
@@ -88,7 +91,7 @@
      "ruleIndex": 1,
      "level": "error",
      "message": {
-      "text": "Parameter value evaluated as code."
+      "text": "Sample label 1 selected."
      },
      "locations": [
       {
@@ -108,7 +111,7 @@
      "ruleIndex": 2,
      "level": "error",
      "message": {
-      "text": "Possible command injection."
+      "text": "Sample label 2 selected."
      },
      "locations": [
       {

@@ -431,6 +431,13 @@ repo_scanner_settings + scanner_requirements + coverage_exceptions
    - Adapters build argument lists; nothing goes through a shell.
      - The OpenGrep adapter needs an approved ruleset, or `--opengrep-rules`;
        a run with local rules is uploaded **unbound**.
+       The catalog marks `opengrep-rules` as `customer-supplied`.
+       The [rules licence](https://github.com/opengrep/opengrep-rules/blob/f1d2b562b414783763fd02a6ed2736eaed622efa/LICENSE)
+       adds the Commons Clause to LGPL-2.1. The [upstream README](https://github.com/opengrep/opengrep-rules/blob/f1d2b562b414783763fd02a6ed2736eaed622efa/README.md)
+       describes research, testing and benchmarking. Hibou does not embed or
+       distribute the community rules. Customers may compile their own Fouine
+       `.rpack` where permitted. The OpenGrep adapter accepts local OpenGrep
+       rules separately from Fouine packs.
      - The SpotBugs adapter runs the plugin goal with the verified Find
        Security Bugs jar. Missing `target/classes` is a prerequisite
        failure, not a clean pass. Afterwards it checks the jars Maven
@@ -596,8 +603,8 @@ note below.
 
 Known limits (tracked in the plan):
 
-- No OpenGrep ruleset is approved yet (licence review), so OpenGrep jobs
-  are blocked.
+- OpenGrep jobs remain blocked in the catalog plan because the community
+  rules are customer-supplied (ADR-035).
 - Forgejo compares are paths-only (no line data): presence works, patch
   coverage degrades. Instances older than the compare API answer 404 and
   fall back to coverage alone.

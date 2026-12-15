@@ -10,8 +10,11 @@ for what landed and what is still open. Status verified 2026-11-09:
 
 - **Implemented:** bulk enablement with a dry-run preview; it is not remaining
   work.
-- **Blocked prerequisite:** approval of the OpenGrep ruleset licence; the
-  catalog's `license-review-pending` state prevents treating it as ready.
+- **Distribution decision (2026-12-15).** Hibou does not embed or distribute
+  [OpenGrep community rules](../LICENSING-NOTES-public.md#4-rule-sets).
+  The catalog marks them `customer-supplied`, so plans cannot select them.
+  Customers may compile their own Fouine `.rpack` where their licence permits.
+  This decision concerns the rule set independently of the OpenGrep engine.
 - **Deferred:** managed isolated runners and the broader incremental
   execution work of ADR-036. The CI-first implementation is not waiting for
   server-managed runners to be usable.

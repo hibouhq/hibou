@@ -31,6 +31,8 @@ const (
 const (
 	RulesetApproved             = "approved"
 	RulesetLicenseReviewPending = "license-review-pending"
+	// Customer-supplied rules stay outside Hibou distributions (ADR-035).
+	RulesetCustomerSupplied = "customer-supplied"
 )
 
 // Distribution kinds.
@@ -196,7 +198,9 @@ func (c *Catalog) Validate() error {
 			return fmt.Errorf("ruleset id %q is invalid or duplicated", ruleset.ID)
 		}
 		rulesets[ruleset.ID] = true
-		if ruleset.Status != RulesetApproved && ruleset.Status != RulesetLicenseReviewPending {
+		switch ruleset.Status {
+		case RulesetApproved, RulesetLicenseReviewPending, RulesetCustomerSupplied:
+		default:
 			return fmt.Errorf("ruleset %s: unknown status %q", ruleset.ID, ruleset.Status)
 		}
 	}

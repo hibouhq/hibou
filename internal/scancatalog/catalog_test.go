@@ -32,8 +32,9 @@ func TestEmbeddedCatalogIsValid(t *testing.T) {
 		t.Fatalf("producers sharing a driver name = %d", len(got))
 	}
 	ruleset, ok := catalog.Ruleset("opengrep-rules")
-	if !ok || ruleset.Selectable() {
-		t.Fatalf("ruleset under license review must not be selectable: %+v", ruleset)
+	// ADR-035 excludes the community rules from Hibou distributions.
+	if !ok || ruleset.Status != RulesetCustomerSupplied || ruleset.Selectable() {
+		t.Fatalf("opengrep-rules must remain customer-supplied and unselectable: %+v", ruleset)
 	}
 	binary, ok := opengrep.BinaryFor("linux", "amd64", "")
 	if !ok || binary.Libc != "glibc" {

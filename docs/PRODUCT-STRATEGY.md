@@ -39,8 +39,7 @@ research caveats.
   generic OIDC/SAML/SCIM); GitHub Actions CI still skips PostgreSQL-backed
   Go integration tests (run locally via `docker compose`, not in CI); ad-hoc
   advisory rescans still run in in-process goroutines rather than a durable
-  worker queue; `hibou scan`'s OpenGrep catalog ruleset awaits licence review
-  and catalog-ruleset fetching is unimplemented; silent advisory-matching gaps
+  worker queue; silent advisory-matching gaps
   (e.g., Wolfi/Chainguard); incomplete CRA Phase 2 release documentation; and
   `deps.dev` enrichments cannot be mirrored offline.
 - **Strategic reality on timing:** CRA Article 14 reporting (in force since
@@ -65,7 +64,7 @@ for real European/self-hosted software vendors.
 | 1.1 | Generic OIDC with group-to-role mapping (defer SAML/SCIM to 4.1) | ADR-041; login through standard enterprise/self-hosted IdPs (Keycloak, Entra ID, Okta, Authentik) with group-to-role mapping without weakening forge authorization |
 | 1.2 | Credible 1.0 operational bar | Run DB-backed Go integration tests in CI; move ad-hoc advisory rescans onto a durable worker queue; enforce docs-vs-code parity (`README.md`, `COMPARISON.md`, docs site); publish 1.0 schema/upgrade stability terms alongside existing `SECURITY.md` and signed releases (ADR-011); document the "Hibou + self-hosted Renovate + your scanners" quickstart |
 | 1.3 | No silent advisory-matching gaps | ADR-034; every unmatched component carries a visible "not checked" reason rather than a clean verdict, closing the Wolfi/Chainguard gap below |
-| 1.4 | Clean `hibou scan` SAST story for 1.0 | ADR-035; resolve the OpenGrep unapproved-ruleset limbo rather than shipping a half-wired default — either keep `hibou scan` focused on clean-licensed language-native adapters (SpotBugs, `gosec`, etc.) + bring-your-own SARIF, or adopt an OSI-licensed multi-language engine once mature (tracking MIT-licensed candidates such as Sighthound in [SAST-SCANNERS.md](./SAST-SCANNERS.md)) |
+| 1.4 | Clarify scanner setup for 1.0 | ADR-035 keeps OpenGrep community rules out of Hibou distributions. Document customer-supplied rules, optional customer-built Fouine packs and SARIF imports. |
 
 **Concrete matching gap to investigate:** the supplied Chainguard research
 identifies missing Wolfi/Chainguard mappings in `internal/distro`,

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "2026-10-10.1",
+  "revision": "2026-12-15.1",
   "scanners": [
     {
       "id": "hibou-deps",
@@ -516,9 +516,9 @@
       "name": "OpenGrep community rules",
       "source": "https://github.com/opengrep/opengrep-rules",
       "revision": "f1d2b562b414783763fd02a6ed2736eaed622efa",
-      "license": "NOASSERTION",
-      "status": "license-review-pending",
-      "notes": "GitHub reports no license (NOASSERTION). Not selectable by plans until an operator approves it after a license review."
+      "license": "LGPL-2.1 with Commons Clause 1.0",
+      "status": "customer-supplied",
+      "notes": "Hibou does not bundle or distribute these rules. Customers may compile their own Fouine .rpack where permitted by the rules license."
     }
   ]
 }

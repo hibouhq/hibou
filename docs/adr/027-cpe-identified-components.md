@@ -25,8 +25,8 @@ package manager installed. It is structurally blind to everything else.
 ### The reproducible case
 
 The `images/tomcat` fixture in `hibou-sample-project` pins Tomcat 11.0.22. That
-image reads **clean** in Hibou and in Trivy — and in every other purl-based
-scanner — while five CRITICAL/HIGH CVEs apply to it. Verified 2026-08-24 against
+image reads **clean** in Hibou and in Trivy, as it will in any scanner that
+matches on package coordinates alone, while five CRITICAL/HIGH CVEs apply to it. Verified 2026-08-24 against
 the live public records:
 
 | Source | Coordinates for CVE-2026-59084 (and -53404, -53434, -55276, -59083) |
@@ -49,26 +49,51 @@ outside a package manager (app servers, web servers, language runtimes, vendored
 binaries) combined with any CNA that publishes product names rather than package
 coordinates. CPE-based scanners report this class of finding; we do not.
 
-### Where every scanner lands on that same image
+### Where open-source scanners land on that same image
 
-The same matrix is maintained beside the fixture in
-`hibou-sample-project/SECURITY-FIXTURES.md`, so a comparison run can be checked
-against it without re-deriving any of this. Verified 2026-08-24.
+> **Correction, 2026-12-15.** An earlier version of this section put Snyk,
+> Dependabot, Wiz and unnamed CPE-based scanners in the same table as the
+> open-source tools, and said that every row except Wiz had been run locally.
+> We did not run Snyk, Dependabot or Wiz for this comparison. We withdrew
+> the unsupported results. The second table describes these tools solely
+> from their public documentation.
 
-| Tool | Result on 11.0.22 | Why |
+The first table lists reported local results and marks Hibou's proposed
+behaviour as an expectation. The second draws on NVD and vendor documentation.
+No result of a commercial scanner is reported in this ADR.
+
+#### Run on the test image
+
+| Tool | Result on 11.0.22 | How it was run | Why |
+|---|---|---|---|
+| **Hibou today** | none | not recorded | purl-only matching; the GHSA/OSV entries carry no coordinates |
+| **Hibou after this ADR** | **all five** (expected, not run) | not run: the lane does not exist yet | CPE fallback lane (§6) against an NVD provider (§4) |
+| **Trivy** | none | `trivy image --scanners vuln`; version not recorded | purl-only; its Java DB is GHSA-derived |
+| **Dependency-Track** | none *from a Trivy or Syft CycloneDX SBOM* | not recorded | its internal analyzer **does** match CPEs against a mirrored NVD, but ["matching against data from the NVD requires components to have a valid CPE"](https://dependencytrack.github.io/docs/next/reference/analyzers/) and DT will not infer one from a purl. Hand-add `cpe:2.3:a:apache:tomcat:11.0.22` and it reports all five |
+| **Grype** | none *by default*; reports if CPE matching is re-enabled for Java | not recorded | consumes Syft's CPE *candidate set*, which contains the matching `apache:tomcat` — but `match.java.using-cpes` defaults to **false**, so the candidate is never used |
+
+These open-source tools were reported as run locally on 2026-08-24. The
+commands, versions and outputs were not kept, and neither the Tomcat fixture
+nor this matrix is in the published `hibou-sample-project`. Rerun a row before
+relying on it, and record the command and version here when you do.
+
+#### From public data, not run
+
+| Method | What the public data says | Source |
 |---|---|---|
-| **Hibou today** | none | purl-only matching; the GHSA/OSV entries carry no coordinates |
-| **Hibou after this ADR** | **all five** | CPE fallback lane (§6) against an NVD provider (§4) |
-| **Trivy** (`image --scanners vuln`) | none | purl-only; its Java DB is GHSA-derived |
-| **Dependency-Track** | none *from a Trivy or Syft CycloneDX SBOM* | its internal analyzer **does** match CPEs against a mirrored NVD, but ["matching against data from the NVD requires components to have a valid CPE"](https://dependencytrack.github.io/docs/next/reference/analyzers/) and DT will not infer one from a purl. Hand-add `cpe:2.3:a:apache:tomcat:11.0.22` and it reports all five |
-| **Grype** | none *by default*; reports if CPE matching is re-enabled for Java | consumes Syft's CPE *candidate set*, which contains the matching `apache:tomcat` — but `match.java.using-cpes` defaults to **false**, so the candidate is never used |
-| **Snyk / Dependabot** | none | purl-only |
-| **Wiz** | **all five** — *reported, not reproduced here* | agentless disk/layer inventory feeding an NVD-backed catalog: it fingerprints Tomcat from the image filesystem rather than a manifest, then matches `cpe:2.3:a:apache:tomcat`. The only row in this table not run locally — we have no Wiz access, so treat it as the motivating report rather than a measurement |
-| **Other CPE-based scanners** (NVD-backed CSPM/agentless) | **all five** | same mechanism: `cpe:2.3:a:apache:tomcat`, `versionEndIncluding 11.0.23`, straight from NVD |
+| **CPE-based matching against NVD** | NVD lists all five CVEs under `cpe:2.3:a:apache:tomcat` with `versionStartIncluding 11.0.0` and `versionEndIncluding 11.0.23`, so a matcher that identifies Tomcat 11.0.22 by that CPE finds them | NVD: [CVE-2026-59084](https://nvd.nist.gov/vuln/detail/CVE-2026-59084), [CVE-2026-53404](https://nvd.nist.gov/vuln/detail/CVE-2026-53404), [CVE-2026-53434](https://nvd.nist.gov/vuln/detail/CVE-2026-53434), [CVE-2026-55276](https://nvd.nist.gov/vuln/detail/CVE-2026-55276), [CVE-2026-59083](https://nvd.nist.gov/vuln/detail/CVE-2026-59083) (records read 2026-08-24) |
+| **Snyk Container** | The CLI checks application dependencies in container images by default since version 1.1090.0. The documentation does not say how it identifies this Tomcat installation. | [Snyk Container CLI reference](https://docs.snyk.io/developer-tools/snyk-cli/commands/container-test) |
+| **Dependabot alerts** | GitHub checks the repository's dependency graph against GitHub-reviewed advisories. The unreviewed advisory described above could not trigger an alert in that state. | [GitHub Docs, Dependabot alerts](https://docs.github.com/en/code-security/concepts/supply-chain-security/dependabot-alerts#limitations) |
+| **Wiz** | Wiz describes an agentless SBOM that inventories packages, libraries and nested dependencies. This source does not establish whether Wiz assigns a CPE to Tomcat in this image. | [Wiz, agentless SBOM coverage](https://www.wiz.io/blog/enable-secure-cloud-development-with-agility) |
 
-Every row except Wiz was run against our test image locally (in hibou-sample-project); the Wiz row is the
-report that prompted the ADR, kept in the table because it is the behaviour we
-are trying to reach, and marked so nobody mistakes it for a measurement.
+The first row describes the CPE matching behaviour this ADR sets out to reach.
+
+**Dependabot alerts** appear here because we have no recorded run for this
+comparison. Our [licensing review](../LICENSING-NOTES-public.md#2-commercial-products-what-the-agreements-say)
+found no explicit ban on benchmarking Dependabot or publishing results in
+GitHub’s public terms. Under GitHub’s [competitive benchmarking clause](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#competitive-benchmarking),
+competitors who use the service must waive any restrictions in their own terms
+on GitHub’s competitive use and benchmarking of their competing product.
 
 Two rows carry the decision. **Dependency-Track** is the near-miss: it has the
 advisory half of this ADR already — NVD mirror plus CPE matching — and still

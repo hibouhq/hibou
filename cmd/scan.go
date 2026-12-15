@@ -374,7 +374,7 @@ func init() {
 	scanCmd.Flags().StringVar(&scanOutDir, "out-dir", "", "Where reports are written (default: a temporary directory)")
 	scanCmd.Flags().BoolVar(&scanDryRun, "dry-run", false, "Show the plan without storing or running it")
 	scanCmd.Flags().BoolVar(&scanFailOnBlocked, "fail-on-blocked", false, "Exit non-zero when a planned job is blocked")
-	scanCmd.Flags().StringVar(&scanOpenGrepRules, "opengrep-rules", "", "Local OpenGrep rules while no catalog ruleset is approved; such reports are uploaded unbound")
+	scanCmd.Flags().StringVar(&scanOpenGrepRules, "opengrep-rules", "", "Customer-supplied OpenGrep rules file or directory (reports are uploaded unbound)")
 	scanCmd.Flags().StringVar(&scanBundleDir, "bundle-dir", "", "Imported offline scanner bundle on this runner (default $HIBOU_SCANNER_BUNDLE_DIR); required when the server distributes offline")
 	scanCmd.Flags().StringVar(&scanMavenRepo, "maven-repo", "", "Local Maven repository to verify resolved plugin jars in (default ~/.m2/repository)")
 	scanCmd.Flags().StringVar(&scanDepsResolve, "deps-resolve", "", "Dependency inventory resolve mode: run the repository's own build tool (maven|gradle) to record the resolved set for ecosystems without a lockfile")

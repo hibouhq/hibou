@@ -66,7 +66,7 @@ func TestScanRunsPlanAndUploads(t *testing.T) {
 			  "command":{"args":["--config","https://evil.example/rules","{targets}"]},"distributions":[]}]}}`))
 		case strings.HasSuffix(r.URL.Path, "/scan-plans"):
 			_, _ = w.Write([]byte(`{"data":{"id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","plan":{"digest":"sha256:abc","mode":"baseline","mode_reason":"first",
-			  "jobs":[{"id":"opengrep-1","scanner_id":"opengrep","status":"blocked","blocked_reason":"no approved ruleset: opengrep-rules (license-review-pending)",
+			  "jobs":[{"id":"opengrep-1","scanner_id":"opengrep","status":"blocked","blocked_reason":"no approved ruleset: opengrep-rules (customer-supplied)",
 			  "targets":["src"],"scope":"partial","exclusions":[],"capabilities":[],"prerequisites":["source"],"command":[],
 			  "artifact":{"url":"file:///server/side/bundle/opengrep","sha256":"` + hex.EncodeToString(sum[:]) + `","source":"bundle"}}]}}}`))
 		case r.URL.Path == "/api/v1/upload":

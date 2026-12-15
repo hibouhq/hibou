@@ -39,9 +39,8 @@ type Environment struct {
 	SourceRoot string
 	OutDir     string
 	Fetcher    *Fetcher
-	// OpenGrepRules is an operator-supplied local rules file or directory,
-	// used while no catalog ruleset is approved. Runs with it are not bound
-	// to the plan.
+	// OpenGrepRules is a customer-supplied local rules file or directory.
+	// Reports using these rules are not bound to the plan.
 	OpenGrepRules string
 	// MavenRepository is the local Maven repository the build resolves into
 	// (default ~/.m2/repository), checked against the catalog digests.

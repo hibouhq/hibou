@@ -1,5 +1,7 @@
 # Hibou vs. the field
 
+No proprietary scanner was benchmarked for this page; it compares documented features and public prices. [Licensing notes](LICENSING-NOTES-public.md)
+
 An honest comparison of Hibou against the tools an organization would
 realistically consider instead: SonarQube, GitHub Advanced Security, GitLab
 Ultimate, Snyk, Veracode, OWASP Dependency-Track, DefectDojo, Wiz, Datadog, and

@@ -33,6 +33,10 @@ Fouine stores `UnitPack` and `SummaryPack` artifacts in a `blake3` Merkle packfi
 
 ## Signed `.rpack` Rule Bundles
 
+Hibou does not include or distribute the OpenGrep community rules.
+Customers may compile those rules into their own Fouine `.rpack` where
+the [rules licence](https://github.com/opengrep/opengrep-rules/blob/f1d2b562b414783763fd02a6ed2736eaed622efa/LICENSE) permits.
+
 Fouine embeds its default rule packs (`160` SAST/IaC/Meta + `602` secret detectors + `9` `TaintModelPack`s) directly into the release binary, while supporting external Ed25519-signed `.rpack` rule bundles so organizations can update detectors without waiting for an engine release—or mirror signed packs into air-gapped environments.
 
 ## IDE Extensions: Local & Connected Modes

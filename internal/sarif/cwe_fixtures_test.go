@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// Real scanner outputs (trimmed, paths scrubbed) for each CWE convention
-// observed in ADR-037's survey. Expectations are read off the raw SARIF, not
-// off the parser: a regression in either taxonomy or tag handling breaks one.
+// Trimmed captures and synthetic examples cover ADR-037's CWE conventions.
+// See testdata/README.md for provenance. Expected values come from the
+// fixture fields independently of the parser.
 func TestExtractCWEsFromScannerFixtures(t *testing.T) {
 	cases := map[string]map[string][]int{
 		// Taxonomy, kinds superset, inline taxonomy.

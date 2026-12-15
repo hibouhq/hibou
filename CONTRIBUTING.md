@@ -228,6 +228,22 @@ cd site && npx vitest run  # Frontend tests only
 
 Go integration tests (for example, store tests) require a running PostgreSQL instance. The devcontainer plus `docker compose up -d` provides this automatically.
 
+Before comparing scanners, read [Hibou’s licensing notes](docs/LICENSING-NOTES-public.md).
+
+### Scanner benchmarks
+
+Before running a comparison, check the terms for the exact tool, edition,
+rules and dataset. If permission is unclear, obtain written approval first.
+Check publication and redistribution rights separately.
+
+- Use public test suites or original fixtures with documented expected outcomes.
+- Keep commercial scanner results, rankings, screenshots and reports out of
+  issues, pull requests and the repository. Do not send that output to AI
+  models or use it to create or tune rules, tests or fixtures.
+- For permitted open-source comparisons, include the tool and rule versions,
+  dataset revision, configuration, hardware, repeat count and limitations.
+  Link to upstream materials and include only files you may redistribute.
+
 ## Commit Guidelines
 
 - Use clear, descriptive commit messages

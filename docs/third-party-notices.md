@@ -33,6 +33,21 @@ lists are not fetched. A private registry does **not** make a package first-part
 `dependencies.private_namespaces` is deliberately not an attribution exclusion.
 Use explicit, justified `notices.exclude` entries for your own code.
 
+## Bundled binaries
+
+The Go and npm inventories do not include executables downloaded by the
+Dockerfile. Keep the [manual notices](../NOTICES.manual.md#bundled-binaries)
+aligned with the image. For each Kingfisher version change, copy the tagged
+`LICENSE` and `NOTICE`, review the upstream dependency notices, then run
+`make notices` and `make check-notices`.
+
+**TODO for the first digest-pinned Fouine release.** Before shipping with
+`INCLUDE_FOUINE=true`, add the release notices to the same section. Verify
+the engine (MPL-2.0), source availability, the rule pack
+(`Apache-2.0 AND MIT`) and detector attributions for Kingfisher (Apache-2.0),
+Betterleaks (MIT) and OSV-SCALIBR (Apache-2.0 including its BSD and MIT files).
+Regenerate and check the distributed notices with those files in place.
+
 ## Evidence and gaps
 
 Sources are the package's original LICENSE/COPYING/copyright and NOTICE files:

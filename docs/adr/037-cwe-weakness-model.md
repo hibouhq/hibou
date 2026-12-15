@@ -188,15 +188,15 @@ New types in `internal/sarif/types.go`: `Run.Taxonomies []ToolComponent`,
 `ReportingDescriptorReference`, `ToolComponentReference` and
 `ReportingDescriptorRelationship`. `RuleDescriptor.CWEs` becomes `[]int`.
 
-**Fixtures.** One real SARIF output per convention and per quirk is committed
-under `internal/sarif/testdata/` and asserted with exact CWE sets:
+**Fixtures.** The [SARIF fixtures](../../internal/sarif/testdata/README.md) cover each convention with exact CWE assertions.
+
 - gosec and ZAP (`superset`)
 - KICS (no `kinds`, two taxonomies, duplicate taxa)
 - Flawfinder (prefixed IDs, `incomparable`, external taxonomy)
 - CodeQL (padded, multi-CWE tags)
-- semgrep (titled tags)
+- Semgrep (synthetic titled tags)
 - bandit (`external/cwe`)
-- Brakeman (no CWE)
+- Brakeman (synthetic example without CWE)
 
 Plus one synthetic file for `result.taxa` and rules in `extensions`, which no
 tested tool produces. Fixtures are trimmed to a few rules and results, with

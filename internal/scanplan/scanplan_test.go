@@ -45,8 +45,8 @@ func TestBuildPlan(t *testing.T) {
 		t.Fatal("pre-releases are opt-in, not default")
 	}
 	opengrep, ok := jobFor(plan, "opengrep")
-	if !ok || opengrep.Status != JobBlocked || !strings.Contains(opengrep.BlockedReason, "no approved ruleset") {
-		t.Fatalf("opengrep must be blocked on its unreviewed ruleset: %+v", opengrep)
+	if !ok || opengrep.Status != JobBlocked || opengrep.BlockedReason != "no approved ruleset: opengrep-rules (customer-supplied)" {
+		t.Fatalf("opengrep must remain blocked without customer-supplied rules: %+v", opengrep)
 	}
 	if opengrep.Artifact == nil || opengrep.Artifact.Source != "upstream" {
 		t.Fatalf("the artifact still resolves: %+v", opengrep.Artifact)
