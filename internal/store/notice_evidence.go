@@ -103,10 +103,14 @@ func (q *Queries) ListNoticeEvidence(ctx context.Context, orgID, snapshotID uuid
 		  CASE WHEN cardinality(a.licenses)=0 THEN r.evidence->'archive_declarations' END, COALESCE(r.evidence->>'classifier','')
 		FROM bindings a
 		JOIN components c ON c.id=a.component_id
-		LEFT JOIN license_resolutions r ON r.repo_id=a.repo_id AND r.component_id=a.component_id
-		  AND r.binding_digest=a.binding_digest AND r.expires_at>now()
-		  AND r.evidence->>'reason' IS DISTINCT FROM 'integrity_mismatch'
-		  AND jsonb_typeof(r.evidence->'files')='array'
+		LEFT JOIN license_resolutions live ON live.repo_id=a.repo_id AND live.component_id=a.component_id
+		  AND live.binding_digest=a.binding_digest AND live.expires_at>now()
+		LEFT JOIN active_offline_license_files offline ON offline.snapshot_id=$2
+		  AND offline.component_id=a.component_id AND offline.binding_digest=a.binding_digest
+		CROSS JOIN LATERAL (SELECT CASE
+		  WHEN live.evidence->>'reason'='integrity_mismatch' THEN NULL
+		  WHEN live.evidence ? 'files' THEN live.evidence
+		  ELSE offline.evidence END AS evidence) r
 		ORDER BY c.purl,a.component_id`, orgID, snapshotID, pq.Array(shipped))
 	if err != nil {
 		return nil, err

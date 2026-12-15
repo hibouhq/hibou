@@ -17,6 +17,7 @@ import (
 
 	"github.com/hibouhq/hibou/internal/depinventory"
 	"github.com/hibouhq/hibou/internal/notices"
+	"github.com/hibouhq/hibou/internal/publicsnapshot"
 	"github.com/hibouhq/hibou/internal/repoconfig"
 	"github.com/hibouhq/hibou/internal/shipped"
 )
@@ -24,6 +25,8 @@ import (
 // ---- hibou deps notices (ADR-051 §6) ----
 
 var (
+	noticesSnapshot     string
+	noticesTrustKey     string
 	noticesWrite        string
 	noticesCheck        string
 	noticesFormat       string
@@ -89,6 +92,9 @@ func init() {
 	depsNoticesCmd.Flags().StringVar(&noticesCargoHome, "cargo-home", "", "Cargo home (default CARGO_HOME, else ~/.cargo)")
 	depsNoticesCmd.Flags().StringArrayVar(&noticesSitePackages, "site-packages", nil, "Python site-packages directory (repeatable; default VIRTUAL_ENV and ./.venv)")
 	depsNoticesCmd.Flags().StringArrayVar(&noticesExclude, "exclude", nil, "Path globs not inventoried (repeatable), e.g. examples/**")
+	depsNoticesCmd.Flags().StringVar(&noticesSnapshot, "snapshot-file", "", "Signed public evidence for exact artifact matches")
+	depsNoticesCmd.Flags().StringVar(&noticesTrustKey, "trust-key", "", "Trusted snapshot signer public key (PEM)")
+	depsNoticesCmd.MarkFlagsRequiredTogether("snapshot-file", "trust-key")
 	depsCmd.AddCommand(depsNoticesCmd)
 }
 
@@ -175,6 +181,17 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 		SitePackages: noticesSitePackages,
 		CargoHome:    noticesCargoHome,
 	}))
+	if noticesSnapshot != "" || noticesTrustKey != "" {
+		m, err := publicsnapshot.Load(noticesSnapshot, noticesTrustKey)
+		if err != nil {
+			return exitError{2, err}
+		}
+		var private []string
+		if cfg.Dependencies != nil {
+			private = cfg.Dependencies.PrivateNamespaces
+		}
+		m.Fill(all, components, private, evidence)
+	}
 	out, err := notices.BuildContext(ctx, notices.Input{
 		Draft:      noticesDraft,
 		Components: components,

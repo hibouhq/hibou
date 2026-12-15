@@ -117,6 +117,74 @@ the document or see remaining gaps. GET itself never starts a download
 from a registry. Missing routes, unapproved identities, mismatched hashes
 and packages without usable texts can leave gaps.
 
+### Transfer public evidence to an offline installation
+
+Use this optional path when the disconnected installation has its own
+inventory of the same artifacts. Ordinary recovery and local package caches
+work without signing keys. The operator commands use `HIBOU_DATABASE_URL`
+and require migration 106 on both installations. Run them with the same
+private namespace configuration as the server.
+
+**On the connected side**, let prefetch finish first. Set `SOURCE_ID` to
+the inventory snapshot UUID. Use an existing Ed25519 PKCS#8 signing key or
+generate a key pair once in a protected directory outside the repository.
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out signer.pem
+openssl pkey -in signer.pem -pubout -out trusted.pem
+```
+
+Only approve export if the public dependency list and archive texts can
+be shared with the recipient. Even a list of public packages can reveal
+information about a project. No command publishes or uploads the file.
+
+```sh
+hibou snapshot export --inventory "$SOURCE_ID" --approve-public \
+  --sign-key signer.pem --out public.json
+```
+
+Keep `signer.pem` on the signing machine. Provision `trusted.pem` independently
+to the recipient so the file being verified cannot choose its own signer.
+Transfer `public.json` through your usual offline channel.
+
+**On the offline side**, verification needs no database. For server import,
+set `HIBOU_DATABASE_URL` to the destination and `TARGET_ID` to its inventory
+snapshot UUID. The source and target UUIDs can differ.
+
+```sh
+hibou snapshot verify public.json --trust-key trusted.pem
+hibou snapshot import public.json --trust-key trusted.pem --inventory "$TARGET_ID"
+```
+
+Import replaces the previous activation for that inventory in one transaction.
+A valid partial file replaces the entire previous import. An invalid, older,
+expired or completely unrelated file leaves it intact. Stored local files
+take precedence and an integrity mismatch blocks fallback. Import creates
+no lookup approvals. Expiry stops new reads from using the evidence. To
+remove an activation immediately, run
+`hibou snapshot revoke --inventory "$TARGET_ID"`. This removes the local
+activation only. Retire the trust key separately if necessary.
+
+For **local CLI use**, skip database import. From the project directory run
+
+```sh
+hibou deps notices . --snapshot-file /media/public.json \
+  --trust-key /etc/hibou/trusted.pem --write THIRD_PARTY_NOTICES.md
+```
+
+The same flags work with `--check`. The CLI keeps existing local files.
+A matching name and version alone cannot establish artifact identity.
+
+**Coverage.** Version 1 exports archive files and normalized declarations
+for npm, Cargo, Maven, NuGet, PyPI and RubyGems with current public checksum
+matches. The signed `unresolved` list names eligible public artifacts missing
+files. Private and unverified identities, lookup grants, Go archives and Git
+sources stay outside this transfer. The signed file is valid for seven days
+by default, capped by the earliest source expiry. `--valid-for` accepts up to
+720 hours. Limits are 20,000 identities, 32 MiB for the signed predicate
+and 64 MiB of expanded evidence per inventory.
+
 ## Licence precedence
 
 Both follow ADR-064 §3:

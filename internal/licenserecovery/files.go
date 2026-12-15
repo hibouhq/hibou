@@ -188,3 +188,9 @@ func licenseReference(raw []string) string {
 	}
 	return ""
 }
+
+// ClassifyArchive reconstructs the live decision from verified snapshot
+// inputs. Never trust a supplied classifier version or derived license IDs.
+func ClassifyArchive(origin, integrity string, declared []string, files map[string][]byte) Result {
+	return withPackageFiles(Result{Provider: origin, Licenses: declared, Evidence: map[string]any{"origin": origin, "integrity": integrity}}, files, "")
+}

@@ -257,3 +257,27 @@ func decodeBase64(value string) ([]byte, error) {
 	}
 	return base64.RawURLEncoding.DecodeString(value)
 }
+
+// SignStatement signs a DSSE statement with an operator-held PKCS#8 key.
+// Verification uses the same PAE encoding as SBOM attestations.
+func SignStatement(statement Statement, keyPEM []byte) ([]byte, error) {
+	block, _ := pem.Decode(keyPEM)
+	if block == nil || block.Type != "PRIVATE KEY" {
+		return nil, errors.New("expected a PKCS#8 private key")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	key, ok := parsed.(ed25519.PrivateKey)
+	if !ok {
+		return nil, errors.New("expected an Ed25519 signing key")
+	}
+	payload, err := json.Marshal(statement)
+	if err != nil {
+		return nil, err
+	}
+	const kind = "application/vnd.in-toto+json"
+	sig := ed25519.Sign(key, pae(kind, payload))
+	return json.Marshal(Envelope{PayloadType: kind, Payload: base64.StdEncoding.EncodeToString(payload), Signatures: []Signature{{Sig: base64.StdEncoding.EncodeToString(sig)}}})
+}

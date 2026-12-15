@@ -68,6 +68,23 @@ To keep infrastructure cost **$0** while serving *N* instances:
     - **`ecosyste.ms` metadata:** Redistributable under **CC BY-SA 4.0** (requires any combined/derived snapshot feed embedding it to carry ShareAlike, or keep it in a separate bundle).
   - **Never redistributable:** Proprietary commercial feeds (Socket.dev, Snyk Advisor) — prohibited by commercial TOS and must remain direct BYO-key per-instance lookups only.
 
+#### Operator transfer for a selected inventory
+
+The first implementation uses the existing DSSE and in-toto attestation
+support. A signed `https://hibou.dev/public-snapshot/v1` predicate carries
+a snapshot UUID, generation and expiry times, transformation description,
+typed datasets and unresolved public identities. The statement binds the
+predicate bytes to a SHA-256 subject. Trust comes from an independently
+provisioned public key. Version 1 supports the `licenses` dataset. It
+rejects unknown dataset types and never imports lookup permissions.
+
+This transfer is scoped to the destination inventory. The operator approves
+distribution separately from public identity verification. Only artifact
+texts and normalized archive declarations are shared. Source attribution
+uses the registry, versioned PURL and integrity digest. A local classifier
+reconstructs derived decisions. The shared public hub remains future work.
+See [offline transfer](../third-party-notices.md#transfer-public-evidence-to-an-offline-installation).
+
 ## Baseline and candidate source profiles
 
 ### 0. Baseline: OpenSSF Scorecard (implemented in ADR-059)

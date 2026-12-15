@@ -1140,6 +1140,14 @@ type ActiveLicenseAssertion struct {
 	Binding       json.RawMessage `json:"binding"`
 }
 
+type ActiveOfflineLicenseFile struct {
+	SnapshotID    uuid.UUID       `json:"snapshot_id"`
+	ComponentID   uuid.UUID       `json:"component_id"`
+	BindingDigest []byte          `json:"binding_digest"`
+	Licenses      []string        `json:"licenses"`
+	Evidence      json.RawMessage `json:"evidence"`
+}
+
 type Advisory struct {
 	ID          uuid.UUID       `json:"id"`
 	CanonicalID string          `json:"canonical_id"`
@@ -2246,6 +2254,14 @@ type NotificationRule struct {
 	UpdatedAt         time.Time                   `json:"updated_at"`
 }
 
+type OfflineLicenseFile struct {
+	SnapshotID    uuid.UUID       `json:"snapshot_id"`
+	ComponentID   uuid.UUID       `json:"component_id"`
+	BindingDigest []byte          `json:"binding_digest"`
+	Licenses      []string        `json:"licenses"`
+	Evidence      json.RawMessage `json:"evidence"`
+}
+
 type OrgAutolink struct {
 	ID           uuid.UUID     `json:"id"`
 	OrgID        uuid.UUID     `json:"org_id"`
@@ -2440,6 +2456,13 @@ type ProjectScorecardHistory struct {
 	ScoredAt    time.Time       `json:"scored_at"`
 	Score       float64         `json:"score"`
 	CheckScores json.RawMessage `json:"check_scores"`
+}
+
+type PublicSnapshotImport struct {
+	SnapshotID  uuid.UUID `json:"snapshot_id"`
+	ManifestID  uuid.UUID `json:"manifest_id"`
+	GeneratedAt time.Time `json:"generated_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
 }
 
 type QualityGate struct {
