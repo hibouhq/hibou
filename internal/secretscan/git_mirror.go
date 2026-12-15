@@ -177,11 +177,12 @@ func withRepoMirror(
 				"-C", mirrorDir, "fetch", "--prune", "origin",
 				"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*",
 			).CombinedOutput()
-			if fetchErr == nil {
+			switch {
+			case fetchErr == nil:
 				needClone = false
-			} else if ctx.Err() != nil {
+			case ctx.Err() != nil:
 				return fmt.Errorf("fetch mirror: %w: %s", fetchErr, scrubSecrets(string(out), authToken))
-			} else {
+			default:
 				_ = os.RemoveAll(mirrorDir)
 			}
 		}

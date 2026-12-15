@@ -92,7 +92,7 @@ func TestGitLabPRReportingReads(t *testing.T) {
 			branches++
 			fmt.Fprint(w, `{"name":"main","commit":{"id":"target"}}`)
 		default:
-			http.Error(w, "unexpected request", 400)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
 		}
 	}))
 	defer server.Close()

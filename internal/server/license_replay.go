@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/hibouhq/hibou/internal/licenserecovery"
 	"github.com/hibouhq/hibou/internal/licenseresolve"
 	"github.com/hibouhq/hibou/internal/sbom"

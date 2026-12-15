@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
+
 	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/licenseresolve"
-	"github.com/lib/pq"
 )
 
 type LicenseApproval struct {
@@ -97,7 +98,7 @@ func (q *Queries) SetLicenseApprovals(ctx context.Context, org uuid.UUID, items 
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	const selection = `WITH selected AS (
  SELECT repo_id,component_id,decode(digest,'base64') AS binding_digest,purl,binding
  FROM jsonb_to_recordset($2::jsonb) AS x(repo_id uuid,component_id uuid,digest text,purl text,binding jsonb)

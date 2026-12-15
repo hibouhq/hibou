@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -219,7 +220,7 @@ func TestGateReportUTF8Budget(t *testing.T) {
 		g.Reasons[i] = huge
 		d.New[i].Type = "malware"
 		d.New[i].Title = huge
-		d.NotRechecked = append(d.NotRechecked, store.Vulnerability{ScannerName: fmt.Sprint(i) + huge})
+		d.NotRechecked = append(d.NotRechecked, store.Vulnerability{ScannerName: strconv.Itoa(i) + huge})
 	}
 	pub := &GatePublisher{baseURL: "https://example.org/" + strings.Repeat("x", 920)}
 	annotation := &gateContext{orgSlug: "org", snapshot: dbgen.Snapshot{CommitSha: huge, MergeCommitSha: huge, BaseCommitSha: huge}, targetRef: dbgen.Ref{Name: huge}, fouineConfigChanged: true}

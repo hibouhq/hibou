@@ -6,9 +6,10 @@ import (
 	"path"
 	"strings"
 
+	"golang.org/x/mod/module"
+
 	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
-	"golang.org/x/mod/module"
 )
 
 const (
@@ -140,7 +141,7 @@ func isHexDigest(s string, length int) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 			return false
 		}
 	}

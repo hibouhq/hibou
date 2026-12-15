@@ -51,7 +51,7 @@ func (q *Queries) ReplaySourceLicenses(ctx context.Context, r ReplaySource, clai
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var existing sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT src.license_set_id FROM inventory_sources src JOIN snapshots s ON s.id=src.snapshot_id
  LEFT JOIN snapshot_artifacts a ON a.id=src.artifact_id

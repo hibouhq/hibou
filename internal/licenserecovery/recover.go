@@ -18,10 +18,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pelletier/go-toml/v2"
+
 	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/licenseresolve"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
-	"github.com/pelletier/go-toml/v2"
 )
 
 const (

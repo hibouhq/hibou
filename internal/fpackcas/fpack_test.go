@@ -352,3 +352,26 @@ func TestIndependentIndexWriters(t *testing.T) {
 		}
 	})
 }
+
+func TestVerifyPackRejectsOutOfRangeFields(t *testing.T) {
+	original, _ := samplePack(t, false)
+	index := binary.BigEndian.Uint64(original[12:20])
+	for _, tc := range []struct {
+		name   string
+		offset uint64
+	}{
+		{"index", 12},
+		{"frame offset", index + 36},
+		{"frame length", index + 44},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pack := bytes.Clone(original)
+			binary.BigEndian.PutUint64(pack[tc.offset:], ^uint64(0))
+			footer := blake3.Sum256(pack[:len(pack)-footerLen])
+			copy(pack[len(pack)-footerLen:], footer[:])
+			if err := VerifyPack(pack, ""); !errors.Is(err, ErrInvalidPack) {
+				t.Fatalf("got %v, want invalid bounds", err)
+			}
+		})
+	}
+}

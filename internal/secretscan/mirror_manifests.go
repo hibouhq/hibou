@@ -261,7 +261,7 @@ func readMirrorBatch(r *bufio.Reader, root string, entries []treeBlob) error {
 	for _, e := range entries {
 		header, err := r.ReadString('\n')
 		if err != nil {
-			return fmt.Errorf("%w: %v", errUnexpectedBatch, err)
+			return fmt.Errorf("%w: %w", errUnexpectedBatch, err)
 		}
 		fields := strings.Fields(header)
 		if len(fields) != 3 || fields[0] != e.blob || fields[1] != "blob" {
@@ -282,7 +282,7 @@ func readMirrorBatch(r *bufio.Reader, root string, entries []treeBlob) error {
 		_, copyErr := io.CopyN(file, r, size)
 		closeErr := file.Close()
 		if copyErr != nil {
-			return fmt.Errorf("%w: %v", errUnexpectedBatch, copyErr)
+			return fmt.Errorf("%w: %w", errUnexpectedBatch, copyErr)
 		}
 		if closeErr != nil {
 			return closeErr

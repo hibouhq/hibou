@@ -6,8 +6,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/hibouhq/hibou/internal/license"
 	"github.com/lib/pq"
+
+	"github.com/hibouhq/hibou/internal/license"
 )
 
 type LicenseRecoveryCandidate struct {

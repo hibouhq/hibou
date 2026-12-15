@@ -101,7 +101,7 @@ func (s *Store) Get(ctx context.Context, key, expectedDigest string) ([]byte, er
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if res.Err == errCallerGone {
+			if errors.Is(res.Err, errCallerGone) {
 				continue
 			}
 			if res.Err != nil {

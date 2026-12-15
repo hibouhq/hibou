@@ -91,17 +91,16 @@ func VerifyPack(pack []byte, expectedDigestHex string) error {
 	if flags != flagRaw && flags != flagZstd {
 		return fmt.Errorf("%w: unsupported flags %d", ErrInvalidPack, flags)
 	}
-	entryCount := int(binary.BigEndian.Uint32(pack[8:12]))
+	entryCount := binary.BigEndian.Uint32(pack[8:12])
 	if entryCount > MaxEntries {
 		return fmt.Errorf("%w: too many entries (%d)", ErrPackTooLarge, entryCount)
 	}
-	indexOffsetU64 := binary.BigEndian.Uint64(pack[12:20])
-	footerStart := len(pack) - footerLen
+	indexOffset := binary.BigEndian.Uint64(pack[12:20])
+	footerStart := uint64(len(pack)) - footerLen
 	indexLen := uint64(entryCount) * uint64(indexEntryLen)
-	if indexOffsetU64 < headerLen || indexOffsetU64 > uint64(footerStart) || indexLen > uint64(footerStart)-indexOffsetU64 || indexOffsetU64+indexLen != uint64(footerStart) {
+	if indexOffset < headerLen || indexOffset > footerStart || indexLen != footerStart-indexOffset {
 		return fmt.Errorf("%w: invalid index bounds", ErrInvalidPack)
 	}
-	indexOffset := int(indexOffsetU64)
 
 	expectedFooter := blake3.Sum256(pack[:footerStart])
 	if subtle.ConstantTimeCompare(expectedFooter[:], pack[footerStart:]) != 1 {
@@ -109,7 +108,7 @@ func VerifyPack(pack []byte, expectedDigestHex string) error {
 	}
 
 	var prevDigest []byte
-	expectedOffset := headerLen
+	expectedOffset := uint64(headerLen)
 	var decoded []byte
 	var dec *zstd.Decoder
 	if flags == flagZstd {
@@ -121,7 +120,7 @@ func VerifyPack(pack []byte, expectedDigestHex string) error {
 		defer dec.Close()
 	}
 
-	for i := 0; i < entryCount; i++ {
+	for i := range uint64(entryCount) {
 		idxStart := indexOffset + i*indexEntryLen
 		digest := pack[idxStart : idxStart+32]
 		if prevDigest != nil && bytes.Compare(prevDigest, digest) >= 0 {
@@ -135,11 +134,11 @@ func VerifyPack(pack []byte, expectedDigestHex string) error {
 		}
 		offset := binary.BigEndian.Uint64(pack[idxStart+36 : idxStart+44])
 		length := binary.BigEndian.Uint64(pack[idxStart+44 : idxStart+52])
-		if offset != uint64(expectedOffset) || length > uint64(indexOffset)-offset {
+		if offset != expectedOffset || length > indexOffset-offset {
 			return fmt.Errorf("%w: invalid frame offset/length", ErrInvalidPack)
 		}
-		end := int(offset + length)
-		slice := pack[int(offset):end]
+		end := offset + length
+		slice := pack[offset:end]
 
 		var raw []byte
 		if flags == flagRaw {
@@ -152,7 +151,7 @@ func VerifyPack(pack []byte, expectedDigestHex string) error {
 				return fmt.Errorf("%w: uncompressed frame exceeds %d bytes", ErrPackTooLarge, MaxUncompressedFrameBytes)
 			}
 			if err != nil {
-				return fmt.Errorf("%w: %v", ErrDecompressFailed, err)
+				return fmt.Errorf("%w: %w", ErrDecompressFailed, err)
 			}
 			raw = decoded
 		}
@@ -170,7 +169,8 @@ func VerifyPack(pack []byte, expectedDigestHex string) error {
 
 // EncodePack builds a valid canonical FPK1 packfile (for tests and fixtures).
 func EncodePack(entries map[[32]byte][]byte, compress bool) ([]byte, error) {
-	if len(entries) > MaxEntries {
+	count := len(entries)
+	if count > MaxEntries {
 		return nil, ErrPackTooLarge
 	}
 	keys := make([][32]byte, 0, len(entries))
@@ -222,7 +222,7 @@ func EncodePack(entries map[[32]byte][]byte, compress bool) ([]byte, error) {
 	out.WriteString(magic)
 	var hdr [16]byte
 	binary.BigEndian.PutUint32(hdr[0:4], flags)
-	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(keys)))
+	binary.BigEndian.PutUint32(hdr[4:8], uint32(count))
 	binary.BigEndian.PutUint64(hdr[8:16], uint64(frameOffset))
 	out.Write(hdr[:])
 	out.Write(frames.Bytes())

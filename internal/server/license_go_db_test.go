@@ -12,9 +12,10 @@ import (
 
 	"github.com/google/licenseclassifier/v2/assets"
 	"github.com/google/uuid"
+	"golang.org/x/mod/sumdb/dirhash"
+
 	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/store"
-	"golang.org/x/mod/sumdb/dirhash"
 )
 
 func TestLicenseGoProxyApprovals(t *testing.T) {

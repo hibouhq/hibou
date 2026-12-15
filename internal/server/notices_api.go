@@ -43,7 +43,7 @@ func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo
 	if err != nil {
 		return notices.Input{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
 	saved, err := readPersistedRepoConfig(ctx, q, repo.ID)
 	if err != nil {

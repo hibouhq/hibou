@@ -70,7 +70,7 @@ func pushEntry(root *os.Root, name, old, head string) (pushhint.Update, bool) {
 		return u, false
 	}
 	entry, reason, ok := strings.Cut(log[pos+1:], "\t")
-	if !ok || !(reason == "update by push" || reason == "push" || strings.HasPrefix(reason, "push ") || strings.HasPrefix(reason, "update by push ")) {
+	if !ok || (reason != "update by push" && reason != "push" && !strings.HasPrefix(reason, "push ") && !strings.HasPrefix(reason, "update by push ")) {
 		return u, false
 	}
 	fields := strings.Fields(entry)
@@ -248,6 +248,7 @@ func (w *workspace) awaitPushedSnapshot(ctx context.Context, u pushhint.Update) 
 		select {
 		case <-ctx.Done():
 			return
+			// #nosec G404 -- Polling jitter only, no security decision relies on this value.
 		case <-time.After(delay + time.Duration(rand.IntN(500))*time.Millisecond):
 		}
 		w.mu.Lock()

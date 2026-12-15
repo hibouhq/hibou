@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"sort"
 	"strconv"
@@ -818,7 +819,7 @@ func advisoryMarkdownLink(identifier string) string {
 		return "—"
 	}
 	if strings.IndexFunc(identifier, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-'
 	}) >= 0 {
 		return reportCode(identifier)
 	}
@@ -1579,10 +1580,9 @@ func (a *GatePublisherStoreAdapter) GetRepoByID(ctx context.Context, id uuid.UUI
 	}, nil
 }
 
-func (a *GatePublisherStoreAdapter) GetSnapshotByID(ctx context.Context, id uuid.UUID) (dbgen.Snapshot, error) {
-	snapshot, err := a.queries.GetSnapshotByID(ctx, id)
-	if err != nil || snapshot == nil {
-		return dbgen.Snapshot{}, err
+func gateSnapshot(snapshot *store.Snapshot) (dbgen.Snapshot, error) {
+	if snapshot.ReceivedUploads < 0 || snapshot.ReceivedUploads > math.MaxInt32 {
+		return dbgen.Snapshot{}, fmt.Errorf("invalid upload count %d", snapshot.ReceivedUploads)
 	}
 	return dbgen.Snapshot{
 		ID:              snapshot.ID,
@@ -1594,6 +1594,14 @@ func (a *GatePublisherStoreAdapter) GetSnapshotByID(ctx context.Context, id uuid
 		RunAttempt:      stringToNull(snapshot.RunAttempt),
 		CreatedAt:       snapshot.CreatedAt,
 	}, nil
+}
+
+func (a *GatePublisherStoreAdapter) GetSnapshotByID(ctx context.Context, id uuid.UUID) (dbgen.Snapshot, error) {
+	snapshot, err := a.queries.GetSnapshotByID(ctx, id)
+	if err != nil || snapshot == nil {
+		return dbgen.Snapshot{}, err
+	}
+	return gateSnapshot(snapshot)
 }
 
 func (a *GatePublisherStoreAdapter) GetRefByID(ctx context.Context, id uuid.UUID) (dbgen.Ref, error) {
@@ -1637,16 +1645,7 @@ func (a *GatePublisherStoreAdapter) GetLatestSnapshotByRef(ctx context.Context, 
 	if err != nil || snapshot == nil {
 		return dbgen.Snapshot{}, err
 	}
-	return dbgen.Snapshot{
-		ID:              snapshot.ID,
-		RefID:           snapshot.RefID,
-		CommitSha:       snapshot.CommitSHA,
-		Status:          snapshot.Status,
-		ReceivedUploads: int32(snapshot.ReceivedUploads),
-		RunID:           stringToNull(snapshot.RunID),
-		RunAttempt:      stringToNull(snapshot.RunAttempt),
-		CreatedAt:       snapshot.CreatedAt,
-	}, nil
+	return gateSnapshot(snapshot)
 }
 
 func (a *GatePublisherStoreAdapter) GetRepoSASTPolicy(ctx context.Context, repoID uuid.UUID) (store.RepoSASTPolicy, error) {

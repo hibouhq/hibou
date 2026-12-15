@@ -45,6 +45,7 @@ import (
 	scalibrfs "github.com/google/osv-scalibr/fs"
 	"github.com/google/osv-scalibr/plugin"
 	"github.com/google/osv-scalibr/stats"
+
 	"github.com/hibouhq/hibou/internal/license"
 )
 

@@ -128,8 +128,7 @@ func TestRecoverCargoCases(t *testing.T) {
 	})
 
 	var requests []string
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.URL.Path)
 		switch r.URL.Path {
 		case "/index/se/rd/serde":
@@ -306,7 +305,7 @@ func TestVerifiedNPMFileEvidence(t *testing.T) {
 			fmt.Fprintf(w, `{"name":"demo","version":"1","license":"SEE LICENSE IN LICENSE","dist":{"integrity":%q,"tarball":"http://%s/demo.tgz"}}`, sri, r.Host)
 			return
 		}
-		w.Write(data)
+		_, _ = w.Write(data)
 	}))
 	defer srv.Close()
 	r := New(Config{NpmRegistryURL: srv.URL}, nil)

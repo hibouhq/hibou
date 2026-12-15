@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/hibouhq/hibou/internal/store"
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
@@ -91,12 +92,14 @@ func TestGatePublicationReplicas(t *testing.T) {
 		switch {
 		case strings.HasPrefix(path, "/app/"):
 			tokens.ServeHTTP(w, r)
-		case strings.HasSuffix(path, "/check-runs") && r.Method == "GET":
+		case strings.HasSuffix(path, "/check-runs") && r.Method == http.MethodGet:
 			if check == nil {
 				fmt.Fprint(w, `{"check_runs":[]}`)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{check}})
+			if err := json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{check}}); err != nil {
+				t.Error(err)
+			}
 		case strings.Contains(path, "/check-runs"):
 			checks++
 			check = nil
@@ -113,20 +116,22 @@ func TestGatePublicationReplicas(t *testing.T) {
 			check["app"] = map[string]int{"id": 1}
 			if loseResponse {
 				loseResponse = false
-				http.Error(w, "lost", 502)
+				http.Error(w, "lost", http.StatusBadGateway)
 				return
 			}
 			fmt.Fprint(w, `{"id":7}`)
-		case strings.HasSuffix(path, "/comments") && r.Method == "GET":
+		case strings.HasSuffix(path, "/comments") && r.Method == http.MethodGet:
 			if comment == nil {
 				fmt.Fprint(w, "[]")
 				return
 			}
-			json.NewEncoder(w).Encode([]any{comment})
+			if err := json.NewEncoder(w).Encode([]any{comment}); err != nil {
+				t.Error(err)
+			}
 		case strings.Contains(path, "/comments"):
 			comments++
 			if comments == 1 {
-				http.Error(w, "failed", 400)
+				http.Error(w, "failed", http.StatusBadRequest)
 				return
 			}
 			if err := json.NewDecoder(r.Body).Decode(&comment); err != nil {

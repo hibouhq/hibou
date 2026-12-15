@@ -1,3 +1,5 @@
+//go:build unix
+
 package fouinerun
 
 import (
@@ -15,22 +17,6 @@ import (
 )
 
 const maxSARIFOutputBytes = 64 << 20
-
-type RunConfig struct {
-	BinaryPath   string
-	RulePackPath string
-	SourceDir    string
-	CacheDir     string
-	ScratchDir   string
-	Jobs         int
-	MaxMemory    string
-	NoRepoRules  bool
-}
-
-type RunResult struct {
-	SARIF  []byte
-	Stderr string
-}
 
 // Run executes `fouine scan --managed` in a credential-scrubbed, networkless
 // subprocess inside its own process group. On context cancellation or timeout,

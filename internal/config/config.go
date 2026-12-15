@@ -833,7 +833,7 @@ func Load() (Config, error) {
 	}
 	goArchiveDir := strings.TrimSpace(v.GetString("licenses.recovery.go_archive_dir"))
 	if goArchiveDir != "" && !filepath.IsAbs(goArchiveDir) {
-		return Config{}, fmt.Errorf("licenses.recovery.go_archive_dir must be an absolute path")
+		return Config{}, errors.New("licenses.recovery.go_archive_dir must be an absolute path")
 	}
 	npmRegistryURL, err := validateLicenseRecoveryURL("licenses.recovery.npm_registry_url", v.GetString("licenses.recovery.npm_registry_url"))
 	if err != nil {
@@ -1143,7 +1143,7 @@ func validateLicenseRecoveryURL(key, raw string) (string, error) {
 		return "", fmt.Errorf("parsing %s: must be an absolute https URL", key)
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "https" && !(scheme == "http" && isLoopbackBindHost(parsed.Hostname())) {
+	if scheme != "https" && (scheme != "http" || !isLoopbackBindHost(parsed.Hostname())) {
 		return "", fmt.Errorf("parsing %s: scheme must be https (or http for loopback)", key)
 	}
 	return strings.TrimRight(trimmed, "/"), nil

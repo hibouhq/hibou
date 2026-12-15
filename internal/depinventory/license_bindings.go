@@ -10,8 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hibouhq/hibou/internal/license"
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/hibouhq/hibou/internal/license"
 )
 
 type lockIdentity struct{ name, version string }

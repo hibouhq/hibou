@@ -4,6 +4,7 @@ package gitmirror
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,7 +18,17 @@ func (c *Cache) lock(ctx context.Context, name string, exclusive, wait bool) (*o
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(filepath.Join(c.root, "locks", name), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if name != "trim" {
+		if len(name) != 64 {
+			return nil, os.ErrInvalid
+		}
+		if _, err := hex.DecodeString(name); err != nil {
+			return nil, os.ErrInvalid
+		}
+	}
+	// Do not follow even an in-directory symlink to another key's lock.
+	lockPath := filepath.Clean(filepath.Join(c.root, "locks", name))
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}

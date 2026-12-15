@@ -68,8 +68,11 @@ func TestIndependentReaders(t *testing.T) {
 		go func() {
 			done <- c.WithCommit(ctx, k, sha, count, func(ctx context.Context, cfg gitexec.Config) error {
 				out, err := gitexec.Run(ctx, cfg, nil, "show", sha+":file")
-				if err != nil || string(out) != "hello" {
-					return fmt.Errorf("read %q: %v", out, err)
+				if err != nil {
+					return fmt.Errorf("read file: %w", err)
+				}
+				if string(out) != "hello" {
+					return fmt.Errorf("unexpected file content %q", out)
 				}
 				ready <- struct{}{}
 				select {
@@ -144,8 +147,11 @@ func TestCanceledWriterLeavesReaderIntact(t *testing.T) {
 		wait, cancel := context.WithTimeout(ctx, 75*time.Millisecond)
 		defer cancel()
 		err := c.WithCommit(wait, k, strings.Repeat("a", 40), fill, noop)
+		if err == nil {
+			return errors.New("writer did not time out")
+		}
 		if !errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("writer wait: %v", err)
+			return fmt.Errorf("writer wait: %w", err)
 		}
 		if !available(ctx, cfg.Dir, sha) {
 			return errors.New("reader lost its commit")
@@ -231,5 +237,22 @@ func TestEvictOldest(t *testing.T) {
 	}
 	if err := c.WithCommit(ctx, newer, sha, func(context.Context, string, string) error { return errors.New("unexpected cache miss") }, noop); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLockRejectsAliases(t *testing.T) {
+	c, err := New(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.Repeat("a", 64)
+	if err := os.Symlink("trim", filepath.Join(c.root, "locks", name)); err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"../outside", "entries/../trim", strings.Repeat("x", 64), name} {
+		if f, err := c.lock(t.Context(), alias, true, false); err == nil {
+			f.Close()
+			t.Errorf("accepted lock alias %q", alias)
+		}
 	}
 }

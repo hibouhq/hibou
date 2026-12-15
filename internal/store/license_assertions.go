@@ -12,8 +12,9 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/hibouhq/hibou/internal/license"
 	"github.com/lib/pq"
+
+	"github.com/hibouhq/hibou/internal/license"
 )
 
 // InventoryLicenseAssertion keeps one declaration before package deduplication.

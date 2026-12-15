@@ -96,7 +96,7 @@ func (s *Server) handlePRChecks(w http.ResponseWriter, r *http.Request) {
 		api.JSONError(w, 500, "cannot start PR check update")
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
 	var refID uuid.UUID
 	if manual {

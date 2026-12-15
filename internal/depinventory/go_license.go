@@ -7,11 +7,12 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
+
 	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/licenseresolve"
 	"github.com/hibouhq/hibou/internal/notices"
-	"golang.org/x/mod/modfile"
-	"golang.org/x/mod/module"
 )
 
 var vendorClassifier = sync.OnceValues(notices.NewClassifier)

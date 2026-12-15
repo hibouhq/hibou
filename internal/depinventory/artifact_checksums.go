@@ -13,9 +13,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/hibouhq/hibou/internal/license"
 	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
+
+	"github.com/hibouhq/hibou/internal/license"
 )
 
 // A lock can omit its source when the package manager inherits an
@@ -262,7 +263,7 @@ func pythonChecksums(data []byte, record recordDigest) {
 		return
 	}
 	for _, pkg := range lock.Package {
-		if src := pkg.Source; src != nil && !knownHost(src.Registry, "pypi.org") && !(src.Type == "legacy" && knownHost(src.URL, "pypi.org")) {
+		if src := pkg.Source; src != nil && !knownHost(src.Registry, "pypi.org") && (src.Type != "legacy" || !knownHost(src.URL, "pypi.org")) {
 			continue
 		}
 		var hashes []string

@@ -12,8 +12,9 @@ import (
 	"testing"
 
 	"github.com/google/licenseclassifier/v2/assets"
-	"github.com/hibouhq/hibou/internal/license"
 	"golang.org/x/mod/sumdb/dirhash"
+
+	"github.com/hibouhq/hibou/internal/license"
 )
 
 func TestGoArchiveRecovery(t *testing.T) {

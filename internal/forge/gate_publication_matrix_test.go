@@ -83,7 +83,7 @@ func (rec *publicationRecorder) RoundTrip(r *http.Request) (*http.Response, erro
 			t.Fatal(err)
 		}
 	}
-	if uri == statuses && r.Method == "POST" {
+	if uri == statuses && r.Method == http.MethodPost {
 		if payload[field] != securityStatusContext || payload["state"] != state || payload["description"] != "blocked" {
 			t.Fatalf("unexpected status %+v", payload)
 		}
@@ -94,9 +94,9 @@ func (rec *publicationRecorder) RoundTrip(r *http.Request) (*http.Response, erro
 		t.Fatalf("unexpected GitHub OAuth request %s", r.URL)
 	}
 	switch {
-	case uri == self && r.Method == "GET":
+	case uri == self && r.Method == http.MethodGet:
 		return response(200, `{"id":7}`)
-	case uri == comments && r.Method == "GET":
+	case uri == comments && r.Method == http.MethodGet:
 		switch r.URL.Query().Get("page") {
 		case "1":
 			// A different author copied the marker. Only the next page can
@@ -108,7 +108,7 @@ func (rec *publicationRecorder) RoundTrip(r *http.Request) (*http.Response, erro
 			}
 			return response(200, fmt.Sprintf(`[{"id":%d,"%s":{"id":7},"body":%q}]`, 70+rec.creates, author, rec.owned))
 		}
-	case uri == comments && r.Method == "POST":
+	case uri == comments && r.Method == http.MethodPost:
 		if rec.owned != "" {
 			t.Fatal("created a duplicate comment")
 		}

@@ -3,6 +3,7 @@ package notices
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -189,7 +190,7 @@ func TestCollectValidatesBeforeAccessAndUsesCanonicalModule(t *testing.T) {
 	Collect([]Component{
 		{Purl: "a", Module: "z"}, {Purl: "a", Module: "a"},
 		{Purl: "b", Module: "../other"}, {Purl: "c", Module: `\outside`},
-		{Purl: "d", Module: "/outside"}, {Purl: "e", Module: `C:\other`},
+		{Purl: "d", Module: "/outside"}, {Purl: "e", Module: `C:\external`},
 	}, []Collector{r})
 	if len(r.modules) != 1 || r.modules[0] != "a" {
 		t.Fatalf("collector read modules %v", r.modules)
@@ -242,7 +243,7 @@ func TestBuildReusesOnlyMatchingClassifierResults(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err := BuildContext(ctx, in, c, FormatText); err != context.Canceled {
+		if _, err := BuildContext(ctx, in, c, FormatText); !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled: %v", err)
 		}
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/google/uuid"
+
 	"github.com/hibouhq/hibou/internal/license"
 
 	"github.com/hibouhq/hibou/internal/store/dbgen"
@@ -362,7 +363,7 @@ func TestMigration100UpDownUp(t *testing.T) {
 	defer adminDB.Close()
 
 	scratchName := "hibou_p4_mig_" + hex.EncodeToString([]byte(uuid.NewString()[:4]))
-	if _, err := adminDB.Exec(fmt.Sprintf("CREATE DATABASE %s", scratchName)); err != nil {
+	if _, err := adminDB.Exec("CREATE DATABASE " + scratchName); err != nil {
 		t.Fatalf("create scratch db: %v", err)
 	}
 	t.Cleanup(func() {

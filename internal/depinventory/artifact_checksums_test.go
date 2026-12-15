@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/licenseclassifier/v2/assets"
+
 	"github.com/hibouhq/hibou/internal/sbom"
 )
 

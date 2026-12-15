@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -157,36 +158,38 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope, enf
 		label := domainLabels[i]
 		highlight := "—"
 		incomplete := c.unchecked > 0
-		added := fmt.Sprint(c.added)
-		resolved := fmt.Sprint(c.fixed)
+		added := strconv.Itoa(c.added)
+		resolved := strconv.Itoa(c.fixed)
 		if i == int(licenseDomain) && g.LicenseSummary != nil {
 			l := g.LicenseSummary
 			if l.Evaluated && l.Violations == 0 && c == (reportCounts{}) && !breach[i] {
 				continue
 			}
-			if !l.Evaluated {
+			switch {
+			case !l.Evaluated:
 				highlight = "No inventory to evaluate"
 				incomplete = true
-			} else if l.DeltaScoped {
+			case l.DeltaScoped:
 				highlight = "New license issues"
-			} else {
+			default:
 				highlight = licenseIssueCount(l.Violations) + " across the inventory"
 			}
 			if c.added == 0 && c.fixed == 0 {
 				added, resolved = "—", "—"
 				if l.Evaluated && l.DeltaScoped {
-					added = fmt.Sprint(l.Violations)
+					added = strconv.Itoa(l.Violations)
 				}
 			}
 		}
 		if i == int(dependencyDomain) && g.Dependencies != nil {
 			deps := g.Dependencies
 			incomplete = incomplete || !deps.Evaluated || scope.inventoryMismatch || deps.Note != ""
-			if scope.comparison != nil {
+			switch {
+			case scope.comparison != nil:
 				highlight = "Matched inventory sources only"
-			} else if !deps.Evaluated || scope.inventoryMismatch {
+			case !deps.Evaluated || scope.inventoryMismatch:
 				highlight = "Inventory comparison unavailable"
-			} else if deps.Holds+deps.Denies > 0 {
+			case deps.Holds+deps.Denies > 0:
 				highlight = fmt.Sprintf("%d in cooldown · %d refused", deps.Holds, deps.Denies)
 			}
 		}
@@ -204,7 +207,7 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope, enf
 		case i == int(dependencyDomain) && g.Dependencies != nil && g.Dependencies.Holds > 0:
 			outcome = "Advisory"
 		}
-		unchecked := fmt.Sprint(c.unchecked)
+		unchecked := strconv.Itoa(c.unchecked)
 		if i == int(sharedDomain) {
 			added, resolved, unchecked = "—", "—", "—"
 			highlight = "Applies across domains"
@@ -294,9 +297,10 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 		}
 		headline = "🚨 Hibou · Do not merge — " + alert
 		status.title = "🚨 " + alert
-		if status.conclusion == "failure" {
+		switch status.conclusion {
+		case "failure":
 			status.title += " — quality gate failed"
-		} else if status.conclusion == "neutral" {
+		case "neutral":
 			status.title += " (advisory)"
 		}
 		status.description = "🚨 " + alert + " · " + mode

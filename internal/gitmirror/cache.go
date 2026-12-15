@@ -44,6 +44,7 @@ func New(root string) (*Cache, error) {
 	if !filepath.IsAbs(root) {
 		return nil, errors.New("mirror cache requires an absolute path")
 	}
+	root = filepath.Clean(root)
 	for _, dir := range []string{root, filepath.Join(root, "locks"), filepath.Join(root, "entries")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err

@@ -44,11 +44,11 @@ func TestNotifyPush(t *testing.T) {
 				t.Error(err)
 			}
 			hints <- body
-			w.WriteHeader(202)
+			w.WriteHeader(http.StatusAccepted)
 			fmt.Fprint(w, `{"data":{"woken":true,"delivery_mode":"poll"}}`)
 		default:
 			t.Error(r.URL.Path)
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer srv.Close()

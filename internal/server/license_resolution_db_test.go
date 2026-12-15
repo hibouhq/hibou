@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/objstore"
 	"github.com/hibouhq/hibou/internal/store"
@@ -558,7 +559,7 @@ func TestLicenseHashAdditionalEcosystems(t *testing.T) {
 		pkg, ok := replies[q.Get("hash.type")+q.Get("hash.value")]
 		if !ok || len(q) != 2 || r.URL.Path != "/v3/query" {
 			t.Errorf("unexpected request %s", r.URL)
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		calls.Add(1)
@@ -573,7 +574,7 @@ func TestLicenseHashAdditionalEcosystems(t *testing.T) {
 		requests.Add(1)
 		if r.URL.Path != "/junit/junit/1.2.3/junit-1.2.3.pom" {
 			t.Errorf("unexpected registry request %s", r.URL)
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		_, _ = w.Write([]byte(`<project><groupId>junit</groupId><artifactId>junit</artifactId><version>1.2.3</version><licenses><license><name>Eclipse Public License 1.0</name></license></licenses></project>`))

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
@@ -253,7 +254,7 @@ func TestNoticeEvidenceMigrationReusesStoredClassifications(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	for _, direction := range []string{"down", "up"} {
 		sql, err := migrationsFS.ReadFile("migrations/00103_license_file_precedence." + direction + ".sql")
 		if err != nil {

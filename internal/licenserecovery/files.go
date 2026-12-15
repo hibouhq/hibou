@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/url"
 	"path"
@@ -39,7 +40,7 @@ func packageFiles(data []byte, root, manifest, explicit string) (map[string][]by
 	remaining := int64(4 << 20)
 	for n := 0; ; n++ {
 		h, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			if _, err := io.Copy(io.Discard, stream); err != nil || stream.N == 0 {
 				return nil, false
 			}
@@ -56,7 +57,7 @@ func packageFiles(data []byte, root, manifest, explicit string) (map[string][]by
 		if h.Typeflag == tar.TypeDir {
 			continue
 		}
-		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA {
+		if h.Typeflag != tar.TypeReg {
 			return nil, false
 		}
 		rel, ok := strings.CutPrefix(clean, root+"/")

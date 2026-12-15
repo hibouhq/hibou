@@ -38,7 +38,12 @@ func (c *Cache) TrimWithUsage(ctx context.Context, limit int64) (int64, error) {
 		return 0, err
 	}
 	defer guard.Close()
-	entries, err := os.ReadDir(filepath.Join(c.root, "entries"))
+	root, err := os.OpenRoot(filepath.Join(c.root, "entries"))
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return 0, err
 	}
@@ -57,7 +62,7 @@ func (c *Cache) TrimWithUsage(ctx context.Context, limit int64) (int64, error) {
 			return 0, err
 		}
 		item := candidate{name: name, last: info.ModTime()}
-		err = filepath.WalkDir(c.entry(name), func(_ string, d fs.DirEntry, err error) error {
+		err = fs.WalkDir(root.FS(), name, func(_ string, d fs.DirEntry, err error) error {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
@@ -90,7 +95,7 @@ func (c *Cache) TrimWithUsage(ctx context.Context, limit int64) (int64, error) {
 		if total <= limit {
 			return total, nil
 		}
-		err := c.evict(ctx, item)
+		err := c.evict(ctx, root, item)
 		if errors.Is(err, errBusy) {
 			continue
 		}
@@ -105,19 +110,18 @@ func (c *Cache) TrimWithUsage(ctx context.Context, limit int64) (int64, error) {
 	return total, ctx.Err()
 }
 
-func (c *Cache) evict(ctx context.Context, item candidate) error {
+func (c *Cache) evict(ctx context.Context, root *os.Root, item candidate) error {
 	lock, err := c.lock(ctx, item.name, true, false)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	dir := c.entry(item.name)
-	info, err := os.Lstat(dir)
+	info, err := root.Lstat(item.name)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() || !item.last.Equal(info.ModTime()) {
 		return errBusy
 	}
-	return os.RemoveAll(dir)
+	return root.RemoveAll(item.name)
 }

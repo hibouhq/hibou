@@ -172,7 +172,7 @@ func (g *GitHub) findCheckRun(ctx context.Context, token, owner, repo, sha, name
 		var payload struct {
 			CheckRuns []githubCheckRunResource `json:"check_runs"`
 		}
-		resp, err := g.doWithResponse(req, &payload)
+		resp, err := g.doWithResponse(req, &payload) //nolint:bodyclose // doWithResponse closes the body before returning the pagination headers.
 		if err != nil {
 			return githubCheckRunResource{}, fmt.Errorf("list check runs: %w", err)
 		}

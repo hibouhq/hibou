@@ -11,10 +11,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/hibouhq/hibou/internal/licenseresolve"
-	"github.com/hibouhq/hibou/internal/notices"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/sumdb/dirhash"
+
+	"github.com/hibouhq/hibou/internal/licenseresolve"
+	"github.com/hibouhq/hibou/internal/notices"
 )
 
 func (r *Recoverer) recoverGo(ctx context.Context, c Candidate) Result {

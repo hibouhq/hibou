@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+
 	"github.com/hibouhq/hibou/internal/cooldown"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
 )

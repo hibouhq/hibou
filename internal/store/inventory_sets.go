@@ -291,7 +291,7 @@ func (q *Queries) IngestInventorySource(ctx context.Context, snapshotID uuid.UUI
 		if err != nil {
 			return 0, err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		n, err := q.WithTx(tx).IngestInventorySource(ctx, snapshotID, label, artifactID, extractionRunID, doc)
 		if err != nil {
 			return 0, err
