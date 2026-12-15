@@ -10542,6 +10542,52 @@ paths:
       summary: Third-party notices of a snapshot
       tags:
       - dependencies
+  /orgs/{provider}/{slug}/repos/{repoSlug}/notices/prefetch:
+    post:
+      description: Organization admins can queue a snapshot for the license worker.
+        This grants no public lookup permissions.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: 'Snapshot ID (default: latest on the ref)'
+        in: query
+        name: snapshot
+        type: string
+      - description: 'Ref name (default: default branch)'
+        in: query
+        name: ref
+        type: string
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Queue missing licence texts for shipped dependencies
+      tags:
+      - dependencies
   /orgs/{provider}/{slug}/repos/{repoSlug}/reachability:
     post:
       consumes:

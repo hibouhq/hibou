@@ -57,6 +57,7 @@ type Config struct {
 }
 
 type Candidate struct {
+	RequireTexts    bool
 	Name            string
 	Version         string
 	Ecosystem       string
@@ -181,6 +182,9 @@ func (r *Recoverer) Recover(ctx context.Context, c Candidate) Result {
 	case licenseresolve.RouteNPM:
 		return registryResult(r.recoverNPM(ctx, c))
 	case "maven", "nuget", "pypi", "rubygems":
+		if c.RequireTexts {
+			return r.registryFiles(ctx, c)
+		}
 		return r.recoverMetadata(ctx, c)
 	case licenseresolve.RouteGitHub:
 		return r.recoverGitHub(ctx, c)
@@ -297,6 +301,9 @@ func (r *Recoverer) recoverNPM(ctx context.Context, c Candidate) Result {
 	}
 	raw := extractNPMLicense(pkg.License)
 	norm := license.NormalizeSourceLicenses("npm", "npm", raw)
+	if c.RequireTexts && pkg.Dist.Tarball != "" {
+		return r.npmArchive(ctx, c, pkg.Dist.Tarball, matchedIntegrity)
+	}
 	if len(norm) == 0 || licenseReference(raw) != "" || strings.EqualFold(norm[0], "non-standard") {
 		if pkg.Dist.Tarball != "" {
 			return r.npmArchive(ctx, c, pkg.Dist.Tarball, matchedIntegrity)
@@ -336,13 +343,21 @@ func (r *Recoverer) recoverGitHub(ctx context.Context, c Candidate) Result {
 	if !ok || !isCleanSegment(owner) || !isCleanSegment(repo) {
 		return failureResult("github.com", licenseresolve.ReasonUnverifiedIdentity, retryMismatch)
 	}
-	reqURL := r.cfg.GitHubAPIURL + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/contents/" + manifest + "?ref=" + url.QueryEscape(c.Binding.Commit)
+	base := r.cfg.GitHubAPIURL + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+	if c.RequireTexts {
+		return r.gitPackageFiles(ctx, c, base, eco, manifest)
+	}
+	reqURL := base + "/contents/" + manifest + "?ref=" + url.QueryEscape(c.Binding.Commit)
 	data, res, ok := r.fetch(ctx, "github.com", reqURL, maxManifestBytes, map[string]string{
 		"Accept": "application/vnd.github.raw",
 	})
 	if !ok {
 		return res
 	}
+	return gitManifest(c, eco, manifest, data)
+}
+
+func gitManifest(c Candidate, eco, manifest string, data []byte) Result {
 	evidence := map[string]any{
 		"origin":     "github.com",
 		"repository": c.Binding.Repository,

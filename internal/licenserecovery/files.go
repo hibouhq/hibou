@@ -44,7 +44,7 @@ func packageFiles(data []byte, root, manifest, explicit string) (map[string][]by
 			if _, err := io.Copy(io.Discard, stream); err != nil || stream.N == 0 {
 				return nil, false
 			}
-			return files, files[manifest] != nil
+			return files, manifest == "" || files[manifest] != nil
 		}
 		if n >= maxCrateEntries || err != nil {
 			return nil, false
@@ -60,7 +60,10 @@ func packageFiles(data []byte, root, manifest, explicit string) (map[string][]by
 		if h.Typeflag != tar.TypeReg {
 			return nil, false
 		}
-		rel, ok := strings.CutPrefix(clean, root+"/")
+		rel := clean
+		if root != "" {
+			rel, ok = strings.CutPrefix(clean, root+"/")
+		}
 		if !ok {
 			return nil, false
 		}
@@ -97,7 +100,7 @@ func withPackageFiles(r Result, files map[string][]byte, manifest string) Result
 	for _, name := range names {
 		data := files[name]
 		file := notices.File{Path: name, Text: string(data)}
-		if !notices.IsNoticeFile(name) && len(data) > 0 {
+		if !notices.IsNoticeFile(path.Base(name)) && len(data) > 0 {
 			if c, err := classifier(); err == nil {
 				file.License, file.Confidence = c.Classify(data)
 				r.Evidence["classifier"] = c.Version()

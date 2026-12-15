@@ -30,15 +30,15 @@ type LicenseRecoveryCandidate struct {
 // components with existing decisions, and unexpired resolutions, while bounding
 // candidates per organization.
 func (q *Queries) PendingLicenseRecoveries(ctx context.Context, snapshotIDs []uuid.UUID, origins []string, limit int) ([]LicenseRecoveryCandidate, error) {
-	return q.licenseCandidates(ctx, snapshotIDs, origins, limit, false)
+	return q.licenseCandidates(ctx, snapshotIDs, origins, limit, false, nil)
 }
 
 // WaitingLicenseRecoveries also includes scheduled retries that are not due yet.
 func (q *Queries) WaitingLicenseRecoveries(ctx context.Context, snapshotID uuid.UUID, origins []string, limit int) ([]LicenseRecoveryCandidate, error) {
-	return q.licenseCandidates(ctx, []uuid.UUID{snapshotID}, origins, limit, true)
+	return q.licenseCandidates(ctx, []uuid.UUID{snapshotID}, origins, limit, true, nil)
 }
 
-func (q *Queries) licenseCandidates(ctx context.Context, snapshotIDs []uuid.UUID, origins []string, limit int, waiting bool) ([]LicenseRecoveryCandidate, error) {
+func (q *Queries) licenseCandidates(ctx context.Context, snapshotIDs []uuid.UUID, origins []string, limit int, waiting bool, shipped []uuid.UUID) ([]LicenseRecoveryCandidate, error) {
 	if len(snapshotIDs) == 0 || len(origins) == 0 || limit <= 0 {
 		return nil, nil
 	}
@@ -65,8 +65,9 @@ func (q *Queries) licenseCandidates(ctx context.Context, snapshotIDs []uuid.UUID
 			  AND i.expires_at>now()+interval '30 seconds'
 			  -- Only hash matches have a finite expiry in permitted_license_occurrences.
 			  AND (i.origin IN ('crates.io','registry.npmjs.org','github.com','go') OR isfinite(i.expires_at))
-			  AND (i.verify_version OR (cardinality(a.licenses)=0 AND cardinality(i.licenses)=0))
-			  AND (i.verify_version OR NOT EXISTS (
+			  AND ($5::uuid[] IS NULL OR a.component_id=ANY($5))
+			  AND ($5 IS NOT NULL OR i.verify_version OR (cardinality(a.licenses)=0 AND cardinality(i.licenses)=0))
+			  AND ($5 IS NOT NULL OR i.verify_version OR NOT EXISTS (
 				  SELECT FROM license_provider_metadata m WHERE m.purl=c.purl AND m.provider='depsdev'
 				  AND m.fetched_at>now()-interval '30 days' AND cardinality(m.licenses)>0 AND i.origin NOT IN ('github.com','go')
 			  ))
@@ -75,7 +76,9 @@ func (q *Queries) licenseCandidates(ctx context.Context, snapshotIDs []uuid.UUID
 				  WHERE r.repo_id = a.repo_id
 					AND r.component_id = a.component_id
 					AND r.binding_digest = a.binding_digest
-					AND r.expires_at > now()
+					AND (($5 IS NOT NULL AND r.text_retry_at>now()) OR (
+					 r.expires_at>now() AND ($5 IS NULL OR r.evidence ? 'files'
+					  OR r.evidence->>'reason' IN ('integrity_mismatch','provider_unavailable'))))
 					AND NOT (i.go_proxy AND r.provider='go_archive')
 					AND NOT ($4::boolean AND COALESCE(r.evidence->>'reason','')='provider_unavailable'
 						AND r.attempts<4 AND r.expires_at<=r.first_attempt_at+interval '15 minutes')
@@ -90,7 +93,7 @@ func (q *Queries) licenseCandidates(ctx context.Context, snapshotIDs []uuid.UUID
 		FROM fair
 		WHERE rn <= CASE WHEN cardinality($1::uuid[])=1 THEN $3 ELSE 4 END
 		ORDER BY rn, org_id, repo_id, component_id, binding_digest
-		LIMIT $3`, pq.Array(snapshotIDs), pq.Array(origins), limit, waiting)
+		LIMIT $3`, pq.Array(snapshotIDs), pq.Array(origins), limit, waiting, pq.Array(shipped))
 	if err != nil {
 		return nil, err
 	}
@@ -132,10 +135,17 @@ func (q *Queries) UpsertLicenseResolution(ctx context.Context, repoID, component
 		    ELSE $7 END)
 		ON CONFLICT (repo_id, component_id, binding_digest) DO UPDATE SET
 			provider = EXCLUDED.provider,
-			licenses = EXCLUDED.licenses,
+			licenses = CASE WHEN prior.expires_at>now() AND EXCLUDED.evidence ? 'files'
+			  AND cardinality(EXCLUDED.licenses)=0 THEN prior.licenses ELSE EXCLUDED.licenses END,
 			evidence = EXCLUDED.evidence,
 			attempts=prior.attempts+1,
+			first_attempt_at=CASE WHEN prior.attempts=0 THEN now() ELSE prior.first_attempt_at END,
 			expires_at=CASE
+			 -- Unclassified files cannot extend a mutable metadata declaration.
+			 WHEN prior.expires_at>now() AND EXCLUDED.evidence ? 'files'
+			  AND cardinality(EXCLUDED.licenses)=0 AND cardinality(prior.licenses)>0
+			  THEN LEAST(prior.expires_at,EXCLUDED.expires_at)
+			 WHEN prior.attempts=0 THEN EXCLUDED.expires_at
 			 WHEN EXCLUDED.evidence->>'reason'='provider_unavailable' THEN
 			  GREATEST($7::timestamptz,CASE
 			   WHEN prior.attempts=1 AND now()<prior.first_attempt_at+interval '5 minutes' THEN prior.first_attempt_at+interval '5 minutes'

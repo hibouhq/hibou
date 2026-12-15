@@ -420,6 +420,7 @@ var routeScopes = map[string]routeScope{
 	"GET " + repoRoute + "/dependencies/extraction":                          needs(apitoken.CapComponents, apitoken.AccessRead),
 	"GET " + repoRoute + "/dependencies/shipping":                            needs(apitoken.CapComponents, apitoken.AccessRead),
 	"GET " + repoRoute + "/notices":                                          needs(apitoken.CapComponents, apitoken.AccessRead),
+	"POST " + repoRoute + "/notices/prefetch":                                needsOrgWide(apitoken.CapAdmin, apitoken.AccessWrite),
 	"POST " + repoRoute + "/dependencies/not-shipped":                        needs(apitoken.CapTriage, apitoken.AccessWrite),
 	"DELETE " + repoRoute + "/dependencies/not-shipped/{entryID}":            needs(apitoken.CapTriage, apitoken.AccessWrite),
 	"POST " + repoRoute + "/releases/extract-all":                            needs(apitoken.CapComponents, apitoken.AccessWrite),

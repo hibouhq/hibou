@@ -2184,6 +2184,7 @@ type LicenseResolution struct {
 	ExpiresAt      time.Time       `json:"expires_at"`
 	FirstAttemptAt time.Time       `json:"first_attempt_at"`
 	Attempts       int32           `json:"attempts"`
+	TextRetryAt    sql.NullTime    `json:"text_retry_at"`
 }
 
 type LocalRoleGrant struct {
@@ -2205,6 +2206,12 @@ type NotShippedEntry struct {
 	Reason    string        `json:"reason"`
 	CreatedBy uuid.NullUUID `json:"created_by"`
 	CreatedAt time.Time     `json:"created_at"`
+}
+
+type NoticePrefetch struct {
+	SnapshotID uuid.UUID `json:"snapshot_id"`
+	DueAt      time.Time `json:"due_at"`
+	Requested  bool      `json:"requested"`
 }
 
 type Notification struct {

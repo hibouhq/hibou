@@ -32,7 +32,8 @@ func (s *Server) runLicenseLoop(ctx context.Context) {
 			err := s.replayLicensePage(replay)
 			stop()
 			hashErr := s.recoverLicenseHashes(pass)
-			return errors.Join(err, dueErr, hashErr, s.recoverLicensePage(pass))
+			metadataErr := s.recoverLicensePage(pass)
+			return errors.Join(err, dueErr, hashErr, metadataErr, s.prefetchNoticePage(pass))
 		})
 		if err != nil && ctx.Err() == nil {
 			s.log.Warn().Msg("License evidence pass incomplete")
@@ -150,6 +151,11 @@ func (s *Server) recoverLicensePage(ctx context.Context) error {
 		return nil
 	}
 
+	return s.recoverCandidates(ctx, recoverer, candidates, false)
+}
+
+func (s *Server) recoverCandidates(ctx context.Context, recoverer *licenserecovery.Recoverer, candidates []store.LicenseRecoveryCandidate, texts bool) error {
+	routes := recoverer.Routes()
 	type dedupeKey struct {
 		repo            uuid.UUID
 		purl, ecosystem string
@@ -180,7 +186,11 @@ func (s *Server) recoverLicensePage(ctx context.Context) error {
 		if denyReason != "" {
 			expires := time.Now().Add(24 * time.Hour)
 			evidence := map[string]any{"reason": denyReason, "origin": cand.Binding.Origin}
-			if err := s.queries.UpsertLicenseResolution(ctx, cand.RepoID, cand.ComponentID, cand.BindingDigest, cand.Binding.Origin, nil, evidence, expires); err != nil {
+			if texts {
+				if err := s.queries.DelayNoticeText(ctx, cand, expires); err != nil {
+					return err
+				}
+			} else if err := s.queries.UpsertLicenseResolution(ctx, cand.RepoID, cand.ComponentID, cand.BindingDigest, cand.Binding.Origin, nil, evidence, expires); err != nil {
 				return err
 			}
 			changed[cand.RepoID] = true
@@ -202,6 +212,7 @@ func (s *Server) recoverLicensePage(ctx context.Context) error {
 				indexes[cand.RepoID] = new(licenserecovery.IndexCache)
 			}
 			res = recoverer.Recover(attempt, licenserecovery.Candidate{
+				RequireTexts:    texts,
 				Name:            cand.Name,
 				Version:         cand.Version,
 				Ecosystem:       cand.Ecosystem,
@@ -218,6 +229,16 @@ func (s *Server) recoverLicensePage(ctx context.Context) error {
 			stoppedRoutes[route] = true
 		}
 		expires := time.Now().Add(res.Retry)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if texts && res.Evidence["files"] == nil && res.Reason != licenserecovery.ReasonIntegrityMismatch {
+			if err := s.queries.DelayNoticeText(ctx, cand, expires); err != nil {
+				return err
+			}
+			reasonCounts["missing_text"]++
+			continue
+		}
 		if err := s.queries.UpsertLicenseResolution(ctx, cand.RepoID, cand.ComponentID, cand.BindingDigest, res.Provider, res.Licenses, res.Evidence, expires); err != nil {
 			return err
 		}

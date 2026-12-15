@@ -320,6 +320,16 @@ func TestLicenseRecoveryStoreAndIntegrityImmutability(t *testing.T) {
 	}
 
 	future := time.Now().Add(24 * time.Hour)
+	// A failed text-only fetch must leave metadata recovery eligible.
+	if err := q.DelayNoticeText(ctx, cands[0], future); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := q.PendingLicenseRecoveries(ctx, []uuid.UUID{snapID}, []string{"registry.npmjs.org"}, 10); err != nil || len(pending) != 1 {
+		t.Fatalf("metadata suppressed: %v %v", pending, err)
+	}
+	if pending, err := q.PendingNoticeTexts(ctx, snapID, []uuid.UUID{comp.ID}, []string{"registry.npmjs.org"}, 10); err != nil || len(pending) != 0 {
+		t.Fatalf("text cooldown ignored: %v %v", pending, err)
+	}
 	for attempt, want := range []int{60, 300, 900, 3600} {
 		if err := q.UpsertLicenseResolution(ctx, snap.RepoID, comp.ID, cands[0].BindingDigest, "registry.npmjs.org", nil, map[string]any{"reason": "provider_unavailable"}, time.Now()); err != nil {
 			t.Fatal(err)
@@ -332,6 +342,22 @@ func TestLicenseRecoveryStoreAndIntegrityImmutability(t *testing.T) {
 		if err != nil || (len(waiting) > 0) != (attempt < 3) {
 			t.Fatalf("retry %d pending %v %v", attempt, waiting, err)
 		}
+	}
+	// A text miss and an unclassified file both leave valid metadata in
+	// force, without giving it the much longer archive lifetime.
+	if err := q.UpsertLicenseResolution(ctx, snap.RepoID, comp.ID, cands[0].BindingDigest, "registry.npmjs.org", []string{"MIT"}, nil, future); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.DelayNoticeText(ctx, cands[0], future.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.UpsertLicenseResolution(ctx, snap.RepoID, comp.ID, cands[0].BindingDigest, "registry.npmjs.org", nil, fileEvidence(nil, [2]string{"LICENSE", "unknown text"}), future.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var retained bool
+	if err := q.sqlDB.QueryRowContext(ctx, `SELECT licenses=ARRAY['MIT'] AND expires_at=$3 AND evidence ? 'files'
+	FROM license_resolutions WHERE repo_id=$1 AND component_id=$2`, snap.RepoID, comp.ID, future).Scan(&retained); err != nil || !retained {
+		t.Fatalf("metadata lifetime changed: %v %v", retained, err)
 	}
 	if err := q.UpsertLicenseResolution(ctx, snap.RepoID, comp.ID, cands[0].BindingDigest, "registry.npmjs.org", nil, map[string]any{"reason": "integrity_mismatch"}, future); err != nil {
 		t.Fatal(err)

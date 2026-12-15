@@ -1,0 +1,2 @@
+DROP INDEX license_lookup_approvals_repo_idx;
+DROP INDEX license_hash_checks_repo_idx;

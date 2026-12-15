@@ -510,20 +510,29 @@ crate should produce the following decisions on a cold cache.
   Inspect `package/package.json` and applicable files. Reject SHA-1 alone.
 - **Maven, NuGet, PyPI and RubyGems.** Require an enabled digest lookup,
   an unexpired exact match and an explicitly configured registry per ecosystem.
-  Skip the request when existing evidence supplies a declaration. Read only
-  the matching POM, flat-container nuspec, PyPI release or RubyGems version.
+  For policy, skip the request when existing evidence supplies a declaration.
+  Read only the matching POM, flat-container nuspec, PyPI release or RubyGems
+  version.
   Check the returned coordinates and require a matching SHA-256 for PyPI
   and RubyGems. Accept listed SPDX expressions and narrowly mapped names.
   Leave unknown terms, unresolved properties and license file references
-  open. Never follow links embedded in metadata. Cache successful registry
-  declarations for 30 days and retain each source separately from archive text.
+  open. Cache successful registry declarations for 30 days. For notice
+  texts, verify the JAR, nupkg, Python distribution or gem against the
+  approved digest before opening it. Construct archive paths from approved
+  coordinates. For PyPI, select the distribution by SHA-256 and restrict
+  its URL to the configured registry or, for the official PyPI endpoint,
+  `https://files.pythonhosted.org/packages/`. Never follow licence links,
+  project URLs or arbitrary download hosts.
 - **Direct Git dependency.** Require a trusted repository mapping,
   [full locked commit](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html)
   and unambiguous package path. Prefer the authorized local mirror. For
   approved GitHub repositories, the [Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content)
   accepts a commit as `ref`. Read the matching manifest and its applicable
-  files there. Keep evidence scoped to the organization, repository,
-  commit and path. Never send Git identities to public PURL services.
+  files there. The text worker can also enumerate the pinned tree and
+  read regular blobs by ID. Require one matching package name and version.
+  Never send the consuming project's lockfile path. Keep evidence scoped to
+  the organization, repository, commit and path. Never send Git identities
+  to public PURL services.
 
 A registry package's homepage, guessed tag, current default branch or
 repository license badge cannot establish the license of that release.

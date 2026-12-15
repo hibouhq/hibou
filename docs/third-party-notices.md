@@ -69,6 +69,13 @@ the engine (MPL-2.0), source availability, the rule pack
 Betterleaks (MIT) and OSV-SCALIBR (Apache-2.0 including its BSD and MIT files).
 Regenerate and check the distributed notices with those files in place.
 
+The optional image verifies and installs the tagged engine licence, rule
+licence and third-party notices under `/usr/local/share/fouine/`. From a
+clean checkout of the exact release tag, calculate `FOUINE_NOTICES_SHA256`
+with `sha256sum LICENSE rules/LICENSE THIRD_PARTY_NOTICES.md | sha256sum`.
+Review those files before pinning the digest. A missing file or digest
+mismatch stops the optional build.
+
 ## From the server
 
 A Hibou server renders the notices of a snapshot from the evidence it already
@@ -96,6 +103,26 @@ overrides. Two other differences can affect the result.
 - `notices.include` files are appended by the CLI only.
 - The server also applies organization and repository not-shipped lists.
   The CLI uses the lists in `.hibou.yaml`.
+
+### Recover missing texts
+
+The license worker checks the latest default-branch inventory automatically
+when a public hash match, lookup approval or local Go archive route is
+available. An organization admin can also queue an inventory by `ref` or
+`snapshot`. API tokens require organization-wide admin write access.
+
+```sh
+curl -X POST -H "Authorization: Bearer $HIBOU_TOKEN" \
+  "$HIBOU_SERVER/api/v1/orgs/github/acme/repos/api/notices/prefetch?snapshot=$SNAPSHOT_ID"
+```
+
+HTTP 202 confirms the request is queued. It grants no lookup permissions.
+The worker uses the configured recovery routes and the same shipping and
+exclusion rules as GET. It checks eligible archives even when the package
+already declares a licence. After the worker runs, repeat GET to download
+the document or see remaining gaps. GET itself never starts a download
+from a registry. Missing routes, unapproved identities, mismatched hashes
+and packages without usable texts can leave gaps.
 
 ## Licence precedence
 

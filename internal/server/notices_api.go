@@ -45,18 +45,42 @@ func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
-	saved, err := readPersistedRepoConfig(ctx, q, repo.ID)
+	in, ids, err := s.shippedNoticeInput(ctx, q, org, repo, snapshotID)
 	if err != nil {
 		return notices.Input{}, err
 	}
-	components, labels, err := q.ListNoticeComponents(ctx, org.ID, repo.ID, snapshotID)
+	rows, err := q.ListNoticeEvidence(ctx, org.ID, snapshotID, ids)
 	if err != nil {
 		return notices.Input{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return notices.Input{}, err
+	}
+	for _, row := range rows {
+		files := make([]notices.File, 0, len(row.Files))
+		for _, f := range row.Files {
+			files = append(files, notices.File{Path: f.Path, Text: f.Text, License: f.License, Confidence: f.Confidence, ClassifiedBy: f.ClassifiedBy})
+		}
+		in.Evidence[row.Purl] = notices.StoredEvidence("recovered evidence", row.Declared, files)
+	}
+	return in, nil
+}
+
+// shippedNoticeInput keeps prefetch and rendering on one distribution policy.
+// The prefetch path needs IDs only, so it never loads existing archive texts.
+func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID) (notices.Input, []uuid.UUID, error) {
+	saved, err := readPersistedRepoConfig(ctx, q, repo.ID)
+	if err != nil {
+		return notices.Input{}, nil, err
+	}
+	components, labels, err := q.ListNoticeComponents(ctx, org.ID, repo.ID, snapshotID)
+	if err != nil {
+		return notices.Input{}, nil, err
 	}
 	cfg := &repoconfig.RepoConfig{Notices: saved.Notices, Dependencies: saved.Dependencies}
 	shipping := s.buildShippingPolicyWithQueries(ctx, q, org, repo, cfg, labels)
 	if shipping.loadErr != nil {
-		return notices.Input{}, shipping.loadErr
+		return notices.Input{}, nil, shipping.loadErr
 	}
 	policy := shipping.policy
 	policy.TrustedScopes = map[string]bool{}
@@ -77,7 +101,7 @@ func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo
 	}
 	excluded, err := shipped.Parse(excludePatterns)
 	if err != nil {
-		return notices.Input{}, err
+		return notices.Input{}, nil, err
 	}
 
 	var ids []uuid.UUID
@@ -92,21 +116,7 @@ func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo
 		ids = append(ids, c.ID)
 		in.Components = append(in.Components, notices.Component{Purl: c.Purl, Name: c.Name, Version: c.Version, Ecosystem: c.Ecosystem})
 	}
-	rows, err := q.ListNoticeEvidence(ctx, org.ID, snapshotID, ids)
-	if err != nil {
-		return notices.Input{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return notices.Input{}, err
-	}
-	for _, row := range rows {
-		files := make([]notices.File, 0, len(row.Files))
-		for _, f := range row.Files {
-			files = append(files, notices.File{Path: f.Path, Text: f.Text, License: f.License, Confidence: f.Confidence, ClassifiedBy: f.ClassifiedBy})
-		}
-		in.Evidence[row.Purl] = notices.StoredEvidence("recovered evidence", row.Declared, files)
-	}
-	return in, nil
+	return in, ids, nil
 }
 
 // handleGetRepoNotices renders the third-party notices of a snapshot from

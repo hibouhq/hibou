@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -260,7 +261,7 @@ func TestListRepositoryVulnerabilitiesForSweep(t *testing.T) {
 	// Separate repository to verify repo scoping.
 	otherSnap := createSnapshotForStatusTest(t, ctx, queries, SnapshotStatusComplete)
 
-	kevCVE := "CVE-2099-" + uuid.NewString()[:8]
+	kevCVE := fmt.Sprintf("CVE-2099-%010d", uuid.New().ID())
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(ctx, `DELETE FROM kev_entries WHERE cve_id = $1`, kevCVE)
 		_, _ = db.ExecContext(ctx, `DELETE FROM advisories WHERE canonical_id = $1`, "GHSA-sweep-"+kevCVE)
