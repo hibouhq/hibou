@@ -36,7 +36,7 @@ ON CONFLICT (artifact_id, run_index) WHERE artifact_id IS NOT NULL DO UPDATE SET
     skipped_files = EXCLUDED.skipped_files,
     finding_count = EXCLUDED.finding_count,
     detail = EXCLUDED.detail
-RETURNING id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id
+RETURNING id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt
 `
 
 type CreateArtifactProducerRunParams struct {
@@ -90,6 +90,9 @@ func (q *Queries) CreateArtifactProducerRun(ctx context.Context, arg CreateArtif
 		&i.CreatedAt,
 		&i.PlanID,
 		&i.PlanJobID,
+		&i.SourceKind,
+		&i.BuildRunID,
+		&i.BuildAttempt,
 	)
 	return i, err
 }
@@ -160,7 +163,7 @@ func (q *Queries) GetPreviousCompleteSnapshotByRef(ctx context.Context, arg GetP
 }
 
 const listProducerRunsBySnapshot = `-- name: ListProducerRunsBySnapshot :many
-SELECT id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id FROM producer_runs
+SELECT id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt FROM producer_runs
 WHERE snapshot_id = $1
 ORDER BY producer, created_at, run_index
 `
@@ -192,6 +195,9 @@ func (q *Queries) ListProducerRunsBySnapshot(ctx context.Context, snapshotID uui
 			&i.CreatedAt,
 			&i.PlanID,
 			&i.PlanJobID,
+			&i.SourceKind,
+			&i.BuildRunID,
+			&i.BuildAttempt,
 		); err != nil {
 			return nil, err
 		}
@@ -270,7 +276,7 @@ ON CONFLICT (snapshot_id, producer) WHERE artifact_id IS NULL DO UPDATE SET
     skipped_files = EXCLUDED.skipped_files,
     finding_count = EXCLUDED.finding_count,
     detail = EXCLUDED.detail
-RETURNING id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id
+RETURNING id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt
 `
 
 type UpsertSnapshotProducerRunParams struct {
@@ -320,6 +326,9 @@ func (q *Queries) UpsertSnapshotProducerRun(ctx context.Context, arg UpsertSnaps
 		&i.CreatedAt,
 		&i.PlanID,
 		&i.PlanJobID,
+		&i.SourceKind,
+		&i.BuildRunID,
+		&i.BuildAttempt,
 	)
 	return i, err
 }

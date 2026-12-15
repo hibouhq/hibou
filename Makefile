@@ -22,7 +22,7 @@ SWAG      := $(if $(wildcard /usr/local/bin/swag),/usr/local/bin/swag,swag)
 
 # Reproducible release build (callers append: -o <out> .)
 # -tags withui embeds the built SPA (internal/ui). Only shipped binaries use
-# GO_BUILD and they all run `build-frontend` first; dev/test/lint build without
+# GO_BUILD and they all build the production UI first; dev/test/lint build without
 # the tag and get the no-SPA stub (internal/ui/embed_stub.go), so they don't
 # need a frontend build to compile.
 GO_BUILD  := CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) -tags withui -ldflags '$(LDFLAGS)'
@@ -301,17 +301,24 @@ generate: ## Run code generation (sqlc, swagger)
 check-generate: generate ## Fail if generated files are not up to date
 	@git diff --exit-code || (echo "Generated files are stale. Run 'make generate' and commit the result."; exit 1)
 
-.PHONY: notices
-notices: ## Regenerate THIRD_PARTY_NOTICES.md from the Go module cache and the frontend's node_modules (ADR-051)
+# Embed the same production UI build that supplied the inventory. Keep the
+# SBOM outside internal/ui/dist so the release binary never embeds it.
+.PHONY: notices-inputs
+notices-inputs:
 	mkdir -p tmp/notices
-	go build $(GO_BUILD_FLAGS) -o tmp/notices/hibou .
-	go run . deps notices tmp/notices/hibou $(FRONTEND) --config .hibou.yaml --write THIRD_PARTY_NOTICES.md
+	cd $(FRONTEND) && node notices.mjs
+	$(GO_BUILD) -o tmp/notices/hibou .
+
+# Run in the frontend directory so the npm collector reads its node_modules.
+NOTICES_CMD = cd $(FRONTEND) && ../tmp/notices/hibou deps notices ../tmp/notices/hibou ../tmp/notices/site.cdx.json --config ../.hibou.yaml --goroot "$$(go env GOROOT)" --gomodcache "$$(go env GOMODCACHE)"
+
+.PHONY: notices
+notices: notices-inputs ## Regenerate THIRD_PARTY_NOTICES.md from the Go binary and production UI (ADR-051)
+	$(NOTICES_CMD) --write ../THIRD_PARTY_NOTICES.md
 
 .PHONY: check-notices
-check-notices: ## Fail if THIRD_PARTY_NOTICES.md is out of date (needs the same caches as `make notices`)
-	mkdir -p tmp/notices
-	go build $(GO_BUILD_FLAGS) -o tmp/notices/hibou .
-	go run . deps notices tmp/notices/hibou $(FRONTEND) --config .hibou.yaml --check THIRD_PARTY_NOTICES.md
+check-notices: notices-inputs ## Fail if THIRD_PARTY_NOTICES.md is incomplete or out of date
+	$(NOTICES_CMD) --check ../THIRD_PARTY_NOTICES.md
 
 .PHONY: clean
 clean: ## Remove build artifacts

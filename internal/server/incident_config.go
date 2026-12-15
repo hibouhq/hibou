@@ -15,21 +15,29 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
-// persistedRepoConfig is the slice of .hibou.yaml incidents need between
-// forge reads (ADR-053 §1): sweeps run after catalogue and advisory refreshes
-// for every repository, and must not call the forge once per repository.
+// persistedRepoConfig holds default-branch settings used between forge
+// reads by incident sweeps and offline notice rendering.
 type persistedRepoConfig struct {
-	Product   *repoconfig.ProductConfig   `json:"product,omitempty"`
-	Incidents *repoconfig.IncidentsConfig `json:"incidents,omitempty"`
+	Notices      *repoconfig.NoticesConfig      `json:"notices,omitempty"`
+	Dependencies *repoconfig.DependenciesConfig `json:"dependencies,omitempty"`
+	Product      *repoconfig.ProductConfig      `json:"product,omitempty"`
+	Incidents    *repoconfig.IncidentsConfig    `json:"incidents,omitempty"`
 }
 
-// persistRepoIncidentConfig records the product and incidents sections each
+// persistRepoIncidentConfig records the settings needed offline each
 // time the file is read. Best-effort: a failure leaves the previous copy.
 func (s *Server) persistRepoIncidentConfig(ctx context.Context, repoID uuid.UUID, cfg *repoconfig.RepoConfig) {
 	if s == nil || s.queries == nil || cfg == nil {
 		return
 	}
-	payload, err := json.Marshal(persistedRepoConfig{Product: cfg.Product, Incidents: cfg.Incidents})
+	saved := persistedRepoConfig{Product: cfg.Product, Incidents: cfg.Incidents}
+	if n := cfg.Notices; n != nil {
+		saved.Notices = &repoconfig.NoticesConfig{DevScopes: n.DevScopes, Overrides: n.Overrides, Exclude: n.Exclude}
+	}
+	if d := cfg.Dependencies; d != nil {
+		saved.Dependencies = &repoconfig.DependenciesConfig{Shipped: d.Shipped, NotShipped: d.NotShipped, SBOMCovers: d.SBOMCovers}
+	}
+	payload, err := json.Marshal(saved)
 	if err != nil {
 		return
 	}
@@ -39,13 +47,21 @@ func (s *Server) persistRepoIncidentConfig(ctx context.Context, repoID uuid.UUID
 }
 
 func (s *Server) loadPersistedRepoConfig(ctx context.Context, repoID uuid.UUID) persistedRepoConfig {
-	var out persistedRepoConfig
-	row, err := s.queries.Incidents().GetRepoIncidentConfig(ctx, repoID)
-	if err != nil {
-		return out
-	}
-	_ = json.Unmarshal(row.Config, &out)
+	out, _ := readPersistedRepoConfig(ctx, s.queries, repoID)
 	return out
+}
+
+func readPersistedRepoConfig(ctx context.Context, q *store.Queries, repoID uuid.UUID) (persistedRepoConfig, error) {
+	var out persistedRepoConfig
+	row, err := q.Incidents().GetRepoIncidentConfig(ctx, repoID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	err = json.Unmarshal(row.Config, &out)
+	return out, err
 }
 
 // productIdentity is the product a repository ships, for VEX and advisories:

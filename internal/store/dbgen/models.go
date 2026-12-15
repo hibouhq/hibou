@@ -1124,6 +1124,22 @@ func (ns NullVulnerabilityType) Value() (driver.Value, error) {
 	return string(ns.VulnerabilityType), nil
 }
 
+type ActiveLicenseAssertion struct {
+	SnapshotID    uuid.UUID       `json:"snapshot_id"`
+	OrgID         uuid.UUID       `json:"org_id"`
+	RepoID        uuid.UUID       `json:"repo_id"`
+	SourceID      int64           `json:"source_id"`
+	Label         string          `json:"label"`
+	ComponentID   uuid.UUID       `json:"component_id"`
+	BindingDigest []byte          `json:"binding_digest"`
+	SourceKind    string          `json:"source_kind"`
+	Occurrence    string          `json:"occurrence"`
+	Relationship  string          `json:"relationship"`
+	Licenses      []string        `json:"licenses"`
+	LicensesRaw   []string        `json:"licenses_raw"`
+	Binding       json.RawMessage `json:"binding"`
+}
+
 type Advisory struct {
 	ID          uuid.UUID       `json:"id"`
 	CanonicalID string          `json:"canonical_id"`
@@ -1236,6 +1252,20 @@ type ApiKey struct {
 	ApprovalStatus ApiKeyApprovalStatus `json:"approval_status"`
 	ApprovedBy     uuid.NullUUID        `json:"approved_by"`
 	ApprovedAt     sql.NullTime         `json:"approved_at"`
+}
+
+type ApprovedLicenseOccurrence struct {
+	SnapshotID    uuid.UUID    `json:"snapshot_id"`
+	OrgID         uuid.UUID    `json:"org_id"`
+	RepoID        uuid.UUID    `json:"repo_id"`
+	SourceID      int64        `json:"source_id"`
+	ComponentID   uuid.UUID    `json:"component_id"`
+	BindingDigest []byte       `json:"binding_digest"`
+	Purl          string       `json:"purl"`
+	VerifyVersion sql.NullBool `json:"verify_version"`
+	Origin        interface{}  `json:"origin"`
+	Licenses      []string     `json:"licenses"`
+	ExpiresAt     time.Time    `json:"expires_at"`
 }
 
 type AuditLog struct {
@@ -1690,6 +1720,22 @@ type ForgeAnalysisObservation struct {
 	ObservedAt       time.Time `json:"observed_at"`
 }
 
+type ForgeGatePublication struct {
+	RepoID         uuid.UUID     `json:"repo_id"`
+	Surface        string        `json:"surface"`
+	Destination    string        `json:"destination"`
+	RefID          uuid.NullUUID `json:"ref_id"`
+	HeadSha        string        `json:"head_sha"`
+	Generation     int64         `json:"generation"`
+	Binding        string        `json:"binding"`
+	VerifyAt       sql.NullTime  `json:"verify_at"`
+	Digest         string        `json:"digest"`
+	ExternalID     string        `json:"external_id"`
+	AcknowledgedAt sql.NullTime  `json:"acknowledged_at"`
+	LeaseID        uuid.NullUUID `json:"lease_id"`
+	LeaseUntil     sql.NullTime  `json:"lease_until"`
+}
+
 type ForgeOrgAdmin struct {
 	ID             uuid.UUID     `json:"id"`
 	Provider       string        `json:"provider"`
@@ -1699,6 +1745,12 @@ type ForgeOrgAdmin struct {
 	Granted        bool          `json:"granted"`
 	CreatedAt      time.Time     `json:"created_at"`
 	UpdatedAt      time.Time     `json:"updated_at"`
+}
+
+type ForgePushWakeup struct {
+	RepoID     uuid.UUID `json:"repo_id"`
+	NextWakeAt time.Time `json:"next_wake_at"`
+	Pending    bool      `json:"pending"`
 }
 
 type ForgeReconciliation struct {
@@ -1758,6 +1810,38 @@ type ForgeRepositoryBinding struct {
 	Provider     string    `json:"provider"`
 	AccountID    string    `json:"account_id"`
 	RepositoryID string    `json:"repository_id"`
+}
+
+type FouineScanJob struct {
+	ID             uuid.UUID      `json:"id"`
+	RepoID         uuid.UUID      `json:"repo_id"`
+	RefName        string         `json:"ref_name"`
+	CommitSha      string         `json:"commit_sha"`
+	BaseRef        string         `json:"base_ref"`
+	Reason         string         `json:"reason"`
+	Lane           string         `json:"lane"`
+	SnapshotID     uuid.NullUUID  `json:"snapshot_id"`
+	Status         string         `json:"status"`
+	ClaimedBy      sql.NullString `json:"claimed_by"`
+	ClaimExpiresAt sql.NullTime   `json:"claim_expires_at"`
+	Attempts       int32          `json:"attempts"`
+	LastError      string         `json:"last_error"`
+	CreatedAt      time.Time      `json:"created_at"`
+	StartedAt      sql.NullTime   `json:"started_at"`
+	FinishedAt     sql.NullTime   `json:"finished_at"`
+}
+
+type FouineScanRun struct {
+	ID             uuid.UUID      `json:"id"`
+	RepoID         uuid.UUID      `json:"repo_id"`
+	SnapshotID     uuid.UUID      `json:"snapshot_id"`
+	CommitSha      string         `json:"commit_sha"`
+	EngineBlake3   string         `json:"engine_blake3"`
+	RulepackBlake3 string         `json:"rulepack_blake3"`
+	FindingCount   int32          `json:"finding_count"`
+	Outcome        string         `json:"outcome"`
+	Detail         sql.NullString `json:"detail"`
+	CreatedAt      time.Time      `json:"created_at"`
 }
 
 type Incident struct {
@@ -1971,6 +2055,7 @@ type InventorySource struct {
 	LicenseSetID            sql.NullInt64  `json:"license_set_id"`
 	LicenseOriginArtifactID uuid.NullUUID  `json:"license_origin_artifact_id"`
 	LicenseReplayState      sql.NullString `json:"license_replay_state"`
+	LicenseRetryAfter       sql.NullTime   `json:"license_retry_after"`
 }
 
 type InventoryStagingComponent struct {
@@ -2028,6 +2113,44 @@ type LicenseException struct {
 	CreatedAt     time.Time     `json:"created_at"`
 }
 
+type LicenseGateWait struct {
+	SnapshotID uuid.UUID `json:"snapshot_id"`
+	Deadline   time.Time `json:"deadline"`
+	Notified   bool      `json:"notified"`
+}
+
+type LicenseHashCheck struct {
+	OrgID       uuid.UUID `json:"org_id"`
+	RepoID      uuid.UUID `json:"repo_id"`
+	ComponentID uuid.UUID `json:"component_id"`
+	Origin      string    `json:"origin"`
+	Integrity   string    `json:"integrity"`
+	Outcome     string    `json:"outcome"`
+	Licenses    []string  `json:"licenses"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+type LicenseLookupApproval struct {
+	OrgID         uuid.UUID       `json:"org_id"`
+	RepoID        uuid.UUID       `json:"repo_id"`
+	ComponentID   uuid.UUID       `json:"component_id"`
+	BindingDigest []byte          `json:"binding_digest"`
+	Binding       json.RawMessage `json:"binding"`
+	PackageKey    string          `json:"package_key"`
+}
+
+type LicenseLookupOccurrence struct {
+	SnapshotID    uuid.UUID       `json:"snapshot_id"`
+	OrgID         uuid.UUID       `json:"org_id"`
+	RepoID        uuid.UUID       `json:"repo_id"`
+	SourceID      int64           `json:"source_id"`
+	ComponentID   uuid.UUID       `json:"component_id"`
+	BindingDigest []byte          `json:"binding_digest"`
+	Purl          string          `json:"purl"`
+	Binding       json.RawMessage `json:"binding"`
+	PackageKey    string          `json:"package_key"`
+}
+
 type LicensePolicy struct {
 	ID               uuid.UUID     `json:"id"`
 	OrgID            uuid.UUID     `json:"org_id"`
@@ -2042,6 +2165,25 @@ type LicensePolicy struct {
 	DenyUnknown      bool          `json:"deny_unknown"`
 	Evaluate         string        `json:"evaluate"`
 	UpdatedBy        uuid.NullUUID `json:"updated_by"`
+}
+
+type LicenseProviderMetadatum struct {
+	Purl      string    `json:"purl"`
+	Provider  string    `json:"provider"`
+	Licenses  []string  `json:"licenses"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+type LicenseResolution struct {
+	RepoID         uuid.UUID       `json:"repo_id"`
+	ComponentID    uuid.UUID       `json:"component_id"`
+	BindingDigest  []byte          `json:"binding_digest"`
+	Provider       string          `json:"provider"`
+	Licenses       []string        `json:"licenses"`
+	Evidence       json.RawMessage `json:"evidence"`
+	ExpiresAt      time.Time       `json:"expires_at"`
+	FirstAttemptAt time.Time       `json:"first_attempt_at"`
+	Attempts       int32           `json:"attempts"`
 }
 
 type LocalRoleGrant struct {
@@ -2131,6 +2273,8 @@ type Organization struct {
 	UpdatedAt         time.Time       `json:"updated_at"`
 	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
 	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+	SastModeDefault   string          `json:"sast_mode_default"`
+	SastModeLocked    bool            `json:"sast_mode_locked"`
 }
 
 type PackagePolicyAcceptance struct {
@@ -2163,6 +2307,20 @@ type PackageSignal struct {
 	Source             string          `json:"source"`
 	FetchedAt          time.Time       `json:"fetched_at"`
 	SourceRepo         string          `json:"source_repo"`
+}
+
+type PermittedLicenseOccurrence struct {
+	SnapshotID    uuid.UUID    `json:"snapshot_id"`
+	OrgID         uuid.UUID    `json:"org_id"`
+	RepoID        uuid.UUID    `json:"repo_id"`
+	SourceID      int64        `json:"source_id"`
+	ComponentID   uuid.UUID    `json:"component_id"`
+	BindingDigest []byte       `json:"binding_digest"`
+	Purl          string       `json:"purl"`
+	VerifyVersion sql.NullBool `json:"verify_version"`
+	Origin        interface{}  `json:"origin"`
+	Licenses      []string     `json:"licenses"`
+	ExpiresAt     time.Time    `json:"expires_at"`
 }
 
 type PrCheck struct {
@@ -2201,6 +2359,19 @@ type PrCheckResolvedFingerprint struct {
 	Fingerprint string    `json:"fingerprint"`
 }
 
+type PrGateState struct {
+	RepoID               uuid.UUID      `json:"repo_id"`
+	RefName              string         `json:"ref_name"`
+	HeadSha              string         `json:"head_sha"`
+	State                string         `json:"state"`
+	FirstObservedAt      time.Time      `json:"first_observed_at"`
+	DiscoveryDeadlineAt  sql.NullTime   `json:"discovery_deadline_at"`
+	BuildDeadlineAt      sql.NullTime   `json:"build_deadline_at"`
+	SelectedBuildRunID   sql.NullString `json:"selected_build_run_id"`
+	SelectedBuildAttempt sql.NullInt32  `json:"selected_build_attempt"`
+	UpdatedAt            time.Time      `json:"updated_at"`
+}
+
 type ProducerPolicy struct {
 	OrgID     uuid.UUID     `json:"org_id"`
 	Producer  string        `json:"producer"`
@@ -2228,6 +2399,9 @@ type ProducerRun struct {
 	CreatedAt     time.Time          `json:"created_at"`
 	PlanID        uuid.NullUUID      `json:"plan_id"`
 	PlanJobID     sql.NullString     `json:"plan_job_id"`
+	SourceKind    string             `json:"source_kind"`
+	BuildRunID    sql.NullString     `json:"build_run_id"`
+	BuildAttempt  sql.NullInt32      `json:"build_attempt"`
 }
 
 type ProductPackageMapping struct {
@@ -2427,6 +2601,10 @@ type Repository struct {
 	PrChecksMode           string        `json:"pr_checks_mode"`
 	PrChecksEnabledAt      sql.NullTime  `json:"pr_checks_enabled_at"`
 	PrChecksGeneration     int64         `json:"pr_checks_generation"`
+	SastMode               string        `json:"sast_mode"`
+	SastCiLastDefaultAt    sql.NullTime  `json:"sast_ci_last_default_at"`
+	SastCiLastPrAt         sql.NullTime  `json:"sast_ci_last_pr_at"`
+	SastWorkerResumedAt    sql.NullTime  `json:"sast_worker_resumed_at"`
 }
 
 type Scan struct {
@@ -2668,6 +2846,12 @@ type SnapshotFinding struct {
 	Metadata            json.RawMessage  `json:"metadata"`
 }
 
+type SnapshotLicenseDecision struct {
+	SnapshotID  uuid.UUID   `json:"snapshot_id"`
+	ComponentID uuid.UUID   `json:"component_id"`
+	Licenses    interface{} `json:"licenses"`
+}
+
 type SnapshotVulnRollup struct {
 	SnapshotID uuid.UUID       `json:"snapshot_id"`
 	Counts     json.RawMessage `json:"counts"`
@@ -2881,43 +3065,4 @@ type WorkerInstance struct {
 	Goroutines      sql.NullInt32   `json:"goroutines"`
 	Gomaxprocs      sql.NullInt32   `json:"gomaxprocs"`
 	ActiveJobs      int32           `json:"active_jobs"`
-}
-
-type LicenseResolution struct {
-	RepoID        uuid.UUID       `json:"repo_id"`
-	ComponentID   uuid.UUID       `json:"component_id"`
-	BindingDigest []byte          `json:"binding_digest"`
-	Provider      string          `json:"provider"`
-	Licenses      []string        `json:"licenses"`
-	Evidence      json.RawMessage `json:"evidence"`
-	ExpiresAt     time.Time       `json:"expires_at"`
-}
-
-type LicenseProviderMetadatum struct {
-	Purl      string    `json:"purl"`
-	Provider  string    `json:"provider"`
-	Licenses  []string  `json:"licenses"`
-	FetchedAt time.Time `json:"fetched_at"`
-}
-
-type ActiveLicenseAssertion struct {
-	SnapshotID    uuid.UUID       `json:"snapshot_id"`
-	OrgID         uuid.UUID       `json:"org_id"`
-	RepoID        uuid.UUID       `json:"repo_id"`
-	SourceID      int64           `json:"source_id"`
-	Label         string          `json:"label"`
-	ComponentID   uuid.UUID       `json:"component_id"`
-	BindingDigest []byte          `json:"binding_digest"`
-	SourceKind    string          `json:"source_kind"`
-	Occurrence    string          `json:"occurrence"`
-	Relationship  string          `json:"relationship"`
-	Licenses      []string        `json:"licenses"`
-	LicensesRaw   []string        `json:"licenses_raw"`
-	Binding       json.RawMessage `json:"binding"`
-}
-
-type SnapshotLicenseDecision struct {
-	SnapshotID  uuid.UUID `json:"snapshot_id"`
-	ComponentID uuid.UUID `json:"component_id"`
-	Licenses    []string  `json:"licenses"`
 }

@@ -9,12 +9,15 @@ Partially implemented: offline CLI (rollout step 2) and repository dogfooding
   local Go/npm/Maven/Python/Cargo evidence, the embedded classifier, shipped
   filtering and repository overrides. It makes no network requests and uploads
   nothing. Scope is documented in [the CLI guide](../third-party-notices.md).
+- The CLI and snapshot notices API refuse incomplete documents by default.
+  Explicit previews use `--draft` or `draft=true` and label incomplete output.
 - `make notices` generates [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)
-  from the compiled Go binary and frontend lockfile. Existing CVSS attribution
-  is retained in [NOTICES.manual.md](../../NOTICES.manual.md).
+  from the compiled Go binary and the production UI's CycloneDX inventory.
+  [Manual notices](../../NOTICES.manual.md) cover ported code, generated
+  runtime helpers and bundled binaries. Both Make targets refuse gaps.
 - Regression fixtures exercise the real classifier and all five collectors;
   broader classifier/copyright accuracy benchmarking remains rollout step 1.
-- Server evidence storage, API/UI status, registry/deliverable evidence,
+- UI status, broader registry and deliverable evidence,
   release embedding/distribution and CI gates remain deferred. The existence
   of a generated document does not imply all gaps or legal obligations are met.
 
@@ -173,11 +176,19 @@ missing copyright evidence.
 
 ### 4. The notices document
 
-**Which components.** Only `shipped: yes` components of the release
-(ADR-045 §6). Development and build dependencies carry no distribution
-obligation; including them would bury the notices that matter and contradict
-the shipped view. Components marked shipped by an uploaded SBOM or a
-deliverable are always included.
+**Which components.** Attribute third-party code and assets shipped in
+the selected deliverable (ADR-045 §6). Keep the full dependency inventory
+for analysis. A lockfile records a resolution. A production dependency
+may be tree-shaken and a development dependency may contribute code or CSS.
+
+Prefer a complete build SBOM for the exact artifact and modules it covers.
+Include lazy chunks, generated helpers, styles and copied assets. A positive
+match in any delivered artifact counts. Absence from a partial inventory,
+a source map or a single chunk cannot exclude a component elsewhere.
+Apply explicit shipping rules to SBOM entries before inferring shipment
+from membership. For example, a Maven CycloneDX report may include build-only
+annotation processors. Record uncertainty when build evidence is missing. Never run repository build scripts during ordinary extraction,
+notice downloads or rendering.
 
 **Dual licences.** For an `OR` expression, the generator picks the
 alternative the licence policy prefers (allowed, then the least demanding
@@ -429,7 +440,14 @@ part of the product.
 
 ### 10. Hibou itself
 
-Hibou is the first user, and the reason for this ADR:
+Hibou's [local build adapter](../../site/notices.mjs) runs Vite in production
+mode without writing to the embedded UI directory. It records emitted npm
+modules across chunks, checks installed identities against the lockfile,
+and emits `tmp/notices/site.cdx.json`. The current UI also includes Tailwind
+styles, Vue's export helper and manually attributed Vite and Rollup helpers.
+Revisit the adapter when introducing new asset pipelines or copied files.
+
+The remaining release integration targets are as follows.
 
 - The release workflow runs `hibou deps notices --write` for the Go module
   and the web UI's npm packages, and embeds the result in the binary.

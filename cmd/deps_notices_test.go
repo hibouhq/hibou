@@ -40,6 +40,38 @@ func TestNoticesShippedFilteringAndPrivatePackages(t *testing.T) {
 	}
 }
 
+func TestNoticesMavenSBOMShippingRules(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "bom.cdx.json")
+	const bom = `{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"components":[
+		{"type":"library","group":"org.projectlombok","name":"lombok","version":"1.18.34","purl":"pkg:maven/org.projectlombok/lombok@1.18.34"},
+		{"type":"library","group":"org.example","name":"runtime","version":"1","purl":"pkg:maven/org.example/runtime@1"}]}`
+	if err := os.WriteFile(target, []byte(bom), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input, err := scanNoticesTargets(context.Background(), []string{target}, root, nil, nil, false)
+	if err != nil || len(input) != 2 {
+		t.Fatalf("scan: %+v %v", input, err)
+	}
+	const lombok = "pkg:maven/org.projectlombok/lombok"
+	cfg := &repoconfig.RepoConfig{Dependencies: &repoconfig.DependenciesConfig{NotShipped: []string{lombok}}}
+	kept, skipped, err := shippedComponents(input, cfg)
+	if err != nil || len(kept) != 1 || kept[0].Purl != "pkg:maven/org.example/runtime@1" || len(skipped.notShipped) != 1 {
+		t.Fatalf("SBOM exclusion: %+v %+v %v", kept, skipped, err)
+	}
+	cfg.Dependencies.Shipped = []string{lombok}
+	kept, _, err = shippedComponents(input, cfg)
+	if err != nil || len(kept) != 2 {
+		t.Fatalf("explicit inclusion: %+v %v", kept, err)
+	}
+	cfg.Dependencies.Shipped = nil
+	artifact := depinventory.Component{Purl: lombok + "@1.18.34", Name: "lombok", Version: "1.18.34", Ecosystem: "maven", Resolution: depinventory.ResolutionArtifact}
+	kept, skipped, err = shippedComponents(append(input, artifact), cfg)
+	if err != nil || len(kept) != 2 || len(skipped.notShipped) != 0 {
+		t.Fatalf("artifact evidence: %+v %+v %v", kept, skipped, err)
+	}
+}
+
 func TestNoticesIncludeCannotEscapeRepository(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	filename := filepath.Join(outside, "private.txt")
@@ -56,15 +88,15 @@ func TestNoticesIncludeCannotEscapeRepository(t *testing.T) {
 
 func resetNoticesFlags(t *testing.T) {
 	t.Helper()
-	write, check, format, config, cache, strict := noticesWrite, noticesCheck, noticesFormat, noticesConfigPath, noticesGoModCache, noticesStrict
+	write, check, format, config, cache, draft := noticesWrite, noticesCheck, noticesFormat, noticesConfigPath, noticesGoModCache, noticesDraft
 	t.Cleanup(func() {
-		noticesWrite, noticesCheck, noticesFormat, noticesConfigPath, noticesGoModCache, noticesStrict = write, check, format, config, cache, strict
+		noticesWrite, noticesCheck, noticesFormat, noticesConfigPath, noticesGoModCache, noticesDraft = write, check, format, config, cache, draft
 	})
 	noticesWrite, noticesCheck, noticesFormat, noticesConfigPath, noticesGoModCache = "", "", "", "", ""
-	noticesStrict = false
+	noticesDraft = false
 }
 
-func TestNoticesCLIWriteCheckAndStrict(t *testing.T) {
+func TestNoticesCLIWriteCheckAndDraft(t *testing.T) {
 	resetNoticesFlags(t)
 	root := t.TempDir()
 	write := func(name, content string) {
@@ -79,6 +111,11 @@ func TestNoticesCLIWriteCheckAndStrict(t *testing.T) {
 	write("MANUAL.txt", "Fixture manual attribution")
 	output := filepath.Join(root, "NOTICES.md")
 	noticesWrite = output
+	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 1)
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatalf("incomplete document written: %v", err)
+	}
+	noticesDraft = true
 	if err := runDepsNotices(context.Background(), []string{root}); err != nil {
 		t.Fatal(err)
 	}
@@ -86,16 +123,23 @@ func TestNoticesCLIWriteCheckAndStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(first), "absent") || !strings.Contains(string(first), "Fixture manual attribution") {
+	if !strings.Contains(string(first), "DRAFT") || !strings.Contains(string(first), "absent") || !strings.Contains(string(first), "Fixture manual attribution") {
 		t.Fatalf("output omitted a gap or target-relative include: %s", first)
 	}
 	noticesWrite, noticesCheck = "", output
 	if err := runDepsNotices(context.Background(), []string{root}); err != nil {
 		t.Fatal(err)
 	}
-	noticesStrict = true
+	noticesDraft = false
 	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 1)
-	noticesStrict = false
+	noticesWrite, noticesCheck = output, ""
+	write("NOTICES.md", "previous complete release")
+	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 1)
+	if got, err := os.ReadFile(output); err != nil || string(got) != "previous complete release" {
+		t.Fatalf("default write replaced existing document: %v", err)
+	}
+	noticesWrite, noticesCheck = "", output
+	noticesDraft = true
 	write("NOTICES.md", "out of date")
 	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 1)
 	noticesWrite = output
@@ -170,6 +214,7 @@ func TestNoticesCLIExplicitSBOMAndTextOutput(t *testing.T) {
 	if err := os.WriteFile(noticesConfigPath, []byte("version: 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	noticesDraft = true
 	noticesWrite = filepath.Join(root, "NOTICES.txt")
 	if err := runDepsNotices(context.Background(), []string{target}); err != nil {
 		t.Fatal(err)
@@ -178,7 +223,7 @@ func TestNoticesCLIExplicitSBOMAndTextOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(rendered), "THIRD-PARTY NOTICES\n") || !strings.Contains(string(rendered), "pkg:npm/fixture-api@1.2.3") {
+	if !strings.Contains(string(rendered), "DRAFT") || !strings.HasPrefix(string(rendered), "THIRD-PARTY NOTICES\n") || !strings.Contains(string(rendered), "pkg:npm/fixture-api@1.2.3") {
 		t.Fatalf("SBOM text output=%s", rendered)
 	}
 	noticesCheck, noticesWrite = noticesWrite, ""

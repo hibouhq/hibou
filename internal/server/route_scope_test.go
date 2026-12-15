@@ -168,6 +168,11 @@ func TestTokenScopeGuardEnforcesDeclaredRoutes(t *testing.T) {
 			apitoken.CapCoverage:        apitoken.AccessRead,
 		},
 	}
+	adminRead := orgWide
+	adminRead.Permissions = map[apitoken.Capability]apitoken.AccessLevel{apitoken.CapAdmin: apitoken.AccessRead}
+	adminWrite := orgWide
+	adminWrite.Permissions = map[apitoken.Capability]apitoken.AccessLevel{apitoken.CapAdmin: apitoken.AccessWrite}
+	const lookups = "/api/v1/orgs/github/acme/licenses/lookups"
 	emptyScope := apitoken.Scope{Org: "acme", Repos: apitoken.RepoSelector{Mode: apitoken.RepoAll}}
 
 	tests := []struct {
@@ -177,6 +182,14 @@ func TestTokenScopeGuardEnforcesDeclaredRoutes(t *testing.T) {
 		scope  apitoken.Scope
 		allow  bool
 	}{
+		{"lookup list requires org access", http.MethodGet, lookups, repoScoped, false},
+		{"lookup approvals require org access", http.MethodPut, lookups, repoScoped, false},
+		{"lookup list requires admin", http.MethodGet, lookups, orgWide, false},
+		{"admin can list lookup grants", http.MethodGet, lookups, adminRead, true},
+		{"read cannot change lookup grants", http.MethodPut, lookups, adminRead, false},
+		{"admin can change lookup grants", http.MethodPut, lookups, adminWrite, true},
+		{"notices in allowed repo", http.MethodGet, "/api/v1/orgs/github/acme/repos/api/notices", repoScoped, true},
+		{"notices in excluded repo", http.MethodGet, "/api/v1/orgs/github/acme/repos/web/notices", repoScoped, false},
 		{"coverage read in allowlist", http.MethodGet, "/api/v1/orgs/github/acme/repos/api/coverage", repoScoped, true},
 		{"coverage read outside allowlist", http.MethodGet, "/api/v1/orgs/github/acme/repos/web/coverage", repoScoped, false},
 		{"coverage read in another org", http.MethodGet, "/api/v1/orgs/github/other/repos/api/coverage", repoScoped, false},

@@ -126,7 +126,7 @@ func (q *Queries) ListOrgScanCoverage(ctx context.Context, arg ListOrgScanCovera
 }
 
 const listProducerRunsForRef = `-- name: ListProducerRunsForRef :many
-SELECT pr.id, pr.snapshot_id, pr.artifact_id, pr.run_index, pr.producer, pr.version, pr.config_digest, pr.scope, pr.scope_declared, pr.scope_paths, pr.outcome, pr.skipped_files, pr.finding_count, pr.detail, pr.created_at, pr.plan_id, pr.plan_job_id, s.commit_sha
+SELECT pr.id, pr.snapshot_id, pr.artifact_id, pr.run_index, pr.producer, pr.version, pr.config_digest, pr.scope, pr.scope_declared, pr.scope_paths, pr.outcome, pr.skipped_files, pr.finding_count, pr.detail, pr.created_at, pr.plan_id, pr.plan_job_id, pr.source_kind, pr.build_run_id, pr.build_attempt, s.commit_sha
 FROM producer_runs pr
 JOIN snapshots s ON s.id = pr.snapshot_id
 WHERE s.ref_id = $1 AND s.status IN ('complete', 'active')
@@ -152,6 +152,9 @@ type ListProducerRunsForRefRow struct {
 	CreatedAt     time.Time          `json:"created_at"`
 	PlanID        uuid.NullUUID      `json:"plan_id"`
 	PlanJobID     sql.NullString     `json:"plan_job_id"`
+	SourceKind    string             `json:"source_kind"`
+	BuildRunID    sql.NullString     `json:"build_run_id"`
+	BuildAttempt  sql.NullInt32      `json:"build_attempt"`
 	CommitSha     string             `json:"commit_sha"`
 }
 
@@ -183,6 +186,9 @@ func (q *Queries) ListProducerRunsForRef(ctx context.Context, refID uuid.UUID) (
 			&i.CreatedAt,
 			&i.PlanID,
 			&i.PlanJobID,
+			&i.SourceKind,
+			&i.BuildRunID,
+			&i.BuildAttempt,
 			&i.CommitSha,
 		); err != nil {
 			return nil, err

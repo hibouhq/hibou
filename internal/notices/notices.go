@@ -8,8 +8,10 @@
 package notices
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"sort"
 	"strings"
 
@@ -48,6 +50,9 @@ type File struct {
 	// License is the classifier's SPDX identifier, "" when it found none.
 	License    string
 	Confidence float64
+	// ClassifiedBy is set only when reading trusted worker results. It
+	// cannot be asserted by deserializing a supplied file.
+	ClassifiedBy string `json:"-"`
 }
 
 // Evidence is what a package ships about its own licence.
@@ -195,9 +200,9 @@ type Options struct {
 	Included   []Included
 }
 
-// Generate builds the document for the shipped components. Components are
-// deduplicated by purl; the result is sorted and deterministic.
-func Generate(components []Component, opts Options) *Document {
+// Use the same occurrence for local collection and rendering, even when
+// the inventory lists multiple modules for a single package.
+func canonicalComponents(components []Component) map[string]Component {
 	byPurl := map[string]Component{}
 	for _, c := range components {
 		if c.Purl == "" {
@@ -207,6 +212,31 @@ func Generate(components []Component, opts Options) *Document {
 			byPurl[c.Purl] = c
 		}
 	}
+	return byPurl
+}
+
+func validModule(module string) bool {
+	module = strings.ReplaceAll(module, `\`, "/")
+	return !strings.HasPrefix(module, "/") && !strings.Contains(module, ":") &&
+		!slices.Contains(strings.Split(module, "/"), "..")
+}
+
+type classification struct {
+	id         string
+	confidence float64
+}
+
+// Generate builds the document for the shipped components. Components are
+// deduplicated by purl; the result is sorted and deterministic.
+func Generate(components []Component, opts Options) *Document {
+	doc, _ := generate(context.Background(), components, opts)
+	return doc
+}
+
+func generate(ctx context.Context, components []Component, opts Options) (*Document, error) {
+	byPurl := canonicalComponents(components)
+	// Identical licence texts are common. Keep results local to this build.
+	classified := make(map[string]classification)
 	doc := &Document{Included: opts.Included}
 	if opts.Classifier != nil {
 		doc.Detector = opts.Classifier.Version()
@@ -220,8 +250,11 @@ func Generate(components []Component, opts Options) *Document {
 	}
 	sort.Strings(purls)
 	for _, purl := range purls {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		c := byPurl[purl]
-		entry, files := buildEntry(c, opts)
+		entry, files := buildEntry(c, opts, classified)
 		label := strings.TrimSpace(c.Name + " " + c.Version)
 		for _, f := range files {
 			id := textID(f.Text)
@@ -278,7 +311,7 @@ func Generate(components []Component, opts Options) *Document {
 		}
 		return doc.Obligations[i].Duty < doc.Obligations[j].Duty
 	})
-	return doc
+	return doc, ctx.Err()
 }
 
 func entryLess(a, b Entry) bool {
@@ -294,18 +327,14 @@ func entryLess(a, b Entry) bool {
 
 // buildEntry concludes one component: evidence, override, licence choice,
 // copyright lines and gaps. It returns the licence files that apply.
-func buildEntry(c Component, opts Options) (Entry, []File) {
+func buildEntry(c Component, opts Options, classified map[string]classification) (Entry, []File) {
 	entry := Entry{Component: c, Source: SourceNone}
 	var evidence Evidence
-	if c.Module != "" {
-		for _, segment := range strings.Split(strings.ReplaceAll(c.Module, "\\", "/"), "/") {
-			if segment == ".." || strings.HasPrefix(c.Module, "/") || strings.Contains(c.Module, ":") {
-				evidence.Issues = append(evidence.Issues, "component module is outside the inventory root")
-				entry.License, entry.Chosen = "NOASSERTION", "NOASSERTION"
-				entry.Gaps = gapsFor(entry, evidence, "", nil, false)
-				return entry, nil
-			}
-		}
+	if !validModule(c.Module) {
+		evidence.Issues = append(evidence.Issues, "component module is outside the inventory root")
+		entry.License, entry.Chosen = "NOASSERTION", "NOASSERTION"
+		entry.Gaps = gapsFor(entry, evidence, "", nil, false)
+		return entry, nil
 	}
 	for _, collector := range opts.Collectors {
 		if !collector.Handles(c) {
@@ -316,9 +345,18 @@ func buildEntry(c Component, opts Options) (Entry, []File) {
 			break
 		}
 	}
-	for i := range evidence.Files {
-		if opts.Classifier != nil {
-			evidence.Files[i].License, evidence.Files[i].Confidence = opts.Classifier.Classify([]byte(evidence.Files[i].Text))
+	if opts.Classifier != nil {
+		evidence.Files = slices.Clone(evidence.Files)
+		for i, file := range evidence.Files {
+			if file.ClassifiedBy != "" && file.ClassifiedBy == opts.Classifier.Version() {
+				continue
+			}
+			result, ok := classified[file.Text]
+			if !ok {
+				result.id, result.confidence = opts.Classifier.Classify([]byte(file.Text))
+				classified[file.Text] = result
+			}
+			evidence.Files[i].License, evidence.Files[i].Confidence = result.id, result.confidence
 		}
 	}
 	override, overridden := matchOverride(opts.Overrides, c.Purl)
@@ -332,9 +370,17 @@ func buildEntry(c Component, opts Options) (Entry, []File) {
 	detected = uniqueSorted(detected)
 	declared := strings.TrimSpace(evidence.Declared)
 
+	// ADR-064 §3: an override first, then the licence files the package
+	// ships, then its declaration. Files that match the declaration
+	// corroborate it and the declared expression is kept, so two files
+	// matching "MIT OR Apache-2.0" stay an OR. A file the declaration does
+	// not name outranks it; the declaration is kept beside it so no
+	// obligation is dropped, and gapsFor reports the disagreement.
 	switch {
 	case overridden && override.License != "":
 		entry.License = override.License
+	case declared != "" && len(detected) > 0 && !corroborates(declared, detected):
+		entry.License = filesBeforeDeclaration(detected, declared)
 	case declared != "":
 		entry.License = declared
 	case len(detected) > 0:
@@ -376,6 +422,46 @@ func buildEntry(c Component, opts Options) (Entry, []File) {
 	return entry, files
 }
 
+// UnnamedLicenses returns the licence identifiers found in a package's files
+// that none of its declared expressions names, sorted. An empty result means
+// the files corroborate the declarations (ADR-064 §3). The licence gate and
+// the notices use the same rule.
+func UnnamedLicenses(declared, detected []string) []string {
+	named := map[string]bool{}
+	for _, expression := range declared {
+		for _, id := range expressionIDs(expression) {
+			named[strings.ToLower(id)] = true
+		}
+	}
+	var out []string
+	for _, expression := range detected {
+		for _, id := range expressionIDs(expression) {
+			if !named[strings.ToLower(id)] {
+				out = append(out, id)
+			}
+		}
+	}
+	return uniqueSorted(out)
+}
+
+// corroborates reports whether every licence identified in the files is
+// named by the declared expression.
+func corroborates(declared string, detected []string) bool {
+	return len(UnnamedLicenses([]string{declared}, detected)) == 0
+}
+
+// filesBeforeDeclaration concludes a package whose files identify a licence
+// its declaration does not name: the file licences first, then the
+// declaration, joined with AND.
+func filesBeforeDeclaration(detected []string, declared string) string {
+	parts := append([]string{}, detected...)
+	upper := " " + strings.ToUpper(declared) + " "
+	if strings.Contains(upper, " OR ") || strings.Contains(upper, " AND ") {
+		declared = "(" + declared + ")"
+	}
+	return strings.Join(append(parts, declared), " AND ")
+}
+
 func gapsFor(entry Entry, evidence Evidence, declared string, detected []string, overridden bool) []Gap {
 	var gaps []Gap
 	for _, issue := range evidence.Issues {
@@ -409,18 +495,7 @@ func gapsFor(entry Entry, evidence Evidence, declared string, detected []string,
 		}
 	}
 	if declared != "" && len(detected) > 0 && !overridden {
-		declaredIDs := map[string]bool{}
-		for _, id := range expressionIDs(declared) {
-			declaredIDs[id] = true
-		}
-		var extra []string
-		for _, detectedExpression := range detected {
-			for _, id := range expressionIDs(detectedExpression) {
-				if !declaredIDs[id] {
-					extra = append(extra, id)
-				}
-			}
-		}
+		extra := UnnamedLicenses([]string{declared}, detected)
 		if len(extra) > 0 {
 			gaps = append(gaps, Gap{GapDisagreement,
 				"declared " + declared + ", licence file is " + strings.Join(extra, ", "),

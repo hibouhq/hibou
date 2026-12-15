@@ -20,10 +20,8 @@ import (
 )
 
 // The shipped attribute (ADR-045 §6): which components reach clients.
-// Evidence first (an uploaded SBOM), then the not-shipped lists in
-// precedence order (built-in defaults, organization, repository entries
-// recorded in the UI, the repository's .hibou.yaml), then trusted declared
-// scopes. Everything stays listed; the attribute filters.
+// Explicit shipping rules precede uploaded SBOMs, built-in defaults and
+// trusted declared scopes. All components stay in the inventory.
 
 // shippingEntryResponse is one list entry with where it comes from.
 type shippingEntryResponse struct {
@@ -56,6 +54,7 @@ type shippingResponse struct {
 
 // shippingContext is the policy with the material it was built from.
 type shippingContext struct {
+	loadErr error // Notices must not publish a partial shipping policy.
 	policy  *shipped.Policy
 	entries []shippingEntryResponse
 	cfg     *repoconfig.RepoConfig
@@ -63,11 +62,17 @@ type shippingContext struct {
 
 // buildShippingPolicy assembles the policy for one snapshot's labels.
 func (s *Server) buildShippingPolicy(ctx context.Context, org *store.Organization, repo *store.Repository, cfg *repoconfig.RepoConfig, labels map[uuid.UUID]json.RawMessage) *shippingContext {
+	return s.buildShippingPolicyWithQueries(ctx, s.queries, org, repo, cfg, labels)
+}
+
+func (s *Server) buildShippingPolicyWithQueries(ctx context.Context, q *store.Queries, org *store.Organization, repo *store.Repository, cfg *repoconfig.RepoConfig, labels map[uuid.UUID]json.RawMessage) *shippingContext {
 	out := &shippingContext{policy: &shipped.Policy{ExtractorSource: depInventoryArtifactFilename}, cfg: cfg}
 	var overrides *shipped.List
 	if cfg != nil && cfg.Dependencies != nil {
 		if list, err := shipped.Parse(cfg.Dependencies.Shipped); err == nil {
 			overrides = list
+		} else {
+			out.loadErr = err
 		}
 		out.policy.Overrides = overrides
 		out.policy.Covers = cfg.Dependencies.SBOMCovers
@@ -94,7 +99,9 @@ func (s *Server) buildShippingPolicy(ctx context.Context, org *store.Organizatio
 			}
 			kept = append(kept, pattern)
 		}
-		if list, err := shipped.Parse(kept); err == nil && !list.Empty() {
+		if list, err := shipped.Parse(kept); err != nil {
+			out.loadErr = err
+		} else if !list.Empty() {
 			out.policy.Sources = append(out.policy.Sources, shipped.Source{Name: name, List: list})
 		}
 	}
@@ -109,7 +116,7 @@ func (s *Server) buildShippingPolicy(ctx context.Context, org *store.Organizatio
 		if repo != nil {
 			repoID = &repo.ID
 		}
-		if entries, err := s.queries.ListNotShippedEntries(ctx, org.ID, repoID); err == nil {
+		if entries, err := q.ListNotShippedEntries(ctx, org.ID, repoID); err == nil {
 			for _, entry := range entries {
 				id := entry.ID
 				response := shippingEntryResponse{ID: &id, Pattern: entry.Pattern, Reason: entry.Reason, CreatedBy: entry.CreatedBy, CreatedAt: entry.CreatedAt.Format("2006-01-02T15:04:05Z07:00"), Overridden: overridden(entry.Pattern)}
@@ -123,6 +130,7 @@ func (s *Server) buildShippingPolicy(ctx context.Context, org *store.Organizatio
 				out.entries = append(out.entries, response)
 			}
 		} else {
+			out.loadErr = err
 			s.log.Warn().Err(err).Str("org_id", org.ID.String()).Msg("list not-shipped entries")
 		}
 		defaults := cooldown.ParseOrgDefaults(org.Settings)
@@ -133,14 +141,14 @@ func (s *Server) buildShippingPolicy(ctx context.Context, org *store.Organizatio
 			}
 		}
 	}
-	addSource(shipped.SourceOrganization, orgPatterns)
-	addSource(shipped.SourceRepository, repoPatterns)
 	if cfg != nil && cfg.Dependencies != nil {
 		for _, pattern := range cfg.Dependencies.NotShipped {
 			out.entries = append(out.entries, shippingEntryResponse{Pattern: pattern, Source: shipped.SourceConfig})
 		}
 		addSource(shipped.SourceConfig, cfg.Dependencies.NotShipped)
 	}
+	addSource(shipped.SourceRepository, repoPatterns)
+	addSource(shipped.SourceOrganization, orgPatterns)
 	for _, raw := range labels {
 		for _, source := range provenance.FromLabels(raw).InventorySources {
 			if source != depInventoryArtifactFilename {

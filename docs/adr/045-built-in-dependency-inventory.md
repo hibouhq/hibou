@@ -962,13 +962,17 @@ What `shipped` drives:
 - **Uses everything**: the Dependencies and Vulnerabilities tabs (with the
   filter), search, CVE subscriptions, malicious-package alerts.
 
-How `shipped` is decided:
+How `shipped` is decided, in order. A component identified directly in a
+delivered artifact ships. Otherwise `dependencies.shipped` takes precedence
+over explicit not-shipped rules from the repository and organization.
+Apply those rules even to a CI upload. A build tool may include dependencies
+that are absent from the packaged application. For remaining components:
 
 | Situation | `shipped: yes` | `shipped: no` |
 |---|---|---|
 | Deliverables analysed for the release (ADR-046) | What they contain, **in addition to** what the other rows already mark shipped | Unchanged: a deliverable never turns an existing component to not shipped (§5.3) |
-| An SBOM is uploaded for the snapshot | What **the SBOM** lists: the team built it for clients and it reflects the real packaging | Extraction components not in the SBOM, labelled "not in uploaded SBOM" |
-| Neither | All components **except** those matching the not-shipped list | Components matching the list |
+| An SBOM is uploaded for the snapshot | Components listed in the SBOM, ahead of built-in defaults and trusted dev/test scopes | Extraction components not in the SBOM, labelled "not in uploaded SBOM" |
+| Neither | Components remaining after defaults and trusted scopes | Components matching built-in defaults or trusted dev/test scopes |
 
 When an SBOM covers only some modules (Java uploaded, TypeScript not), the
 repository declares what it covers (`sbom_covers`, §8); the other modules
@@ -1000,9 +1004,9 @@ mechanism for every ecosystem (Go included):
 Safeguards:
 
 - The counts are always side by side: **34 shipped · 54 total**.
-- A pattern matching a component that an uploaded SBOM or a deliverable
-  reports is ignored for that component, with a warning: the evidence says it
-  ships.
+- An uploaded SBOM can supersede a built-in default. Show the ignored
+  default. Keep explicitly excluded components in the inventory with the
+  matching rule, including when both extraction and CI report them.
 - **Gates on not-shipped components** (PR gates and release gates, ADR-018,
   ADR-032), configured per repository with `dependencies.gate_not_shipped`
   (§8). The default lets dev and build dependencies through, so ordinary

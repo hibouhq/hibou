@@ -3215,6 +3215,16 @@ definitions:
       uptime_seconds:
         type: number
     type: object
+  server.noticesBlockedResponse:
+    properties:
+      blocking:
+        description: |-
+          Blocking holds the same lines `hibou deps notices` reports for
+          the same evidence.
+        items:
+          type: string
+        type: array
+    type: object
   server.offlineBundleStatus:
     properties:
       catalog_revision:
@@ -10470,6 +10480,68 @@ paths:
       summary: Retract a manual or agent finding
       tags:
       - findings
+  /orgs/{provider}/{slug}/repos/{repoSlug}/notices:
+    get:
+      description: Renders the notices of the shipped components from stored licence
+        evidence. Incomplete documents return 409 with blocking reasons unless draft=true
+        requests a labeled preview.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: 'Snapshot ID (default: latest on the ref)'
+        in: query
+        name: snapshot
+        type: string
+      - description: 'Ref name (default: default branch)'
+        in: query
+        name: ref
+        type: string
+      - description: markdown (default) or text
+        in: query
+        name: format
+        type: string
+      - description: Allow a labeled preview with gaps
+        in: query
+        name: draft
+        type: boolean
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: string
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "409":
+          description: Conflict
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/server.noticesBlockedResponse'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Third-party notices of a snapshot
+      tags:
+      - dependencies
   /orgs/{provider}/{slug}/repos/{repoSlug}/reachability:
     post:
       consumes:

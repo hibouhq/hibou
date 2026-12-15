@@ -1066,6 +1066,7 @@ func (s *Server) routes(siteFS fs.FS) {
 						r.Get("/{repoSlug}/dependencies/extraction", s.handleGetDepExtractionStatus)
 						// Shipped attribute and the repository not-shipped list (ADR-045 §6).
 						r.Get("/{repoSlug}/dependencies/shipping", s.handleGetDependencyShipping)
+						r.Get("/{repoSlug}/notices", s.handleGetRepoNotices)
 						r.Post("/{repoSlug}/dependencies/not-shipped", s.handleAddRepoNotShipped)
 						r.Delete("/{repoSlug}/dependencies/not-shipped/{entryID}", s.handleDeleteRepoNotShipped)
 						r.With(limitScans).Post("/{repoSlug}/releases/extract-all", s.handleExtractAllReleases)

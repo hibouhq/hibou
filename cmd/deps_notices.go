@@ -27,7 +27,7 @@ var (
 	noticesWrite        string
 	noticesCheck        string
 	noticesFormat       string
-	noticesStrict       bool
+	noticesDraft        bool
 	noticesConfigPath   string
 	noticesGoModCache   string
 	noticesGoRoot       string
@@ -52,9 +52,8 @@ when your build produces its own. Components that do not ship are left out:
 the not-shipped lists of .hibou.yaml, and dev or test scopes unless
 notices.dev_scopes is "keep".
 
-A component whose notice is incomplete is never dropped: it is listed with a
-gap and the way to fix it. --check fails when the committed file is out of
-date; --strict also fails on gaps.
+Missing evidence blocks output and exits with code 1. Use --draft to
+review an incomplete document. --check also fails on file drift.
 
 No network call is made and nothing is uploaded.
 
@@ -63,7 +62,7 @@ Examples:
   hibou deps notices --check THIRD_PARTY_NOTICES.md
   hibou deps notices build/app.cdx.json web.cdx.json --write THIRD_PARTY_NOTICES.md
   hibou deps notices --format text --write dist/THIRD_PARTY_NOTICES.txt
-  hibou deps notices --strict --check THIRD_PARTY_NOTICES.md`,
+  hibou deps notices --draft --write NOTICES.preview.md`,
 	Args: cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		for _, flag := range []string{"write", "check"} {
@@ -82,7 +81,7 @@ func init() {
 	depsNoticesCmd.Flags().StringVar(&noticesWrite, "write", "", "Write the notices to this file")
 	depsNoticesCmd.Flags().StringVar(&noticesCheck, "check", "", "Exit 1, with the diff, if this file differs from the generated notices")
 	depsNoticesCmd.Flags().StringVar(&noticesFormat, "format", "", "Output: markdown, text (default: from the file extension, else markdown)")
-	depsNoticesCmd.Flags().BoolVar(&noticesStrict, "strict", false, "Exit 1 when a shipped component has a gap")
+	depsNoticesCmd.Flags().BoolVar(&noticesDraft, "draft", false, "Allow a labeled draft when shipped components have gaps")
 	depsNoticesCmd.Flags().StringVar(&noticesConfigPath, "config", "", "Path of .hibou.yaml (default: the directory target, or current directory)")
 	depsNoticesCmd.Flags().StringVar(&noticesGoModCache, "gomodcache", "", "Go module cache (default GOMODCACHE, else GOPATH/pkg/mod)")
 	depsNoticesCmd.Flags().StringVar(&noticesGoRoot, "goroot", "", "Matching Go installation for runtime licence evidence (default local GOROOT)")
@@ -166,29 +165,36 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 	for _, o := range noticesCfg.Overrides {
 		overrides = append(overrides, notices.Override{Purl: o.Purl, License: o.License, Copyright: o.Copyright, Choose: o.Choose, Reason: o.Reason})
 	}
-	doc := notices.Generate(components, notices.Options{
-		Collectors: notices.LocalCollectors(notices.CacheOptions{
-			Root:         root,
-			GoModCache:   noticesGoModCache,
-			GoRoot:       noticesGoRoot,
-			MavenRepo:    noticesMavenRepo,
-			SitePackages: noticesSitePackages,
-			CargoHome:    noticesCargoHome,
-		}),
-		Classifier: classifier,
+	// Collection reads the local package caches; Build is the path the
+	// server shares (ADR-064 §1), so the same evidence gives the same bytes.
+	evidence := notices.Collect(components, notices.LocalCollectors(notices.CacheOptions{
+		Root:         root,
+		GoModCache:   noticesGoModCache,
+		GoRoot:       noticesGoRoot,
+		MavenRepo:    noticesMavenRepo,
+		SitePackages: noticesSitePackages,
+		CargoHome:    noticesCargoHome,
+	}))
+	out, err := notices.BuildContext(ctx, notices.Input{
+		Draft:      noticesDraft,
+		Components: components,
+		Evidence:   evidence,
 		Overrides:  overrides,
 		Included:   included,
-	})
-	rendered, err := notices.Render(doc, format)
+	}, classifier, format)
 	if err != nil {
 		return exitError{2, err}
 	}
+	doc, rendered := out.Document, out.Rendered
 
 	reportNotices(doc, skipped)
 	if err := ctx.Err(); err != nil {
 		return exitError{2, err}
 	}
 
+	if !noticesDraft && len(out.Blocking) > 0 {
+		return exitError{1, fmt.Errorf("%d shipped component(s) have gaps. Use --draft to preview incomplete notices", doc.GapCount())}
+	}
 	switch {
 	case checkSet:
 		committed, err := os.ReadFile(check)
@@ -210,9 +216,6 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 		fmt.Fprintf(os.Stderr, "wrote %s\n", write)
 	default:
 		fmt.Print(rendered)
-	}
-	if noticesStrict && doc.GapCount() > 0 {
-		return exitError{1, fmt.Errorf("%d shipped component(s) have gaps (--strict)", doc.GapCount())}
 	}
 	return nil
 }
@@ -441,9 +444,11 @@ func shippedComponents(all []depinventory.Component, cfg *repoconfig.RepoConfig)
 			continue
 		}
 		decision := policy.Decide(shipped.Candidate{
-			Purl: c.Purl, Ecosystem: c.Ecosystem, Modules: []string{c.Module}, Paths: []string{c.Path}, Scopes: c.Scopes,
+			FromSBOM: c.Extractor == "sbom",
+			Purl:     c.Purl, Ecosystem: c.Ecosystem, Modules: []string{c.Module}, Paths: []string{c.Path}, Scopes: c.Scopes,
 		})
-		if !decision.Shipped {
+		// Only direct evidence from a delivered artifact overrides the lists.
+		if c.Resolution != depinventory.ResolutionArtifact && !decision.Shipped {
 			if _, seen := reasons[c.Purl]; !seen {
 				reasons[c.Purl] = decision.Reason
 			}
@@ -531,7 +536,7 @@ func reportNotices(doc *notices.Document, skipped noticesSkipped) {
 	fmt.Fprintln(os.Stderr)
 	for _, entry := range doc.Entries {
 		for _, gap := range entry.Gaps {
-			fmt.Fprintf(os.Stderr, "  - %s %s   %s\n       fix: %s\n", entry.Name, entry.Version, gap.Message, gap.Fix)
+			fmt.Fprintf(os.Stderr, "  - %s\n       fix: %s\n", entry.BlockingReason(gap), gap.Fix)
 		}
 	}
 }

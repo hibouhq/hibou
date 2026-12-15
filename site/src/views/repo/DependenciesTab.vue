@@ -295,7 +295,7 @@
           <span
             v-if="shipping.uploaded_sbom"
             class="ml-2 text-gray-500"
-          >· an uploaded SBOM decides what ships{{ shipping.sbom_covers?.length ? ` for ${shipping.sbom_covers.join(', ')}` : '' }}</span>
+          >· explicit shipping rules also apply to the uploaded SBOM{{ shipping.sbom_covers?.length ? ` for ${shipping.sbom_covers.join(', ')}` : '' }}</span>
         </summary>
         <ul class="mt-2 divide-y divide-surface-border-subtle">
           <li

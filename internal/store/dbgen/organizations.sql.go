@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -41,14 +42,27 @@ type CreateOrganizationParams struct {
 	Provider    string `json:"provider"`
 }
 
-func (q *Queries) CreateOrganization(ctx context.Context, arg CreateOrganizationParams) (Organization, error) {
+type CreateOrganizationRow struct {
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Slug              string          `json:"slug"`
+	DisplayName       string          `json:"display_name"`
+	Provider          string          `json:"provider"`
+	Settings          json.RawMessage `json:"settings"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
+	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+}
+
+func (q *Queries) CreateOrganization(ctx context.Context, arg CreateOrganizationParams) (CreateOrganizationRow, error) {
 	row := q.db.QueryRowContext(ctx, createOrganization,
 		arg.Name,
 		arg.Slug,
 		arg.DisplayName,
 		arg.Provider,
 	)
-	var i Organization
+	var i CreateOrganizationRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -84,9 +98,22 @@ type GetOrganizationByForgeAccountIDParams struct {
 	ForgeAccountID sql.NullString `json:"forge_account_id"`
 }
 
-func (q *Queries) GetOrganizationByForgeAccountID(ctx context.Context, arg GetOrganizationByForgeAccountIDParams) (Organization, error) {
+type GetOrganizationByForgeAccountIDRow struct {
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Slug              string          `json:"slug"`
+	DisplayName       string          `json:"display_name"`
+	Provider          string          `json:"provider"`
+	Settings          json.RawMessage `json:"settings"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
+	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+}
+
+func (q *Queries) GetOrganizationByForgeAccountID(ctx context.Context, arg GetOrganizationByForgeAccountIDParams) (GetOrganizationByForgeAccountIDRow, error) {
 	row := q.db.QueryRowContext(ctx, getOrganizationByForgeAccountID, arg.Provider, arg.ForgeAccountID)
-	var i Organization
+	var i GetOrganizationByForgeAccountIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -108,9 +135,22 @@ FROM organizations
 WHERE id = $1
 `
 
-func (q *Queries) GetOrganizationByID(ctx context.Context, id uuid.UUID) (Organization, error) {
+type GetOrganizationByIDRow struct {
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Slug              string          `json:"slug"`
+	DisplayName       string          `json:"display_name"`
+	Provider          string          `json:"provider"`
+	Settings          json.RawMessage `json:"settings"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
+	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+}
+
+func (q *Queries) GetOrganizationByID(ctx context.Context, id uuid.UUID) (GetOrganizationByIDRow, error) {
 	row := q.db.QueryRowContext(ctx, getOrganizationByID, id)
-	var i Organization
+	var i GetOrganizationByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -137,9 +177,22 @@ type GetOrganizationByProviderAndSlugParams struct {
 	Slug     string `json:"slug"`
 }
 
-func (q *Queries) GetOrganizationByProviderAndSlug(ctx context.Context, arg GetOrganizationByProviderAndSlugParams) (Organization, error) {
+type GetOrganizationByProviderAndSlugRow struct {
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Slug              string          `json:"slug"`
+	DisplayName       string          `json:"display_name"`
+	Provider          string          `json:"provider"`
+	Settings          json.RawMessage `json:"settings"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
+	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+}
+
+func (q *Queries) GetOrganizationByProviderAndSlug(ctx context.Context, arg GetOrganizationByProviderAndSlugParams) (GetOrganizationByProviderAndSlugRow, error) {
 	row := q.db.QueryRowContext(ctx, getOrganizationByProviderAndSlug, arg.Provider, arg.Slug)
-	var i Organization
+	var i GetOrganizationByProviderAndSlugRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -161,15 +214,28 @@ FROM organizations
 ORDER BY name ASC
 `
 
-func (q *Queries) ListOrganizations(ctx context.Context) ([]Organization, error) {
+type ListOrganizationsRow struct {
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Slug              string          `json:"slug"`
+	DisplayName       string          `json:"display_name"`
+	Provider          string          `json:"provider"`
+	Settings          json.RawMessage `json:"settings"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
+	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+}
+
+func (q *Queries) ListOrganizations(ctx context.Context) ([]ListOrganizationsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listOrganizations)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Organization{}
+	items := []ListOrganizationsRow{}
 	for rows.Next() {
-		var i Organization
+		var i ListOrganizationsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
@@ -211,15 +277,28 @@ type ListOrganizationsByUserParams struct {
 	Offset int32     `json:"offset"`
 }
 
-func (q *Queries) ListOrganizationsByUser(ctx context.Context, arg ListOrganizationsByUserParams) ([]Organization, error) {
+type ListOrganizationsByUserRow struct {
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Slug              string          `json:"slug"`
+	DisplayName       string          `json:"display_name"`
+	Provider          string          `json:"provider"`
+	Settings          json.RawMessage `json:"settings"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
+	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+}
+
+func (q *Queries) ListOrganizationsByUser(ctx context.Context, arg ListOrganizationsByUserParams) ([]ListOrganizationsByUserRow, error) {
 	rows, err := q.db.QueryContext(ctx, listOrganizationsByUser, arg.UserID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Organization{}
+	items := []ListOrganizationsByUserRow{}
 	for rows.Next() {
-		var i Organization
+		var i ListOrganizationsByUserRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
@@ -280,9 +359,22 @@ type UpdateOrganizationParams struct {
 	DisplayName string    `json:"display_name"`
 }
 
-func (q *Queries) UpdateOrganization(ctx context.Context, arg UpdateOrganizationParams) (Organization, error) {
+type UpdateOrganizationRow struct {
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Slug              string          `json:"slug"`
+	DisplayName       string          `json:"display_name"`
+	Provider          string          `json:"provider"`
+	Settings          json.RawMessage `json:"settings"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
+	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+}
+
+func (q *Queries) UpdateOrganization(ctx context.Context, arg UpdateOrganizationParams) (UpdateOrganizationRow, error) {
 	row := q.db.QueryRowContext(ctx, updateOrganization, arg.ID, arg.Name, arg.DisplayName)
-	var i Organization
+	var i UpdateOrganizationRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -310,9 +402,22 @@ type UpdateOrganizationSettingsParams struct {
 	Settings json.RawMessage `json:"settings"`
 }
 
-func (q *Queries) UpdateOrganizationSettings(ctx context.Context, arg UpdateOrganizationSettingsParams) (Organization, error) {
+type UpdateOrganizationSettingsRow struct {
+	ID                uuid.UUID       `json:"id"`
+	Name              string          `json:"name"`
+	Slug              string          `json:"slug"`
+	DisplayName       string          `json:"display_name"`
+	Provider          string          `json:"provider"`
+	Settings          json.RawMessage `json:"settings"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ForgeAccountID    sql.NullString  `json:"forge_account_id"`
+	ForgeAccountLogin sql.NullString  `json:"forge_account_login"`
+}
+
+func (q *Queries) UpdateOrganizationSettings(ctx context.Context, arg UpdateOrganizationSettingsParams) (UpdateOrganizationSettingsRow, error) {
 	row := q.db.QueryRowContext(ctx, updateOrganizationSettings, arg.ID, arg.Settings)
-	var i Organization
+	var i UpdateOrganizationSettingsRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,

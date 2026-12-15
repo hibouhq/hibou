@@ -555,7 +555,7 @@ var depsNotShippedListCmd = &cobra.Command{
 			return err
 		}
 		if info.UploadedSBOM {
-			fmt.Println("\nAn uploaded SBOM decides what ships for this repository; the lists apply outside its coverage.")
+			fmt.Println("\nExplicit shipping rules also apply to components in the uploaded SBOM.")
 		}
 		if len(info.Undeclared) > 0 {
 			fmt.Printf("Not in the uploaded SBOM, undeclared: %s (set dependencies.sbom_covers)\n", strings.Join(info.Undeclared, ", "))

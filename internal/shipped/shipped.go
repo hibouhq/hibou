@@ -147,7 +147,7 @@ var DefaultPatterns = []string{
 	"ecosystem:ansible",
 }
 
-// Source names, in precedence order for the reason text.
+// Source names for the reason text.
 const (
 	SourceDefault      = "default"
 	SourceOrganization = "organization"
@@ -178,15 +178,15 @@ func IsDevScope(scope string) bool {
 
 // Policy decides the shipped attribute for one snapshot (ADR-045 §6).
 type Policy struct {
-	// Sources are the not-shipped lists in precedence order: default,
-	// organization, repository (UI-managed), .hibou.yaml.
+	// Sources are the not-shipped lists in precedence order. Built-in
+	// defaults always come after explicit patterns.
 	Sources []Source
 	// Overrides are the repository's `dependencies.shipped` patterns: a
 	// match cancels any list entry.
 	Overrides *List
 	// UploadedSBOM is true when the snapshot has an SBOM from the team's
-	// own build; what it lists ships, what it omits does not, inside the
-	// paths Covers declares (all of them when Covers is empty).
+	// own build. In the absence of explicit rules, omissions count only
+	// inside Covers (all modules when Covers is empty).
 	UploadedSBOM bool
 	Covers       []string
 	// ExtractorSource is the file name of the built-in extractor's document
@@ -201,6 +201,9 @@ type Policy struct {
 type Candidate struct {
 	Purl      string
 	Ecosystem string
+	// FromSBOM marks a standalone CLI input. Its omissions have no bearing
+	// on other targets, unlike a snapshot upload with declared coverage.
+	FromSBOM bool
 	// Sources are the artifacts that reported the component.
 	Sources []string
 	Modules []string
@@ -214,44 +217,42 @@ type Decision struct {
 	// Reason is empty when shipped by default; otherwise it says which
 	// evidence or pattern decided, e.g. "organization: pkg:npm/@types/*".
 	Reason string
-	// Ignored names a list pattern that matched a component an uploaded
-	// SBOM reports anyway: the evidence says it ships.
+	// Ignored names a built-in default superseded by SBOM membership.
 	Ignored string
 }
 
-// Decide applies the rules of ADR-045 §6 in order: evidence (an uploaded
-// SBOM), then overrides, then the lists, then trusted declared scopes,
-// then shipped.
+// Decide applies explicit shipping rules before SBOM membership. A build
+// SBOM may include dependencies such as Maven annotation processors.
 func (p *Policy) Decide(c Candidate) Decision {
 	if p == nil {
 		return Decision{Shipped: true}
 	}
 	paths := append(append([]string{}, c.Modules...), c.Paths...)
+	if pattern, ok := p.Overrides.Match(c.Purl, c.Ecosystem, paths); ok {
+		return Decision{Shipped: true, Reason: "shipped: " + pattern + " in " + SourceConfig}
+	}
 	listMatch, listSource := p.matchLists(c, paths)
-
+	if listMatch != "" && listSource != SourceDefault {
+		return Decision{Shipped: false, Reason: listSource + ": " + listMatch}
+	}
+	fromSBOM := c.FromSBOM
 	if p.UploadedSBOM {
-		fromUpload := false
 		for _, source := range c.Sources {
 			if source != p.ExtractorSource {
-				fromUpload = true
+				fromSBOM = true
 				break
 			}
 		}
-		if fromUpload {
-			decision := Decision{Shipped: true}
-			if listMatch != "" {
-				decision.Ignored = listSource + ": " + listMatch
-			}
-			return decision
-		}
-		if len(c.Sources) > 0 && p.covers(c.Modules) {
+		if !fromSBOM && len(c.Sources) > 0 && p.covers(c.Modules) {
 			return Decision{Shipped: false, Reason: "not in " + SourceSBOM}
 		}
 	}
-	if p.Overrides != nil {
-		if pattern, ok := p.Overrides.Match(c.Purl, c.Ecosystem, paths); ok {
-			return Decision{Shipped: true, Reason: "shipped: " + pattern + " in " + SourceConfig}
+	if fromSBOM {
+		decision := Decision{Shipped: true}
+		if listMatch != "" {
+			decision.Ignored = listSource + ": " + listMatch
 		}
+		return decision
 	}
 	if listMatch != "" {
 		return Decision{Shipped: false, Reason: listSource + ": " + listMatch}
@@ -267,10 +268,18 @@ func (p *Policy) Decide(c Candidate) Decision {
 }
 
 func (p *Policy) matchLists(c Candidate, paths []string) (string, string) {
+	var defaults *List
 	for _, source := range p.Sources {
+		if source.Name == SourceDefault {
+			defaults = source.List
+			continue
+		}
 		if pattern, ok := source.List.Match(c.Purl, c.Ecosystem, paths); ok {
 			return pattern, source.Name
 		}
+	}
+	if pattern, ok := defaults.Match(c.Purl, c.Ecosystem, paths); ok {
+		return pattern, SourceDefault
 	}
 	return "", ""
 }

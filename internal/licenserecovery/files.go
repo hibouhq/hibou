@@ -108,8 +108,26 @@ func withPackageFiles(r Result, files map[string][]byte, manifest string) Result
 		texts = append(texts, file)
 	}
 	r.Evidence["files"] = texts
+	// Keep the manifest separate from the concluded licenses. File IDs
+	// alone cannot reconstruct an OR or a disagreement.
+	if len(r.Licenses) > 0 {
+		r.Evidence["archive_declarations"] = slices.Clone(r.Licenses)
+	}
 	if len(ids) > 0 {
-		r.Licenses = license.NormalizeSourceLicenses("package", "", append(r.Licenses, ids...))
+		// ADR-064 §3: files that match the archive's own declaration
+		// corroborate it and add nothing, so both texts of "MIT OR
+		// Apache-2.0" keep the OR. A licence the declaration does not name
+		// is kept beside it. file_licenses lets the gate apply the same rule
+		// to a snapshot-local declaration.
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		r.Evidence["file_licenses"] = ids
+		// On disagreement the shared renderer and SQL gate require all
+		// file licenses alongside the declaration. Keeping only the extra
+		// IDs could let an OR branch discard a license from an actual file.
+		if len(r.Licenses) == 0 || len(notices.UnnamedLicenses(r.Licenses, ids)) > 0 {
+			r.Licenses = license.NormalizeSourceLicenses("package", "", append(r.Licenses, ids...))
+		}
 		delete(r.Evidence, "reason")
 		r.Reason = ""
 	}

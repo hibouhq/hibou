@@ -211,6 +211,15 @@ whole-product notices result across CLI, API, UI and packaging. Bind it
 to the exact build and recheck eligibility at publication. A standalone
 local check or a passing PR delta cannot authorize a managed release.
 
+Use [ADR-051 §4](051-third-party-notices.md) to select shipped dependencies
+for each product and build. A frontend bundle inventory covers that frontend
+only. Union it with the other deliverables of the same product. If a package
+is removed from the UI by tree-shaking but included in a server or image,
+retain it for that distribution. A dependency's declared scope alone cannot
+overrule evidence that the product ships its code. Apply ADR-045 §6 shipping
+rules to CI inventories before combining them. A CI upload alone cannot
+cancel an explicit `dependencies.not_shipped` rule.
+
 | Stage | Scope Evaluated | Behavior on License Contamination |
 |---|---|---|
 | **1. Pull Request Check (`Hibou / Quality Gate`)** | **Delta (`evaluate: new`)** per affected product + whole-tree advisory scan | Report newly denied dependencies according to the configured enforcement mode. If pre-existing contamination already exists in an affected product, the PR is not deadlocked on legacy debt, **but** the check run displays an explicit warning banner: *"Product `agent` has 1 pre-existing `GPL-3.0-only` contamination that will block `agent/v*` release & notices generation."* |

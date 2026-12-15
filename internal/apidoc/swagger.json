@@ -7616,6 +7616,102 @@
                 }
             }
         },
+        "/orgs/{provider}/{slug}/repos/{repoSlug}/notices": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Renders the notices of the shipped components from stored licence evidence. Incomplete documents return 409 with blocking reasons unless draft=true requests a labeled preview.",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "dependencies"
+                ],
+                "summary": "Third-party notices of a snapshot",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Forge provider",
+                        "name": "provider",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Organization slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Repository slug",
+                        "name": "repoSlug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Snapshot ID (default: latest on the ref)",
+                        "name": "snapshot",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Ref name (default: default branch)",
+                        "name": "ref",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "markdown (default) or text",
+                        "name": "format",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Allow a labeled preview with gaps",
+                        "name": "draft",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/server.noticesBlockedResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/orgs/{provider}/{slug}/repos/{repoSlug}/reachability": {
             "post": {
                 "security": [
@@ -17314,6 +17410,18 @@
                 },
                 "uptime_seconds": {
                     "type": "number"
+                }
+            }
+        },
+        "server.noticesBlockedResponse": {
+            "type": "object",
+            "properties": {
+                "blocking": {
+                    "description": "Blocking holds the same lines `hibou deps notices` reports for\nthe same evidence.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

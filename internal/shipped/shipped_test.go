@@ -61,11 +61,13 @@ func TestPolicyDecide(t *testing.T) {
 	check(Candidate{Purl: "pkg:maven/junit/junit@4.13", Ecosystem: "maven", Scopes: []string{"test"}}, false, "declared scope: test (trusted for maven)")
 	check(Candidate{Purl: "pkg:npm/jest@29.0.0", Ecosystem: "npm", Scopes: []string{"devDependencies"}}, true, "")
 
-	// An uploaded SBOM decides: what it lists ships, even when a list
-	// matches; what it omits is not shipped, inside the covered paths.
 	policy.UploadedSBOM = true
-	d := policy.Decide(Candidate{Purl: "pkg:npm/%40types/node@20.0.0", Ecosystem: "npm", Sources: []string{"sbom.cdx.json", "hibou-depinventory.cdx.json"}})
-	if !d.Shipped || d.Ignored != "organization: pkg:npm/@types/*" {
+	upload := []string{"sbom.cdx.json", "hibou-depinventory.cdx.json"}
+	check(Candidate{Purl: "pkg:npm/%40types/node@20.0.0", Ecosystem: "npm", Sources: upload}, false, "organization: pkg:npm/@types/*")
+	check(Candidate{Purl: "pkg:maven/x/y@1", Ecosystem: "maven", Sources: upload, Scopes: []string{"test"}}, true, "")
+	check(Candidate{Ecosystem: "terraform", Sources: []string{policy.ExtractorSource}}, true, "shipped: ecosystem:terraform in .hibou.yaml")
+	d := policy.Decide(Candidate{Ecosystem: "githubactions", Sources: upload})
+	if !d.Shipped || d.Ignored != "default: ecosystem:githubactions" {
 		t.Errorf("sbom evidence: %+v", d)
 	}
 	check(Candidate{Purl: "pkg:npm/lodash@4.17.21", Ecosystem: "npm", Sources: []string{"hibou-depinventory.cdx.json"}, Modules: []string{"web"}}, false, "not in uploaded SBOM")
