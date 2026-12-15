@@ -88,7 +88,7 @@ func TestCVEListV5MatchesUndiciWithoutDepsDevAndRefreshesCachedFindings(t *testi
 	for _, pkg := range []struct{ name, version string }{
 		{"undici", "7.30.1"}, {"undici", "8.12.3"}, {"undici", "7.30.2"}, {"undici", "8.12.4"}, {"undici-types", "7.30.1"},
 	} {
-		component, err := srv.queries.UpsertComponent(ctx, "pkg:npm/"+pkg.name+"@"+pkg.version, pkg.name, pkg.version, "npm", nil)
+		component, err := srv.queries.UpsertComponent(ctx, "pkg:npm/"+pkg.name+"@"+pkg.version, pkg.name, pkg.version, "npm")
 		if err != nil {
 			t.Fatal(err)
 		}

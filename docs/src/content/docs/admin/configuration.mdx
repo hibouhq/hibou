@@ -90,6 +90,121 @@ When a queued branch is deleted before a worker claims its job, Hibou falls back
 | `HIBOU_OPENSSF_SCORECARD_URL` | (empty) | Optional custom Scorecard API base URL |
 | `HIBOU_OPENSSF_SCORECARD_DAILY_BUDGET` | `5000` | Daily Scorecard request budget (`1`–`100000`) |
 
+## License recovery
+
+When deps.dev and `depsdev.hash_lookup` are enabled (the defaults), Hibou
+automatically checks eligible SHA-256 and SHA-512 artifact digests on
+the artifact worker. The initial request contains the digest algorithm and
+value only. Hibou compares ecosystem, package name and version locally.
+An exact match can supply declared licenses and permits normal public package
+lookups under the existing namespace rules. An unknown digest grants no access.
+Hibou caches matches per repository for 30 days and misses for 24 hours.
+
+A provider can recognize a known artifact or correlate repeated digests.
+Set `HIBOU_DEPSDEV_HASH_LOOKUP=false` to stop new digest requests.
+Set `HIBOU_DEPSDEV_ENABLED=false` to disable deps.dev entirely.
+Configure private namespaces before enabling external access. Known private
+sources, first-party roots and Git dependencies skip digest discovery.
+Some formats omit the registry. In that case a digest can leave the instance
+unless private namespace or source restrictions apply.
+
+| Ecosystem | Evidence used for automatic discovery |
+|---|---|
+| npm | SHA-512 integrity in package-lock, npm-shrinkwrap, pnpm and Yarn Classic locks |
+| Cargo | SHA-256 checksum for crates.io entries in Cargo.lock |
+| PyPI | A single SHA-256 from uv, Poetry, Pipenv or pinned requirements with hashes |
+| NuGet | SHA-512 contentHash in packages.lock.json when it matches the published archive |
+| Maven | SHA-256 or SHA-512 of the main JAR in Gradle verification-metadata.xml |
+| RubyGems | SHA-256 in the CHECKSUMS section of Gemfile.lock for rubygems.org |
+
+A public Maven or NuGet library in CycloneDX can also supply SHA-256 or
+SHA-512 through `hashes` when `hibou:registry` is set to `public`.
+A signed NuGet archive may differ from the lockfile digest. A missing
+match blocks automatic registry lookup. A match with only `non-standard`
+allows a configured registry to supply the missing declaration. Python selects a single representative distribution
+for package metadata. File-level notices still require the actual artifact.
+
+Go modules use local license files under `vendor/` when `vendor/modules.txt`
+confirms the exact module and version. Go module sums and Yarn Berry cache
+checksums stay local.
+
+### Optional direct registry and forge recovery
+
+Direct registry and forge endpoints default to empty (disabled) and must be configured explicitly before Hibou sends verified public package coordinates to registry or forge hosts.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HIBOU_LICENSES_RECOVERY_GO_ARCHIVE_DIR` | (empty) | Absolute path to a read-only Go module ZIP mirror in proxy layout |
+| `HIBOU_LICENSES_RECOVERY_GO_PROXY_URL` | (empty) | Go module proxy base URL for explicitly approved versions (HTTPS, or HTTP for loopback) |
+| `HIBOU_LICENSES_RECOVERY_CARGO_INDEX_URL` | (empty) | Sparse Cargo registry index base URL (HTTPS, or HTTP for loopback) |
+| `HIBOU_LICENSES_RECOVERY_CARGO_DOWNLOAD_URL` | (empty) | Cargo `.crate` download base URL (HTTPS, or HTTP for loopback) |
+| `HIBOU_LICENSES_RECOVERY_NPM_REGISTRY_URL` | (empty) | npm registry base URL (HTTPS, or HTTP for loopback) |
+| `HIBOU_LICENSES_RECOVERY_MAVEN_REGISTRY_URL` | (empty) | Maven repository base URL (`https://repo.maven.apache.org/maven2`) |
+| `HIBOU_LICENSES_RECOVERY_NUGET_REGISTRY_URL` | (empty) | NuGet flat container base URL (`https://api.nuget.org/v3-flatcontainer`) |
+| `HIBOU_LICENSES_RECOVERY_PYPI_REGISTRY_URL` | (empty) | PyPI JSON API base URL (`https://pypi.org`) |
+| `HIBOU_LICENSES_RECOVERY_RUBYGEMS_REGISTRY_URL` | (empty) | RubyGems version API base URL (`https://rubygems.org`) |
+| `HIBOU_LICENSES_RECOVERY_GITHUB_API_URL` | (empty) | GitHub REST API base URL for pinned commit manifest reads (HTTPS, or HTTP for loopback) |
+
+For Maven, NuGet, PyPI and RubyGems, keep deps.dev and hash lookup enabled.
+Set only the URLs of registries allowed to receive package names and versions.
+Hibou queries them when an exact checksum match is still valid and the license
+is missing. It caches successful declarations for 30 days. PyPI and RubyGems
+must also report the matching artifact digest. A NuGet file reference or
+a POM without an explicit declaration may still require local evidence.
+
+### Go module recovery
+
+For dependencies missing a vendored license, Hibou pairs each requirement
+in `go.mod` with its exact full-module `h1:` entry in the adjacent `go.sum`.
+A checksum ending in `/go.mod` in the version field covers only the manifest.
+Replaced modules and local workspace members are excluded.
+
+For automatic offline recovery, mount a dedicated read-only mirror and set
+`HIBOU_LICENSES_RECOVERY_GO_ARCHIVE_DIR` to its root. For example, the ZIP
+for `github.com/google/uuid` v1.6.0 belongs at
+`github.com/google/uuid/@v/v1.6.0.zip` under that root. Hibou never searches
+the build machine's module cache.
+
+For missing archives, optionally set `HIBOU_LICENSES_RECOVERY_GO_PROXY_URL`
+to a trusted internal proxy or `https://proxy.golang.org`. Approve the exact
+module version and checksum in **Review packages**. The proxy receives the
+module path and version. Hibou keeps the checksum local, verifies the full
+ZIP file tree and reads root license and notice files. An approval covers
+all occurrences of that artifact within one repository. A different version
+or checksum requires a separate approval. This grants no deps.dev access.
+Hibou rejects cross-host redirects and limits ZIPs to 20 MiB compressed,
+100 MiB expanded and 10,000 files.
+
+### Manual approval for npm, Cargo, Go and pinned GitHub dependencies
+
+In **Organization settings → License policy → Review packages**, search by
+repository or package. For npm and Cargo, each row groups a package across
+lockfiles and versions in one repository. Verify the displayed name, version and
+fingerprint as public before choosing **Approve public lookups**.
+Select up to 50 rows at once. Page selection skips PR-only suggestions
+and known private namespaces. You can review PR-only suggestions individually.
+If a selected row changes before saving, refresh and review the selection again.
+
+Hibou can now look up the displayed artifact across paths. For other npm or Cargo versions
+or changed checksums, Hibou sends the approved name to the configured registry.
+It compares the version and integrity locally against the Cargo sparse index
+or npm package metadata before allowing version-specific requests. Enable
+both Cargo endpoints for Cargo recovery or the npm endpoint for npm recovery.
+Digest matches through deps.dev work independently of these direct endpoints.
+GitHub approvals remain pinned to the dependency repository, package and commit.
+This workflow requires no files or keys.
+
+Use **Approved here** to revoke a local approval. Revocation removes
+that manual permission. Automatic checksum verification runs independently.
+Previously collected evidence remains available.
+
+**Upgrade impact.** Named deps.dev lookups require a verified digest or
+explicit approval. Cooldown decisions can remain unavailable while a package
+is awaiting verification. Review package permissions before
+enabling required checks. Older snapshots can show unknown license data
+while Hibou replays retained artifacts. A missing original requires a
+fresh inventory.
+
 ## Forge Configuration
 
 Forges use an indexed configuration pattern. Each forge is identified by its index number.

@@ -507,6 +507,9 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 	s.gatePublisher = forge.NewGatePublisher(forges, s.deltaSvc, s.bus, forge.NewGatePublisherStoreAdapter(s.queries), repoConfigGateLoader{loader: s.repoConfigLoader}, wsGateNotifier{live: s.wsFanout, audience: s.queries}, cfg.BaseURL, log)
 	s.gatePublisher.SetAdvisoryScanEnabled(s.advisoryScanner != nil && len(s.advisoryProviders) > 0)
 	s.gatePublisher.SetCoverageCheck(s.prCoverageCheck)
+	if s.objStore != nil && s.cfg.Background.ArtifactProcessingEnabled {
+		s.gatePublisher.SetLicensePending(s.licensePending)
+	}
 	s.notifySvc.Subscribe()
 	s.dispatcher.Subscribe()
 	s.gatePublisher.Subscribe()
@@ -829,6 +832,8 @@ func (s *Server) routes(siteFS fs.FS) {
 					r.With(limitScans).Post("/components/scan", s.handleTriggerOrgComponentScan)
 					r.Get("/licenses", s.handleGetOrgLicenses)
 					r.Get("/licenses/components", s.handleListOrgLicenseComponents)
+					r.Get("/licenses/lookups", s.handleLicenseLookups)
+					r.Put("/licenses/lookups", s.handleLicenseLookups)
 					r.Get("/licenses/policy", s.handleGetOrgLicensePolicy)
 					r.Put("/licenses/policy", s.handleUpdateOrgLicensePolicy)
 					r.Post("/licenses/simulate", s.handleSimulateOrgLicensePolicy)
@@ -1167,6 +1172,7 @@ func (s *Server) startBackgroundLoops(runtimeCtx context.Context) {
 	if s.objStore != nil && s.cfg.Background.ArtifactProcessingEnabled {
 		loops = append(loops, "artifact_processing")
 		go s.runArtifactProcessingLoop(runtimeCtx)
+		go s.runLicenseLoop(runtimeCtx)
 	}
 	if s.advisoryScanner != nil && len(s.advisoryProviders) > 0 && s.cfg.AdvisoryScan.Interval > 0 {
 		loops = append(loops, "advisory_scan")

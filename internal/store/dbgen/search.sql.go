@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -293,7 +294,7 @@ func (q *Queries) SearchClients(ctx context.Context, arg SearchClientsParams) ([
 }
 
 const searchComponents = `-- name: SearchComponents :many
-SELECT DISTINCT c.id, c.purl, c.name, c.version, c.ecosystem, c.created_at, c.licenses
+SELECT DISTINCT c.id, c.purl, c.name, c.version, c.ecosystem, c.created_at, ARRAY[]::text[] AS licenses
 FROM components c
 JOIN snapshot_components sc ON sc.component_id = c.id
 JOIN snapshots s ON s.id = sc.snapshot_id
@@ -310,7 +311,17 @@ type SearchComponentsParams struct {
 	Offset     int32     `json:"offset"`
 }
 
-func (q *Queries) SearchComponents(ctx context.Context, arg SearchComponentsParams) ([]Component, error) {
+type SearchComponentsRow struct {
+	ID        uuid.UUID `json:"id"`
+	Purl      string    `json:"purl"`
+	Name      string    `json:"name"`
+	Version   string    `json:"version"`
+	Ecosystem string    `json:"ecosystem"`
+	CreatedAt time.Time `json:"created_at"`
+	Licenses  []string  `json:"licenses"`
+}
+
+func (q *Queries) SearchComponents(ctx context.Context, arg SearchComponentsParams) ([]SearchComponentsRow, error) {
 	rows, err := q.db.QueryContext(ctx, searchComponents,
 		arg.OrgID,
 		arg.LikeEscape,
@@ -321,9 +332,9 @@ func (q *Queries) SearchComponents(ctx context.Context, arg SearchComponentsPara
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Component{}
+	items := []SearchComponentsRow{}
 	for rows.Next() {
-		var i Component
+		var i SearchComponentsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Purl,

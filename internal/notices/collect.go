@@ -275,3 +275,7 @@ func firstExisting(paths ...string) string {
 	}
 	return ""
 }
+
+// IsEvidenceFile applies the same filename rules to verified registry archives.
+func IsEvidenceFile(name string) bool { return isLicenseFile(name) || isNoticeFile(name) }
+func IsNoticeFile(name string) bool   { return isNoticeFile(name) }

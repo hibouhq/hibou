@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -86,6 +87,7 @@ type Config struct {
 	KEV                          KEVConfig
 	EPSS                         EPSSConfig
 	DepsDev                      DepsDevConfig
+	LicenseRecovery              LicenseRecoveryConfig
 	OpenSSF                      OpenSSFConfig
 	DepInventory                 DepInventoryConfig
 	GitMirror                    GitMirrorConfig
@@ -226,8 +228,9 @@ type EPSSConfig struct {
 // egress proxy: deps.dev has no bulk export, so there is no mirror and an
 // offline instance switches it off and shows "not evaluated".
 type DepsDevConfig struct {
-	Enabled bool
-	URL     string
+	HashLookup bool
+	Enabled    bool
+	URL        string
 	// Interval is how often a stored signal is refreshed; cooldown state is
 	// computed from stored timestamps, so a day is enough.
 	Interval time.Duration
@@ -236,6 +239,22 @@ type DepsDevConfig struct {
 	// NOT_FOUND at critical risk for anything not on a public registry, and
 	// the name itself is a disclosure.
 	PrivateNamespaces []string
+}
+
+// LicenseRecoveryConfig configures opt-in license evidence recovery from
+// approved registries and public GitHub repositories (ADR-064 §5). Empty URLs
+// disable the corresponding route.
+type LicenseRecoveryConfig struct {
+	CargoIndexURL       string
+	CargoDownloadURL    string
+	NpmRegistryURL      string
+	GitHubAPIURL        string
+	MavenRegistryURL    string
+	NuGetRegistryURL    string
+	PyPIRegistryURL     string
+	RubyGemsRegistryURL string
+	GoProxyURL          string
+	GoArchiveDir        string
 }
 
 // OpenSSFConfig groups configuration for OpenSSF-hosted supply-chain data sources.
@@ -494,9 +513,20 @@ func Load() (Config, error) {
 	v.SetDefault("epss.url", "")
 	v.SetDefault("epss.interval", "24h")
 	v.SetDefault("depsdev.enabled", true)
+	v.SetDefault("depsdev.hash_lookup", true)
 	v.SetDefault("depsdev.url", "")
 	v.SetDefault("depsdev.interval", "24h")
 	v.SetDefault("depsdev.private_namespaces", []string{})
+	v.SetDefault("licenses.recovery.cargo_index_url", "")
+	v.SetDefault("licenses.recovery.cargo_download_url", "")
+	v.SetDefault("licenses.recovery.go_proxy_url", "")
+	v.SetDefault("licenses.recovery.go_archive_dir", "")
+	v.SetDefault("licenses.recovery.npm_registry_url", "")
+	v.SetDefault("licenses.recovery.maven_registry_url", "")
+	v.SetDefault("licenses.recovery.nuget_registry_url", "")
+	v.SetDefault("licenses.recovery.pypi_registry_url", "")
+	v.SetDefault("licenses.recovery.rubygems_registry_url", "")
+	v.SetDefault("licenses.recovery.github_api_url", "")
 	v.SetDefault("openssf.scorecard.enabled", true)
 	v.SetDefault("openssf.scorecard.url", "")
 	v.SetDefault("openssf.scorecard.daily_budget", 5000)
@@ -789,6 +819,47 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	cargoIndexURL, err := validateLicenseRecoveryURL("licenses.recovery.cargo_index_url", v.GetString("licenses.recovery.cargo_index_url"))
+	if err != nil {
+		return Config{}, err
+	}
+	cargoDownloadURL, err := validateLicenseRecoveryURL("licenses.recovery.cargo_download_url", v.GetString("licenses.recovery.cargo_download_url"))
+	if err != nil {
+		return Config{}, err
+	}
+	goProxyURL, err := validateLicenseRecoveryURL("licenses.recovery.go_proxy_url", v.GetString("licenses.recovery.go_proxy_url"))
+	if err != nil {
+		return Config{}, err
+	}
+	goArchiveDir := strings.TrimSpace(v.GetString("licenses.recovery.go_archive_dir"))
+	if goArchiveDir != "" && !filepath.IsAbs(goArchiveDir) {
+		return Config{}, fmt.Errorf("licenses.recovery.go_archive_dir must be an absolute path")
+	}
+	npmRegistryURL, err := validateLicenseRecoveryURL("licenses.recovery.npm_registry_url", v.GetString("licenses.recovery.npm_registry_url"))
+	if err != nil {
+		return Config{}, err
+	}
+	mavenRegistryURL, err := validateLicenseRecoveryURL("licenses.recovery.maven_registry_url", v.GetString("licenses.recovery.maven_registry_url"))
+	if err != nil {
+		return Config{}, err
+	}
+	nugetRegistryURL, err := validateLicenseRecoveryURL("licenses.recovery.nuget_registry_url", v.GetString("licenses.recovery.nuget_registry_url"))
+	if err != nil {
+		return Config{}, err
+	}
+	pypiRegistryURL, err := validateLicenseRecoveryURL("licenses.recovery.pypi_registry_url", v.GetString("licenses.recovery.pypi_registry_url"))
+	if err != nil {
+		return Config{}, err
+	}
+	rubygemsRegistryURL, err := validateLicenseRecoveryURL("licenses.recovery.rubygems_registry_url", v.GetString("licenses.recovery.rubygems_registry_url"))
+	if err != nil {
+		return Config{}, err
+	}
+	githubAPIURL, err := validateLicenseRecoveryURL("licenses.recovery.github_api_url", v.GetString("licenses.recovery.github_api_url"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		Host:            v.GetString("host"),
 		Port:            v.GetInt("port"),
@@ -864,10 +935,23 @@ func Load() (Config, error) {
 			Interval: epssInterval,
 		},
 		DepsDev: DepsDevConfig{
+			HashLookup:        v.GetBool("depsdev.hash_lookup"),
 			Enabled:           v.GetBool("depsdev.enabled"),
 			URL:               strings.TrimSpace(v.GetString("depsdev.url")),
 			Interval:          depsdevInterval,
 			PrivateNamespaces: normalizeList(v.GetStringSlice("depsdev.private_namespaces")),
+		},
+		LicenseRecovery: LicenseRecoveryConfig{
+			GoProxyURL:          goProxyURL,
+			GoArchiveDir:        goArchiveDir,
+			CargoIndexURL:       cargoIndexURL,
+			CargoDownloadURL:    cargoDownloadURL,
+			NpmRegistryURL:      npmRegistryURL,
+			GitHubAPIURL:        githubAPIURL,
+			MavenRegistryURL:    mavenRegistryURL,
+			NuGetRegistryURL:    nugetRegistryURL,
+			PyPIRegistryURL:     pypiRegistryURL,
+			RubyGemsRegistryURL: rubygemsRegistryURL,
 		},
 		OpenSSF: OpenSSFConfig{
 			Scorecard: OpenSSFScorecardConfig{
@@ -1047,6 +1131,22 @@ func isLoopbackBindHost(host string) bool {
 	}
 	addr, err := netip.ParseAddr(host)
 	return err == nil && addr.Unmap().IsLoopback()
+}
+
+func validateLicenseRecoveryURL(key, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("parsing %s: must be an absolute https URL", key)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "https" && !(scheme == "http" && isLoopbackBindHost(parsed.Hostname())) {
+		return "", fmt.Errorf("parsing %s: scheme must be https (or http for loopback)", key)
+	}
+	return strings.TrimRight(trimmed, "/"), nil
 }
 
 // parseAllowedOrigins normalizes allowed_origins entries to scheme://host

@@ -59,10 +59,10 @@ SELECT * FROM advisories WHERE id = $1;
 SELECT * FROM advisories WHERE id = ANY($1::uuid[]);
 
 -- name: GetComponentByID :one
-SELECT * FROM components WHERE id = $1;
+SELECT id, purl, name, version, ecosystem, created_at, ARRAY[]::text[] AS licenses FROM components WHERE id = $1;
 
 -- name: GetComponentsByIDs :many
-SELECT * FROM components WHERE id = ANY($1::uuid[]);
+SELECT id, purl, name, version, ecosystem, created_at, ARRAY[]::text[] AS licenses FROM components WHERE id = ANY($1::uuid[]);
 
 -- name: GetAdvisoryByAlias :one
 SELECT a.* FROM advisories a

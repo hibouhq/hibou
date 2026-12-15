@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hibouhq/hibou/internal/cooldown"
+	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
 	"github.com/hibouhq/hibou/internal/store"
 )
@@ -78,7 +79,8 @@ type Policy struct {
 
 // Request is one evaluation.
 type Request struct {
-	OrgID uuid.UUID
+	SnapshotID uuid.UUID
+	OrgID      uuid.UUID
 	// RepoID scopes acceptances; nil means org-wide only.
 	RepoID *uuid.UUID
 	Purls  []string
@@ -89,6 +91,8 @@ type Request struct {
 
 // Store is what the evaluator reads and writes.
 type Store interface {
+	ApprovedPackages(context.Context, []uuid.UUID) ([]store.ApprovedPackage, error)
+	UpsertLicenseProviderMetadata(context.Context, []store.LicenseProviderMetadataRow) error
 	GetPackageSignalsByPurls(ctx context.Context, purls []string) (map[string]store.PackageSignal, error)
 	UpsertPackageSignals(ctx context.Context, signals []depsdev.Signals) error
 	ListPackagePolicyAcceptancesForPurls(ctx context.Context, orgID uuid.UUID, repoID *uuid.UUID, purls []string) ([]store.PackagePolicyAcceptance, error)
@@ -182,6 +186,22 @@ func (e *Evaluator) Evaluate(ctx context.Context, req Request) ([]Decision, erro
 		canonical string
 	}
 	var evaluable []pending
+	// A caller-supplied PURL alone cannot establish public provenance.
+	var permitted map[string]bool
+	if e.lookup != nil {
+		permitted = map[string]bool{}
+		if req.SnapshotID != uuid.Nil && req.RepoID != nil {
+			approvals, err := e.store.ApprovedPackages(ctx, []uuid.UUID{req.SnapshotID})
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range approvals {
+				if a.RepoID == *req.RepoID && a.OrgID == req.OrgID {
+					permitted[a.PURL] = true
+				}
+			}
+		}
+	}
 	for i, purl := range req.Purls {
 		purl = strings.TrimSpace(purl)
 		decisions[i] = Decision{Purl: purl, Decision: DecisionAllow}
@@ -191,6 +211,10 @@ func (e *Evaluator) Evaluate(ctx context.Context, req Request) ([]Decision, erro
 		}
 		if depsdev.IsPrivate(purl, namespaces) {
 			decisions[i].Reason = "private namespace: not evaluated, never sent to a third party"
+			continue
+		}
+		if permitted != nil && !permitted[purl] {
+			decisions[i].Reason = "public origin unconfirmed for this snapshot"
 			continue
 		}
 		key, canonical, ok := depsdev.ParsePurl(purl)
@@ -247,7 +271,10 @@ func (e *Evaluator) Evaluate(ctx context.Context, req Request) ([]Decision, erro
 			keys = append(keys, p.key)
 			canonicals = append(canonicals, p.canonical)
 		}
-		fetched, err := e.lookupOnce(ctx, keys, canonicals, purlByCanonical, now)
+		lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		n := min(250, len(keys))
+		fetched, err := e.lookupOnce(lookupCtx, keys[:n], canonicals[:n], purlByCanonical, now)
+		cancel()
 		if err != nil {
 			lookupErr = err.Error()
 		}
@@ -450,6 +477,7 @@ func (e *Evaluator) lookupOnce(ctx context.Context, keys []depsdev.VersionKey, c
 		return nil, err
 	}
 	signals := make([]depsdev.Signals, 0, len(mine))
+	var metadata []store.LicenseProviderMetadataRow
 	for _, i := range mine {
 		purl := purlByCanonical[canonicals[i]]
 		var f *depsdev.FindingsResult
@@ -461,6 +489,17 @@ func (e *Evaluator) lookupOnce(ctx context.Context, keys []depsdev.VersionKey, c
 			continue
 		}
 		signals = append(signals, depsdev.Normalize(purl, keys[i], f, info, now))
+		if info != nil {
+			ids := license.NormalizeSourceLicenses("depsdev", strings.ToLower(keys[i].System), info.DeclaredLicenses())
+			if len(ids) > 0 {
+				metadata = append(metadata, store.LicenseProviderMetadataRow{Purl: purl, Provider: "depsdev", Licenses: ids})
+			}
+		}
+	}
+	if len(metadata) > 0 {
+		if err := e.store.UpsertLicenseProviderMetadata(ctx, metadata); err != nil {
+			return nil, err
+		}
 	}
 	if err := e.store.UpsertPackageSignals(ctx, signals); err != nil {
 		return nil, err

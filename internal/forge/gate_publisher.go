@@ -55,9 +55,10 @@ type GatePublisher struct {
 	advisoryScanEnabled bool
 	// coverageCheck evaluates required scan coverage on the PR head
 	// (ADR-035 §5); nil on installations without scanner policy.
-	coverageCheck CoverageCheck
-	coexistence   GateCoexistenceStore
-	log           zerolog.Logger
+	coverageCheck  CoverageCheck
+	licensePending func(context.Context, uuid.UUID, []uuid.UUID) bool
+	coexistence    GateCoexistenceStore
+	log            zerolog.Logger
 	// cooldownTimers holds one self-expiry timer per PR ref (ADR-048 §3).
 	cooldownTimers sync.Map
 }
@@ -71,6 +72,11 @@ type RequiredCoverage struct {
 }
 
 type CoverageCheck func(ctx context.Context, repoID, headSnapshotID uuid.UUID) (RequiredCoverage, error)
+
+// SetLicensePending waits only for recoverable gaps in an otherwise passing gate.
+func (a *GatePublisher) SetLicensePending(check func(context.Context, uuid.UUID, []uuid.UUID) bool) {
+	a.licensePending = check
+}
 
 // SetCoverageCheck wires the scanner-policy coverage evaluation in.
 func (a *GatePublisher) SetCoverageCheck(check CoverageCheck) {
@@ -690,6 +696,14 @@ func (a *GatePublisher) StartReconcileLoop(ctx context.Context, interval time.Du
 func (a *GatePublisher) evaluateAndPublish(ctx context.Context, annotation *gateContext) {
 	gateResult, deltaResult, ok := a.evaluateGate(ctx, annotation)
 	if !ok {
+		return
+	}
+	if l := gateResult.LicenseSummary; a.licensePending != nil && l != nil && len(l.Missing) > 0 && len(l.Missing) == l.Violations && len(gateResult.Reasons) == l.ReasonCount && a.licensePending(ctx, annotation.snapshot.ID, l.Missing) {
+		status := gatePendingStatus()
+		status.title = "Quality gate in progress · license evidence"
+		status.description = "Waiting for package license evidence"
+		status.summary = "Hibou is collecting license evidence for this commit. Unresolved packages will be evaluated under the configured unknown-license policy when the deadline expires."
+		a.publishGateStatusOnly(ctx, annotation, status)
 		return
 	}
 	a.scheduleCooldownRecompute(annotation, gateResult)

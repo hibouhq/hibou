@@ -443,14 +443,19 @@ func TestListComponentLicensesBySnapshotsQuery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateSnapshot: %v", err)
 		}
+		doc := store.InventoryDocument{}
 		for purl, licenses := range licensesByPurl {
-			component, err := srv.queries.UpsertComponent(ctx, purl, purl, "1.0.0", "npm", licenses)
+			component, err := srv.queries.UpsertComponent(ctx, purl, purl, "1.0.0", "npm")
 			if err != nil {
 				t.Fatalf("UpsertComponent: %v", err)
 			}
-			if err := srv.queries.AttachComponentToSnapshot(ctx, snapshot.ID, component.ID, nil); err != nil {
-				t.Fatalf("AttachComponentToSnapshot: %v", err)
+			doc.Rows = append(doc.Rows, store.InventoryRow{ComponentID: component.ID})
+			if len(licenses) > 0 {
+				doc.LicenseAssertions = append(doc.LicenseAssertions, store.InventoryLicenseAssertion{ComponentID: component.ID, SourceKind: "cyclonedx", Relationship: "unspecified", Raw: licenses, Licenses: licenses})
 			}
+		}
+		if _, err := srv.queries.IngestInventorySource(ctx, snapshot.ID, "sbom:test", nil, nil, doc); err != nil {
+			t.Fatal(err)
 		}
 		return snapshot.ID
 	}
@@ -729,7 +734,7 @@ func TestComponentProvenanceLabelsAccumulateAcrossArtifacts(t *testing.T) {
 	}
 
 	purl := "pkg:npm/shared-" + uuid.NewString()[:8]
-	component, err := srv.queries.UpsertComponent(ctx, purl, "shared", "1.0.0", "npm", []string{"MIT"})
+	component, err := srv.queries.UpsertComponent(ctx, purl, "shared", "1.0.0", "npm")
 	if err != nil {
 		t.Fatalf("UpsertComponent: %v", err)
 	}

@@ -89,7 +89,11 @@ func (q *Queries) SearchComponents(ctx context.Context, orgID uuid.UUID, query s
 	if err != nil {
 		return nil, 0, err
 	}
-	return rows, int(total), nil
+	out := make([]dbgen.Component, len(rows))
+	for i := range rows {
+		out[i] = dbgen.Component(rows[i])
+	}
+	return out, int(total), nil
 }
 
 func (q *Queries) SearchVulnerabilities(ctx context.Context, orgID uuid.UUID, query, severity string, limit, offset int) ([]Vulnerability, int, error) {

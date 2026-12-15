@@ -1961,15 +1961,16 @@ type InventorySetEdge struct {
 }
 
 type InventorySource struct {
-	ID                      int64         `json:"id"`
-	SnapshotID              uuid.UUID     `json:"snapshot_id"`
-	SetID                   sql.NullInt64 `json:"set_id"`
-	Label                   string        `json:"label"`
-	ArtifactID              uuid.NullUUID `json:"artifact_id"`
-	ExtractionRunID         uuid.NullUUID `json:"extraction_run_id"`
-	CreatedAt               time.Time     `json:"created_at"`
-	LicenseSetID            sql.NullInt64 `json:"license_set_id"`
-	LicenseOriginArtifactID uuid.NullUUID `json:"license_origin_artifact_id"`
+	ID                      int64          `json:"id"`
+	SnapshotID              uuid.UUID      `json:"snapshot_id"`
+	SetID                   sql.NullInt64  `json:"set_id"`
+	Label                   string         `json:"label"`
+	ArtifactID              uuid.NullUUID  `json:"artifact_id"`
+	ExtractionRunID         uuid.NullUUID  `json:"extraction_run_id"`
+	CreatedAt               time.Time      `json:"created_at"`
+	LicenseSetID            sql.NullInt64  `json:"license_set_id"`
+	LicenseOriginArtifactID uuid.NullUUID  `json:"license_origin_artifact_id"`
+	LicenseReplayState      sql.NullString `json:"license_replay_state"`
 }
 
 type InventoryStagingComponent struct {
@@ -2005,14 +2006,15 @@ type LicenseAssertionSet struct {
 }
 
 type LicenseAssertionSetEntry struct {
-	LicenseSetID  int64     `json:"license_set_id"`
-	ComponentID   uuid.UUID `json:"component_id"`
-	BindingDigest []byte    `json:"binding_digest"`
-	SourceKind    string    `json:"source_kind"`
-	Occurrence    string    `json:"occurrence"`
-	Relationship  string    `json:"relationship"`
-	Licenses      []string  `json:"licenses"`
-	LicensesRaw   []string  `json:"licenses_raw"`
+	LicenseSetID  int64           `json:"license_set_id"`
+	ComponentID   uuid.UUID       `json:"component_id"`
+	BindingDigest []byte          `json:"binding_digest"`
+	SourceKind    string          `json:"source_kind"`
+	Occurrence    string          `json:"occurrence"`
+	Relationship  string          `json:"relationship"`
+	Licenses      []string        `json:"licenses"`
+	LicensesRaw   []string        `json:"licenses_raw"`
+	Binding       json.RawMessage `json:"binding"`
 }
 
 type LicenseException struct {
@@ -2879,4 +2881,43 @@ type WorkerInstance struct {
 	Goroutines      sql.NullInt32   `json:"goroutines"`
 	Gomaxprocs      sql.NullInt32   `json:"gomaxprocs"`
 	ActiveJobs      int32           `json:"active_jobs"`
+}
+
+type LicenseResolution struct {
+	RepoID        uuid.UUID       `json:"repo_id"`
+	ComponentID   uuid.UUID       `json:"component_id"`
+	BindingDigest []byte          `json:"binding_digest"`
+	Provider      string          `json:"provider"`
+	Licenses      []string        `json:"licenses"`
+	Evidence      json.RawMessage `json:"evidence"`
+	ExpiresAt     time.Time       `json:"expires_at"`
+}
+
+type LicenseProviderMetadatum struct {
+	Purl      string    `json:"purl"`
+	Provider  string    `json:"provider"`
+	Licenses  []string  `json:"licenses"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+type ActiveLicenseAssertion struct {
+	SnapshotID    uuid.UUID       `json:"snapshot_id"`
+	OrgID         uuid.UUID       `json:"org_id"`
+	RepoID        uuid.UUID       `json:"repo_id"`
+	SourceID      int64           `json:"source_id"`
+	Label         string          `json:"label"`
+	ComponentID   uuid.UUID       `json:"component_id"`
+	BindingDigest []byte          `json:"binding_digest"`
+	SourceKind    string          `json:"source_kind"`
+	Occurrence    string          `json:"occurrence"`
+	Relationship  string          `json:"relationship"`
+	Licenses      []string        `json:"licenses"`
+	LicensesRaw   []string        `json:"licenses_raw"`
+	Binding       json.RawMessage `json:"binding"`
+}
+
+type SnapshotLicenseDecision struct {
+	SnapshotID  uuid.UUID `json:"snapshot_id"`
+	ComponentID uuid.UUID `json:"component_id"`
+	Licenses    []string  `json:"licenses"`
 }

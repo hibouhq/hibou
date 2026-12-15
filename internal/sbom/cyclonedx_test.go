@@ -1,6 +1,9 @@
 package sbom
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseCycloneDXJSONGraphIncludesDependenciesAndRootBomRef(t *testing.T) {
 	t.Parallel()
@@ -173,5 +176,20 @@ func TestSourceLicenseParity(t *testing.T) {
 	}
 	if len(cdx[1].Licenses) != 1 || cdx[1].Licenses[0] != "MIT/Apache-2.0" {
 		t.Errorf("non-Cargo declaration %+v", cdx[1])
+	}
+}
+
+func TestPublicArchiveClaim(t *testing.T) {
+	c := cycloneDXComponent{Type: "library", Hashes: []cycloneDXHash{{Algorithm: "SHA-512", Content: strings.Repeat("a", 128)}}}
+	if archiveClaim(c, "nuget") != nil {
+		t.Fatal("unlabelled component")
+	}
+	c.Properties = []cycloneDXProperty{{Name: "hibou:registry", Value: "public"}}
+	if claim := archiveClaim(c, "nuget"); claim == nil || claim.Binding.Origin != "nuget" || len(claim.Binding.Integrity) != 95 {
+		t.Fatalf("claim=%v", claim)
+	}
+	c.Hashes = append(c.Hashes, cycloneDXHash{Algorithm: "SHA-512", Content: strings.Repeat("b", 128)})
+	if archiveClaim(c, "nuget") != nil {
+		t.Fatal("conflicting digests")
 	}
 }

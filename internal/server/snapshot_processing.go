@@ -868,7 +868,7 @@ func (s *Server) ingestCycloneDXSBOMArtifact(ctx context.Context, queries *store
 	provenance := componentProvenanceLabels(artifact.artifact)
 	doc := store.InventoryDocument{Rows: make([]store.InventoryRow, 0, len(components))}
 	for _, component := range components {
-		storedComponent, err := queries.UpsertComponent(ctx, component.PURL, component.Name, component.Version, component.Ecosystem, component.Licenses)
+		storedComponent, err := queries.UpsertComponent(ctx, component.PURL, component.Name, component.Version, component.Ecosystem)
 		if err != nil {
 			return fmt.Errorf("upsert component %s: %w", component.PURL, err)
 		}
@@ -897,7 +897,7 @@ func (s *Server) ingestSPDXSBOMArtifact(ctx context.Context, queries *store.Quer
 	provenance := componentProvenanceLabels(artifact.artifact)
 	doc := store.InventoryDocument{Rows: make([]store.InventoryRow, 0, len(components))}
 	for _, component := range components {
-		storedComponent, err := queries.UpsertComponent(ctx, component.PURL, component.Name, component.Version, component.Ecosystem, component.Licenses)
+		storedComponent, err := queries.UpsertComponent(ctx, component.PURL, component.Name, component.Version, component.Ecosystem)
 		if err != nil {
 			return fmt.Errorf("upsert component %s: %w", component.PURL, err)
 		}
@@ -910,7 +910,7 @@ func (s *Server) ingestSPDXSBOMArtifact(ctx context.Context, queries *store.Quer
 func appendLicenseClaims(doc *store.InventoryDocument, id uuid.UUID, claims []sbom.LicenseClaim) {
 	for _, c := range claims {
 		doc.LicenseAssertions = append(doc.LicenseAssertions, store.InventoryLicenseAssertion{
-			ComponentID: id, SourceKind: c.SourceKind, Occurrence: c.Occurrence, Relationship: c.Relationship, Raw: c.Raw, Licenses: c.Licenses,
+			Binding: c.Binding, ComponentID: id, SourceKind: c.SourceKind, Occurrence: c.Occurrence, Relationship: c.Relationship, Raw: c.Raw, Licenses: c.Licenses,
 		})
 	}
 }

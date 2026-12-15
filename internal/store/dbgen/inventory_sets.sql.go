@@ -463,9 +463,10 @@ func (q *Queries) StageInventorySourceFromLabel(ctx context.Context, arg StageIn
 }
 
 const upsertInventorySource = `-- name: UpsertInventorySource :one
-INSERT INTO inventory_sources (snapshot_id, label, set_id, artifact_id, extraction_run_id, license_set_id, license_origin_artifact_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO inventory_sources (snapshot_id, label, set_id, artifact_id, extraction_run_id, license_set_id, license_origin_artifact_id,license_replay_state)
+VALUES ($1, $2, $3, $4, $5, $6, $7,CASE WHEN $3::bigint IS NOT NULL THEN 'current' END)
 ON CONFLICT (snapshot_id, label) DO UPDATE SET
+    license_replay_state = COALESCE(EXCLUDED.license_replay_state,inventory_sources.license_replay_state),
     set_id = COALESCE(EXCLUDED.set_id, inventory_sources.set_id),
     -- Replacing inventory also replaces its claims, including an empty set.
     license_set_id = CASE

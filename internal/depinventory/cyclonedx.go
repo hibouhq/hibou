@@ -100,6 +100,16 @@ func ToCycloneDX(inv *Inventory, rootName, toolVersion string, now time.Time) ([
 			},
 		})
 	}
+	bindings := map[string][]cdxProperty{}
+	for _, c := range inv.Components {
+		for _, decl := range c.Declarations {
+			raw, err := json.Marshal(decl)
+			if err != nil {
+				return nil, err
+			}
+			bindings[c.Purl] = append(bindings[c.Purl], cdxProperty{Name: "hibou:license-binding", Value: string(raw)})
+		}
+	}
 	for _, component := range inv.Components {
 		if _, dup := seen[component.Purl]; !dup {
 			seen[component.Purl] = struct{}{}
@@ -134,7 +144,7 @@ func ToCycloneDX(inv *Inventory, rootName, toolVersion string, now time.Time) ([
 				Name:       component.Name,
 				Version:    component.Version,
 				Purl:       component.Purl,
-				Properties: props,
+				Properties: append(props, bindings[component.Purl]...),
 			})
 		}
 		if component.Relationship == RelationshipDirect || component.Relationship == RelationshipUnknown {

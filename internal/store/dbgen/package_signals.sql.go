@@ -147,6 +147,12 @@ WHERE NOT EXISTS (
     WHERE private.set_id = isc.set_id AND private.component_id = isc.component_id
       AND private.labels ? 'registry:private'
 )
+AND NOT EXISTS (
+    SELECT 1 FROM active_license_assertions a
+    WHERE a.snapshot_id = ANY($1::uuid[])
+      AND a.component_id = isc.component_id
+      AND a.binding->>'origin' IN ('private','unknown','github.com')
+)
 `
 
 // The candidate set for one sync chunk: every distinct purl in the given

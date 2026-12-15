@@ -62,7 +62,15 @@ func (q *Queries) InvalidateAdvisoryCacheByProvider(ctx context.Context, provide
 }
 
 func (q *Queries) ListComponentsBySnapshot(ctx context.Context, snapshotID uuid.UUID) ([]dbgen.Component, error) {
-	return q.db.ListComponentsBySnapshot(ctx, snapshotID)
+	rows, err := q.db.ListComponentsBySnapshot(ctx, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dbgen.Component, len(rows))
+	for i := range rows {
+		out[i] = dbgen.Component(rows[i])
+	}
+	return out, nil
 }
 
 func (q *Queries) ListComponentLicensesBySnapshots(ctx context.Context, snapshotIDs []uuid.UUID) ([]dbgen.ListComponentLicensesBySnapshotsRow, error) {
@@ -93,11 +101,20 @@ func (q *Queries) CountComponentsBySnapshot(ctx context.Context, snapshotID uuid
 }
 
 func (q *Queries) GetComponentByID(ctx context.Context, id uuid.UUID) (dbgen.Component, error) {
-	return q.db.GetComponentByID(ctx, id)
+	row, err := q.db.GetComponentByID(ctx, id)
+	return dbgen.Component(row), err
 }
 
 func (q *Queries) GetComponentsByIDs(ctx context.Context, ids []uuid.UUID) ([]dbgen.Component, error) {
-	return q.db.GetComponentsByIDs(ctx, ids)
+	rows, err := q.db.GetComponentsByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dbgen.Component, len(rows))
+	for i := range rows {
+		out[i] = dbgen.Component(rows[i])
+	}
+	return out, nil
 }
 
 func (q *Queries) UpsertAdvisory(ctx context.Context, arg dbgen.UpsertAdvisoryParams) (dbgen.Advisory, error) {

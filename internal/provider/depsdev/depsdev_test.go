@@ -412,3 +412,39 @@ func TestVersionInfoSourceRepoPrefersTheAttestedProject(t *testing.T) {
 		t.Fatalf("Normalize SourceRepo = %q", signals.SourceRepo)
 	}
 }
+
+func TestVersionInfoDeclaredLicenses(t *testing.T) {
+	t.Parallel()
+	var nilInfo *VersionInfo
+	if got := nilInfo.DeclaredLicenses(); got != nil {
+		t.Fatalf("nil DeclaredLicenses() = %v, want nil", got)
+	}
+
+	var withDetails VersionInfo
+	if err := json.Unmarshal([]byte(`{
+		"licenses": ["MIT License", "non-standard", "MIT License"],
+		"licenseDetails": [
+			{"license": "MIT License", "spdx": "MIT"},
+			{"license": "MIT License", "spdx": "MIT"},
+			{"license": "Custom", "spdx": "non-standard"}
+		]
+	}`), &withDetails); err != nil {
+		t.Fatal(err)
+	}
+	got := withDetails.DeclaredLicenses()
+	if len(got) != 1 || got[0] != "MIT" {
+		t.Fatalf("DeclaredLicenses() with SPDX details = %v, want [MIT]", got)
+	}
+
+	var fallback VersionInfo
+	if err := json.Unmarshal([]byte(`{
+		"licenses": ["Apache-2.0", "Apache-2.0", "MIT"],
+		"licenseDetails": [{"license": "Custom", "spdx": "non-standard"}]
+	}`), &fallback); err != nil {
+		t.Fatal(err)
+	}
+	got = fallback.DeclaredLicenses()
+	if len(got) != 2 || got[0] != "Apache-2.0" || got[1] != "MIT" {
+		t.Fatalf("DeclaredLicenses() fallback = %v, want [Apache-2.0 MIT]", got)
+	}
+}

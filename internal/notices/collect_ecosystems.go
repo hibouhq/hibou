@@ -225,7 +225,10 @@ func (p packageJSON) declared() string {
 			types = append(types, l.Type)
 		}
 	}
-	return strings.Join(types, " OR ")
+	if len(types) == 1 {
+		return types[0]
+	}
+	return ""
 }
 
 // nodeModulesIndex maps every installed "name@version" under one
@@ -316,6 +319,9 @@ func (n *npmCollector) Collect(c Component) Evidence {
 		if data, err := readEvidenceFile(filepath.Join(dir, "package.json")); err == nil {
 			var pkg packageJSON
 			if json.Unmarshal(data, &pkg) == nil {
+				if len(pkg.Licenses) > 1 && pkg.declared() == "" {
+					evidence.Issues = append(evidence.Issues, "npm license relationship unspecified")
+				}
 				if declared := pkg.declared(); spdxLike(declared) {
 					evidence.Declared = declared
 				}
@@ -392,7 +398,11 @@ func (m *mavenCollector) Collect(c Component) Evidence {
 					names = append(names, strings.TrimSpace(l.Name))
 				}
 			}
-			evidence.Declared = strings.Join(names, " AND ")
+			if len(names) == 1 && len(pom.Licenses) == 1 {
+				evidence.Declared = names[0]
+			} else if len(pom.Licenses) > 1 {
+				evidence.Issues = append(evidence.Issues, "Maven license relationship unspecified")
+			}
 		} else {
 			evidence.Issues = append(evidence.Issues, "invalid Maven POM metadata")
 		}

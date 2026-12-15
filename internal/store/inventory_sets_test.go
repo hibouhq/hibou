@@ -68,7 +68,7 @@ func TestPackageSignalsCandidatesPreserveInventoryPrivacy(t *testing.T) {
 	suffix := uuid.NewString()
 	component := func(name string) uuid.UUID {
 		t.Helper()
-		c, err := queries.UpsertComponent(ctx, "pkg:npm/"+name+"-"+suffix+"@1.0.0", name+"-"+suffix, "1.0.0", "npm", nil)
+		c, err := queries.UpsertComponent(ctx, "pkg:npm/"+name+"-"+suffix+"@1.0.0", name+"-"+suffix, "1.0.0", "npm")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,9 +144,9 @@ func TestInventorySetsLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lodash, _ := queries.UpsertComponent(ctx, "pkg:npm/lodash@4.17.21", "lodash", "4.17.21", "npm", nil)
-	react, _ := queries.UpsertComponent(ctx, "pkg:npm/react@18.2.0", "react", "18.2.0", "npm", nil)
-	jest, _ := queries.UpsertComponent(ctx, "pkg:npm/jest@29.0.0", "jest", "29.0.0", "npm", nil)
+	lodash, _ := queries.UpsertComponent(ctx, "pkg:npm/lodash@4.17.21", "lodash", "4.17.21", "npm")
+	react, _ := queries.UpsertComponent(ctx, "pkg:npm/react@18.2.0", "react", "18.2.0", "npm")
+	jest, _ := queries.UpsertComponent(ctx, "pkg:npm/jest@29.0.0", "jest", "29.0.0", "npm")
 	const extraction = "sbom:hibou-depinventory.cdx.json"
 	extracted := InventoryDocument{
 		Rows: []InventoryRow{
@@ -339,9 +339,9 @@ func TestInventorySetsLegacySources(t *testing.T) {
 	db, queries := openInventoryTestDB(t)
 	ctx := context.Background()
 	snapshotID := createSnapshotForStatusTest(t, ctx, queries, SnapshotStatusComplete)
-	a, _ := queries.UpsertComponent(ctx, "pkg:npm/a@1.0.0", "a", "1.0.0", "npm", nil)
-	b, _ := queries.UpsertComponent(ctx, "pkg:npm/b@1.0.0", "b", "1.0.0", "npm", nil)
-	c, _ := queries.UpsertComponent(ctx, "pkg:npm/c@1.0.0", "c", "1.0.0", "npm", nil)
+	a, _ := queries.UpsertComponent(ctx, "pkg:npm/a@1.0.0", "a", "1.0.0", "npm")
+	b, _ := queries.UpsertComponent(ctx, "pkg:npm/b@1.0.0", "b", "1.0.0", "npm")
+	c, _ := queries.UpsertComponent(ctx, "pkg:npm/c@1.0.0", "c", "1.0.0", "npm")
 	// The effective rows as the backfill left them: merged labels, no set
 	// per source.
 	for _, row := range []struct {
@@ -419,7 +419,7 @@ func TestInventorySetsGoWithOrganization(t *testing.T) {
 	_, queries := openInventoryTestDB(t)
 	ctx := context.Background()
 	snapshotID := createSnapshotForStatusTest(t, ctx, queries, SnapshotStatusComplete)
-	a, _ := queries.UpsertComponent(ctx, "pkg:npm/gone@1.0.0", "gone", "1.0.0", "npm", nil)
+	a, _ := queries.UpsertComponent(ctx, "pkg:npm/gone@1.0.0", "gone", "1.0.0", "npm")
 	if err := queries.AttachComponentToSnapshot(ctx, snapshotID, a.ID, json.RawMessage(`{"sbom:z.cdx.json":true}`)); err != nil {
 		t.Fatal(err)
 	}

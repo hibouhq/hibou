@@ -38,6 +38,13 @@
       </div>
     </section>
 
+    <LicenseLookups
+      v-if="isOrgAdmin"
+      :key="provider + '/' + slug"
+      :provider="provider"
+      :slug="slug"
+    />
+
     <!-- Reading the policy is one query, so it loads on arrival. Finding out which
          repositories override it is the expensive part and stays explicit. -->
     <section v-if="!loaded">
@@ -384,6 +391,7 @@
 </template>
 
 <script setup lang="ts">
+import LicenseLookups from './LicenseLookups.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 

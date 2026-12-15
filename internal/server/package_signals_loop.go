@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/provider/depsdev"
 	"github.com/hibouhq/hibou/internal/provider/openssf/scorecard"
 	"github.com/hibouhq/hibou/internal/store"
@@ -64,7 +65,10 @@ func (s *Server) runPackageSignalsPass(ctx context.Context) {
 // refreshes.
 func (s *Server) purgePackageSignalsWhenDisabled(ctx context.Context) {
 	_, err := store.WithLeaderLock(ctx, s.db, store.LockPackageSignals, func(runCtx context.Context) error {
-		return s.queries.PurgeAllPackageSignals(runCtx)
+		if err := s.queries.PurgeAllPackageSignals(runCtx); err != nil {
+			return err
+		}
+		return s.queries.PurgeLicenseProviderMetadata(runCtx, "depsdev")
 	})
 	if err != nil {
 		s.log.Warn().Err(err).Msg("failed to purge package signals while the provider is disabled")
@@ -132,15 +136,18 @@ func (s *Server) refreshPackageSignals(ctx context.Context) (packageSignalsStats
 	if err != nil {
 		return stats, err
 	}
+	scopes := lookupScopes{}
 	candidates := make(map[string]struct{})
 	for start := 0; start < len(snapshotIDs); start += signalsSnapshotChunk {
 		end := min(start+signalsSnapshotChunk, len(snapshotIDs))
-		purls, err := s.queries.ListDistinctComponentPurlsBySnapshots(ctx, snapshotIDs[start:end])
+		purls, err := s.queries.ApprovedPackages(ctx, snapshotIDs[start:end])
 		if err != nil {
 			return stats, err
 		}
-		for _, purl := range purls {
-			candidates[purl] = struct{}{}
+		for _, p := range purls {
+			if scopes.permits(ctx, s, p.OrgID, p.RepoID, p.PURL) {
+				candidates[p.PURL] = struct{}{}
+			}
 		}
 	}
 	stats.candidates = len(candidates)
@@ -217,6 +224,7 @@ func (s *Server) refreshPackageSignals(ctx context.Context) (packageSignalsStats
 		}
 		now := time.Now()
 		signals := make([]depsdev.Signals, 0, len(pending))
+		licenseRows := make([]store.LicenseProviderMetadataRow, 0, len(pending))
 		for _, item := range pending {
 			var f *depsdev.FindingsResult
 			if result, ok := findings[item.key]; ok {
@@ -228,8 +236,22 @@ func (s *Server) refreshPackageSignals(ctx context.Context) (packageSignalsStats
 				continue
 			}
 			signals = append(signals, depsdev.Normalize(item.purl, item.key, f, info, now))
+			if info != nil {
+				if declared := info.DeclaredLicenses(); len(declared) > 0 {
+					if normalized := license.NormalizeSourceLicenses("depsdev", strings.ToLower(item.key.System), declared); len(normalized) > 0 {
+						licenseRows = append(licenseRows, store.LicenseProviderMetadataRow{
+							Purl:     item.purl,
+							Provider: "depsdev",
+							Licenses: normalized,
+						})
+					}
+				}
+			}
 		}
 		if err := s.queries.UpsertPackageSignals(ctx, signals); err != nil {
+			return stats, err
+		}
+		if err := s.queries.UpsertLicenseProviderMetadata(ctx, licenseRows); err != nil {
 			return stats, err
 		}
 		stats.lookedUp += len(signals)

@@ -23,6 +23,7 @@ import (
 	cpb "github.com/google/osv-scalibr/binary/proto/config_go_proto"
 	"github.com/google/osv-scalibr/extractor"
 	"github.com/google/osv-scalibr/extractor/filesystem"
+	"github.com/google/osv-scalibr/extractor/filesystem/language/dotnet/packageslockjson"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/golang/gomod"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/java/gradlelockfile"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/java/gradleverificationmetadataxml"
@@ -38,11 +39,13 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pylock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/requirements"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/uvlock"
+	"github.com/google/osv-scalibr/extractor/filesystem/language/ruby/gemfilelock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/rust/cargolock"
 	"github.com/google/osv-scalibr/extractor/filesystem/osv"
 	scalibrfs "github.com/google/osv-scalibr/fs"
 	"github.com/google/osv-scalibr/plugin"
 	"github.com/google/osv-scalibr/stats"
+	"github.com/hibouhq/hibou/internal/license"
 )
 
 // Relationship of a component to the module that declares it (ADR-045
@@ -70,6 +73,7 @@ const (
 
 // Component is one package version found in the repository.
 type Component struct {
+	Declarations []license.Declaration `json:"-"`
 	Purl         string
 	Name         string
 	Version      string
@@ -186,12 +190,13 @@ type extractorConstructor func(*cpb.PluginConfig) (filesystem.Extractor, error)
 
 // The allowlist is a map of constructors, not names looked up in the
 // engine's registry: the registry links every extractor, detector and
-// container reader it knows (55 MiB in the spike), while fifteen direct
+// container reader it knows (55 MiB in the spike), while direct
 // constructors link only the parsers in use.
 
 // recordedExtractors read lockfiles: exact versions, indirect dependencies
 // included where the format carries them.
 var recordedExtractors = map[string]extractorConstructor{
+	packageslockjson.Name: packageslockjson.New, gemfilelock.Name: gemfilelock.New,
 	gomod.Name:                         gomod.New,
 	packagelockjson.Name:               packagelockjson.New,
 	pnpmlock.Name:                      pnpmlock.New,
@@ -358,6 +363,7 @@ func Extract(ctx context.Context, root string, opts Options) (*Inventory, error)
 	inv.Components = markUnresolvedPomRanges(absRoot, inv.Components)
 	inv.Components = annotateRelationships(absRoot, inv.Components)
 	inv.Edges = extractEdges(absRoot, inv.Components)
+	addLockDeclarations(absRoot, inv.Components, maxFileSize)
 	inv.Modules = buildModules(inv.Components)
 	inv.InstallConfig = DetectInstallConfig(absRoot, inv.Modules)
 	inv.Updaters = DetectUpdaterConfig(absRoot)
@@ -401,6 +407,9 @@ func toComponent(pkg *extractor.Package) (Component, bool) {
 		Ecosystem:    ecosystem,
 		Relationship: RelationshipUnknown,
 		Resolution:   ResolutionRecorded,
+	}
+	if len(pkg.Licenses) > 0 {
+		component.Declarations = []license.Declaration{{Source: "scalibr", Raw: pkg.Licenses, Binding: license.Binding{Origin: "local"}}}
 	}
 	if len(pkg.Plugins) > 0 {
 		component.Extractor = pkg.Plugins[0]
@@ -460,7 +469,7 @@ var lockfileNames = map[string]struct{}{
 	"go.mod": {}, "package-lock.json": {}, "npm-shrinkwrap.json": {}, "pnpm-lock.yaml": {},
 	"yarn.lock": {}, "bun.lock": {}, "uv.lock": {}, "poetry.lock": {}, "pdm.lock": {},
 	"Pipfile.lock": {}, "pylock.toml": {}, "Cargo.lock": {}, "gradle.lockfile": {},
-	"verification-metadata.xml": {},
+	"verification-metadata.xml": {}, "packages.lock.json": {}, "Gemfile.lock": {},
 }
 
 func buildModules(components []Component) []Module {

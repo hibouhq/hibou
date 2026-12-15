@@ -30,7 +30,7 @@ func scaEvidenceFixture(t *testing.T) (*Server, *store.Repository, *store.Snapsh
 	if err != nil {
 		t.Fatal(err)
 	}
-	component, err := s.queries.UpsertComponent(ctx, "pkg:npm/lodash@4.17.20", "lodash", "4.17.20", "npm", nil)
+	component, err := s.queries.UpsertComponent(ctx, "pkg:npm/lodash@4.17.20", "lodash", "4.17.20", "npm")
 	if err != nil {
 		t.Fatal(err)
 	}

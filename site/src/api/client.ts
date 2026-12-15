@@ -2552,6 +2552,19 @@ export async function apiRequest<T>(path: string, opts?: RequestInit): Promise<T
   return res.json()
 }
 
+export interface LicenseLookup {
+  pr_only: boolean
+  private: boolean
+  providers: string[]
+  valid: boolean
+  repo_id: string
+  component_id: string
+  digest: string
+  repo: string
+  purl: string
+  binding: { origin: string, integrity?: string, repository?: string, commit?: string, path?: string }
+}
+
 class ApiClient {
   private request<T>(path: string, opts?: RequestInit): Promise<T> {
     return apiRequest<T>(path, opts)
@@ -4057,6 +4070,20 @@ class ApiClient {
     const query = new URLSearchParams({ project_key: projectKey })
     if (includeDetails) query.set('include_details', 'true')
     return this.request<ApiResponse<ScorecardProjectDetail>>(`/orgs/${provider}/${slug}/scorecards?${query.toString()}`)
+  }
+
+  licenseLookups(provider: string, slug: string, approved: boolean, search: string, offset: number) {
+    const params = new URLSearchParams({ approved: String(approved), q: search, offset: String(offset) })
+    return this.request<ApiResponse<{ items: LicenseLookup[], more: boolean }>>(
+      `/orgs/${provider}/${slug}/licenses/lookups?${params}`,
+    )
+  }
+
+  setLicenseLookups(provider: string, slug: string, items: LicenseLookup[], allow: boolean) {
+    return this.request<ApiResponse<{ allowed: boolean }>>(
+      `/orgs/${provider}/${slug}/licenses/lookups`,
+      { method: 'PUT', body: JSON.stringify({ items, allow }) },
+    )
   }
 
   getOrgLicenses(provider: string, slug: string) {

@@ -22,7 +22,7 @@ func TestReportInventoryMatchesSourcesBeforeMerging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	component, err := s.queries.UpsertComponent(ctx, "pkg:npm/lodash@4.17.21", "lodash", "4.17.21", "npm", nil)
+	component, err := s.queries.UpsertComponent(ctx, "pkg:npm/lodash@4.17.21", "lodash", "4.17.21", "npm")
 	if err != nil {
 		t.Fatal(err)
 	}

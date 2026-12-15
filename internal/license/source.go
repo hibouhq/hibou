@@ -108,3 +108,24 @@ func normalizeCargoChoice(id string) string {
 	}
 	return strings.Join(parts, " OR ")
 }
+
+// ListedExpression checks that every operand in a registry declaration is
+// a listed SPDX license. Unknown exceptions require separate evidence.
+func ListedExpression(id string) bool {
+	return listedNode(parseExpression(id))
+}
+
+func listedNode(node exprNode) bool {
+	switch n := node.(type) {
+	case exprID:
+		return listedIDs[strings.ToLower(canonicalAtom(n.raw))] != ""
+	case exprOp:
+		for _, child := range n.children {
+			if !listedNode(child) {
+				return false
+			}
+		}
+		return len(n.children) > 0
+	}
+	return false
+}

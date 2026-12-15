@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/hibouhq/hibou/internal/license"
 	"github.com/lib/pq"
 )
 
@@ -19,12 +20,13 @@ import (
 // Occurrence identifies the package within the source, e.g. its CycloneDX
 // bom-ref. Separate claims do not imply an AND or OR relationship.
 type InventoryLicenseAssertion struct {
-	ComponentID  uuid.UUID `json:"component_id"`
-	SourceKind   string    `json:"source_kind"`
-	Occurrence   string    `json:"occurrence"`
-	Relationship string    `json:"relationship"`
-	Licenses     []string  `json:"licenses"`
-	Raw          []string  `json:"licenses_raw"`
+	Binding      *license.Binding `json:"binding,omitempty"`
+	ComponentID  uuid.UUID        `json:"component_id"`
+	SourceKind   string           `json:"source_kind"`
+	Occurrence   string           `json:"occurrence"`
+	Relationship string           `json:"relationship"`
+	Licenses     []string         `json:"licenses"`
+	Raw          []string         `json:"licenses_raw"`
 }
 
 type assertionEntry struct {
@@ -45,8 +47,14 @@ func assertionEntries(doc InventoryDocument) ([]assertionEntry, []byte, error) {
 		if _, ok := members[claim.ComponentID]; !ok {
 			return nil, nil, errors.New("license assertion outside source inventory")
 		}
-		if len(claim.Licenses) == 0 || len(claim.Raw) == 0 || claim.SourceKind == "" || (claim.Relationship != "expression" && claim.Relationship != "unspecified") {
+		if (claim.Binding == nil && (len(claim.Licenses) == 0 || len(claim.Raw) == 0)) || claim.SourceKind == "" || (claim.Relationship != "expression" && claim.Relationship != "unspecified") {
 			return nil, nil, errors.New("invalid license assertion")
+		}
+		if claim.Licenses == nil {
+			claim.Licenses = []string{}
+		}
+		if claim.Raw == nil {
+			claim.Raw = []string{}
 		}
 		data, err := json.Marshal(claim)
 		if err != nil {
@@ -97,10 +105,10 @@ func (q *Queries) storeLicenseAssertions(ctx context.Context, orgID uuid.UUID, d
 			return nil, err
 		}
 		if _, err = q.tx.ExecContext(ctx, `INSERT INTO license_assertion_set_entries
-			(license_set_id,component_id,binding_digest,source_kind,occurrence,relationship,licenses,licenses_raw)
-			SELECT $1,component_id,decode(digest,'hex'),source_kind,occurrence,relationship,licenses,licenses_raw
+			(license_set_id,component_id,binding_digest,source_kind,occurrence,relationship,licenses,licenses_raw,binding)
+			SELECT $1,component_id,decode(digest,'hex'),source_kind,occurrence,relationship,COALESCE(licenses,'{}'),COALESCE(licenses_raw,'{}'),COALESCE(binding,'{}')
 			FROM jsonb_to_recordset($2::jsonb) AS e(component_id uuid,digest text,source_kind text,
-				occurrence text,relationship text,licenses text[],licenses_raw text[])`, id, string(data)); err != nil {
+				occurrence text,relationship text,licenses text[],licenses_raw text[],binding jsonb)`, id, string(data)); err != nil {
 			return nil, fmt.Errorf("insert license assertions: %w", err)
 		}
 		entries = entries[n:]
@@ -127,18 +135,9 @@ type SourceLicenseAssertion struct {
 // snapshot. Reused claims remain tied to the original artifact's lifecycle.
 func (q *Queries) ListSourceLicenseAssertions(ctx context.Context, orgID, snapshotID uuid.UUID) ([]SourceLicenseAssertion, error) {
 	rows, err := q.rawDB().QueryContext(ctx, `
-		SELECT src.id,src.label,e.component_id,e.source_kind,e.occurrence,e.relationship,e.licenses,e.licenses_raw
-		FROM snapshots s
-		JOIN inventory_sources src ON src.snapshot_id=s.id
-		JOIN license_assertion_sets ls ON ls.id=src.license_set_id AND ls.org_id=s.org_id
-		JOIN license_assertion_set_entries e ON e.license_set_id=ls.id
-		JOIN inventory_set_components c ON c.set_id=src.set_id AND c.component_id=e.component_id
-		LEFT JOIN snapshot_artifacts a ON a.id=src.artifact_id
-		WHERE s.id=$1 AND s.org_id=$2 AND a.revoked_at IS NULL
-		AND (src.license_origin_artifact_id IS NULL OR EXISTS (
-			SELECT FROM snapshot_artifacts original JOIN snapshots os ON os.id=original.snapshot_id
-			WHERE original.id=src.license_origin_artifact_id AND os.org_id=s.org_id AND original.revoked_at IS NULL))
-		ORDER BY src.id,e.component_id,e.binding_digest`, snapshotID, orgID)
+		SELECT source_id,label,component_id,source_kind,occurrence,relationship,licenses,licenses_raw,binding
+		FROM active_license_assertions WHERE snapshot_id=$1 AND org_id=$2
+		ORDER BY source_id,component_id,binding_digest`, snapshotID, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -146,10 +145,74 @@ func (q *Queries) ListSourceLicenseAssertions(ctx context.Context, orgID, snapsh
 	var out []SourceLicenseAssertion
 	for rows.Next() {
 		var a SourceLicenseAssertion
-		if err := rows.Scan(&a.SourceID, &a.Label, &a.ComponentID, &a.SourceKind, &a.Occurrence, &a.Relationship, pq.Array(&a.Licenses), pq.Array(&a.Raw)); err != nil {
+		var binding []byte
+		if err := rows.Scan(&a.SourceID, &a.Label, &a.ComponentID, &a.SourceKind, &a.Occurrence, &a.Relationship, pq.Array(&a.Licenses), pq.Array(&a.Raw), &binding); err != nil {
 			return nil, err
+		}
+		if string(binding) != "{}" {
+			if err := json.Unmarshal(binding, &a.Binding); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+type LicenseProviderMetadataRow struct {
+	Purl     string   `json:"purl"`
+	Provider string   `json:"provider"`
+	Licenses []string `json:"licenses"`
+}
+
+// UpsertLicenseProviderMetadata stores normalized public provider license
+// declarations keyed by (purl, provider). Entries without licenses are skipped.
+func (q *Queries) UpsertLicenseProviderMetadata(ctx context.Context, rows []LicenseProviderMetadataRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	type key struct{ purl, provider string }
+	dedup := make(map[key]LicenseProviderMetadataRow, len(rows))
+	order := make([]key, 0, len(rows))
+	for _, row := range rows {
+		if row.Purl == "" || row.Provider == "" || len(row.Licenses) == 0 {
+			continue
+		}
+		k := key{row.Purl, row.Provider}
+		if _, ok := dedup[k]; !ok {
+			order = append(order, k)
+		}
+		dedup[k] = row
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	batch := make([]LicenseProviderMetadataRow, 0, len(order))
+	for _, k := range order {
+		batch = append(batch, dedup[k])
+	}
+	for len(batch) > 0 {
+		n := min(inventoryStageBatch, len(batch))
+		data, err := json.Marshal(batch[:n])
+		if err != nil {
+			return err
+		}
+		if _, err := q.execer().ExecContext(ctx, `
+			INSERT INTO license_provider_metadata (purl, provider, licenses, fetched_at)
+			SELECT e.purl, e.provider, e.licenses, now()
+			FROM jsonb_to_recordset($1::jsonb) AS e(purl text, provider text, licenses text[])
+			ON CONFLICT (purl, provider) DO UPDATE SET
+				licenses = EXCLUDED.licenses,
+				fetched_at = now()`, string(data)); err != nil {
+			return fmt.Errorf("upsert license provider metadata: %w", err)
+		}
+		batch = batch[n:]
+	}
+	return nil
+}
+
+// PurgeLicenseProviderMetadata removes stored Tier 4 metadata for one provider.
+func (q *Queries) PurgeLicenseProviderMetadata(ctx context.Context, provider string) error {
+	_, err := q.execer().ExecContext(ctx, `WITH cleared AS (DELETE FROM license_hash_checks WHERE $1='depsdev') DELETE FROM license_provider_metadata WHERE provider = $1`, provider)
+	return err
 }

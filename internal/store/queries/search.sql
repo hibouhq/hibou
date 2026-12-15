@@ -49,7 +49,7 @@ WHERE repo.org_id = $1
   AND a.severity::text = $3;
 
 -- name: SearchComponents :many
-SELECT DISTINCT c.*
+SELECT DISTINCT c.id, c.purl, c.name, c.version, c.ecosystem, c.created_at, ARRAY[]::text[] AS licenses
 FROM components c
 JOIN snapshot_components sc ON sc.component_id = c.id
 JOIN snapshots s ON s.id = sc.snapshot_id

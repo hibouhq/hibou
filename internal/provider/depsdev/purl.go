@@ -118,7 +118,7 @@ func ParsePurl(purl string) (key VersionKey, canonical string, ok bool) {
 			return VersionKey{}, "", false
 		}
 	case SystemPyPI:
-		name = normalizePyPIName(parts[len(parts)-1])
+		name = NormalizePyPIName(parts[len(parts)-1])
 		parts[len(parts)-1] = name
 	case SystemNuGet:
 		name = strings.ToLower(parts[len(parts)-1])
@@ -140,9 +140,9 @@ func ParsePurl(purl string) (key VersionKey, canonical string, ok bool) {
 	return VersionKey{System: system, Name: name, Version: version}, canonical, true
 }
 
-// normalizePyPIName applies PEP 503: lower case, and any run of '-', '_' or
+// NormalizePyPIName applies PEP 503: lower case, and any run of '-', '_' or
 // '.' becomes one '-'. deps.dev keys PyPI packages by that form.
-func normalizePyPIName(name string) string {
+func NormalizePyPIName(name string) string {
 	var b strings.Builder
 	b.Grow(len(name))
 	pendingDash := false

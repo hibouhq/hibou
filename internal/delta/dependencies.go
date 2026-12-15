@@ -243,7 +243,7 @@ func (s *Service) evaluateDependencyDelta(ctx context.Context, repoID, orgID uui
 		indexByPurl[change.Purl] = i
 		purls = append(purls, change.Purl)
 	}
-	decisions, err := s.packagePolicy(ctx, packagepolicy.Request{OrgID: orgID, RepoID: &repoID, Purls: purls, Policy: policy})
+	decisions, err := s.packagePolicy(ctx, packagepolicy.Request{SnapshotID: cfg.HeadSnapshotID, OrgID: orgID, RepoID: &repoID, Purls: purls, Policy: policy})
 	if err != nil {
 		s.log.Warn().Err(err).Str("repo_id", repoID.String()).Msg("package policy for dependency delta")
 		result.Note = "package policy unavailable: cooldown not evaluated"

@@ -1265,20 +1265,31 @@ func (q *Queries) ListArchivedSnapshotsForPurge(ctx context.Context, arg ListArc
 }
 
 const listComponentsBySnapshot = `-- name: ListComponentsBySnapshot :many
-SELECT c.id, c.purl, c.name, c.version, c.ecosystem, c.created_at, c.licenses FROM components c
+SELECT c.id,c.purl,c.name,c.version,c.ecosystem,c.created_at,COALESCE(l.licenses,ARRAY[]::text[])::text[] AS licenses FROM components c
 JOIN snapshot_components sc ON sc.component_id = c.id
+LEFT JOIN snapshot_license_decisions l ON l.snapshot_id=sc.snapshot_id AND l.component_id=c.id
 WHERE sc.snapshot_id = $1
 `
 
-func (q *Queries) ListComponentsBySnapshot(ctx context.Context, snapshotID uuid.UUID) ([]Component, error) {
+type ListComponentsBySnapshotRow struct {
+	ID        uuid.UUID `json:"id"`
+	Purl      string    `json:"purl"`
+	Name      string    `json:"name"`
+	Version   string    `json:"version"`
+	Ecosystem string    `json:"ecosystem"`
+	CreatedAt time.Time `json:"created_at"`
+	Licenses  []string  `json:"licenses"`
+}
+
+func (q *Queries) ListComponentsBySnapshot(ctx context.Context, snapshotID uuid.UUID) ([]ListComponentsBySnapshotRow, error) {
 	rows, err := q.db.QueryContext(ctx, listComponentsBySnapshot, snapshotID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Component{}
+	items := []ListComponentsBySnapshotRow{}
 	for rows.Next() {
-		var i Component
+		var i ListComponentsBySnapshotRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Purl,
@@ -1302,9 +1313,10 @@ func (q *Queries) ListComponentsBySnapshot(ctx context.Context, snapshotID uuid.
 }
 
 const listComponentsBySnapshotWithVulns = `-- name: ListComponentsBySnapshotWithVulns :many
-SELECT c.id, c.purl, c.name, c.version, c.ecosystem, c.created_at, c.licenses, COUNT(DISTINCT v.id)::bigint AS vuln_count
+SELECT c.id,c.purl,c.name,c.version,c.ecosystem,c.created_at,COALESCE(l.licenses,ARRAY[]::text[])::text[] AS licenses, COUNT(DISTINCT v.id)::bigint AS vuln_count
 FROM components c
 JOIN snapshot_components sc ON sc.component_id = c.id
+LEFT JOIN snapshot_license_decisions l ON l.snapshot_id=sc.snapshot_id AND l.component_id=c.id
 LEFT JOIN vulnerabilities v ON v.snapshot_id = sc.snapshot_id AND v.component_id = c.id AND v.status NOT IN ('resolved', 'suppressed')
   AND NOT EXISTS (
     SELECT 1 FROM finding_acceptances fa
@@ -1313,7 +1325,7 @@ LEFT JOIN vulnerabilities v ON v.snapshot_id = sc.snapshot_id AND v.component_id
       AND (fa.expires_at IS NULL OR fa.expires_at > now())
   )
 WHERE sc.snapshot_id = $1
-GROUP BY c.id
+GROUP BY c.id,l.licenses
 ORDER BY c.name, c.version
 `
 

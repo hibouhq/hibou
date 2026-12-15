@@ -402,12 +402,34 @@ crate should produce the following decisions on a cold cache.
    PURL, an unmatched denylist or a PR-supplied registry URL cannot establish
    public origin. Even [npm lockfiles](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/#packages)
    can use a public-looking hostname for the configured registry.
+
+   When deps.dev digest discovery is enabled, check eligible Cargo, npm,
+   PyPI, NuGet, Maven and RubyGems artifacts using
+   [Query](https://docs.deps.dev/api/v3/#query) with only the archive
+   SHA-256 or SHA-512. Lock formats can omit the registry. A digest from
+   those formats can be sent subject to private namespace and source rules.
+   Go uses local vendored license files at an exact module version.
+   Keep Go module sums and Yarn Berry cache checksums local. Apply the exclusions
+   above first. Digest disclosure can identify an artifact or link repeated
+   requests. Honor the provider switch and `depsdev.hash_lookup`. Require one
+   exact ecosystem, name and version match locally before sending coordinates.
+   Cache evidence per organization, repository, component, origin and integrity.
+   An absent or different match grants no permission to probe by name.
+
+   An organization admin can attest to an exact public artifact and authorize
+   its registry name within one consuming repository. Reuse that approval
+   across paths. For another version or digest, request only the approved
+   name from the same registry. Compare the returned version and integrity
+   locally before any version-specific request or shared metadata lookup.
+   Keep the evidence for each version independent. Exclude PR-only suggestions
+   from page selection and bind batch updates to the reviewed artifacts.
+   Git permissions remain specific to the source repository and commit.
 3. **Enforce before deduplication.** Apply the same decision to scheduled
    sync, on-demand requests, prefetch, fallback and retries. Preserve tenant,
    repository and source context until filtering is complete. A permitted
    occurrence in one project cannot authorize another. Recheck permissions
-   before dispatch. Never probe a registry, forge or public proxy to resolve
-   uncertainty. Keep blocked entries out of public jobs and shared results.
+   before dispatch. Never send an unverified name to a registry, forge or public proxy
+   to resolve uncertainty. Keep blocked entries out of public jobs and shared results.
 4. **Minimize disclosure.** Send only the public coordinates required by
    the approved provider. Omit the consuming project, tenant, branch, file
    paths, lockfile and SBOM. For authorized Git reads send the dependency
@@ -486,6 +508,15 @@ crate should produce the following decisions on a cold cache.
   or attribution gaps, verify the tarball against strong registry integrity
   and any [lockfile integrity](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/#packages).
   Inspect `package/package.json` and applicable files. Reject SHA-1 alone.
+- **Maven, NuGet, PyPI and RubyGems.** Require an enabled digest lookup,
+  an unexpired exact match and an explicitly configured registry per ecosystem.
+  Skip the request when existing evidence supplies a declaration. Read only
+  the matching POM, flat-container nuspec, PyPI release or RubyGems version.
+  Check the returned coordinates and require a matching SHA-256 for PyPI
+  and RubyGems. Accept listed SPDX expressions and narrowly mapped names.
+  Leave unknown terms, unresolved properties and license file references
+  open. Never follow links embedded in metadata. Cache successful registry
+  declarations for 30 days and retain each source separately from archive text.
 - **Direct Git dependency.** Require a trusted repository mapping,
   [full locked commit](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html)
   and unambiguous package path. Prefer the authorized local mirror. For
@@ -502,12 +533,20 @@ unverified repository links for human review only. Never fetch an arbitrary
 repository mentioned in a manifest. For a monorepo, require evidence that
 a root license applies to the selected package.
 
-The existing [deps.dev mappings](../../internal/provider/depsdev/purl.go)
-also cover Go, PyPI, Maven, NuGet and RubyGems. They retain batch coverage
-in the first rollout. Prioritize further adapters by measured misses.
-For example, match a [Go module zip](https://go.dev/ref/mod#authenticating)
-to the module sum, or select the [PyPI distribution](https://docs.pypi.org/api/json/#get-a-release)
-by digest because [License-Expression](https://packaging.python.org/en/latest/specifications/core-metadata/#license-expression)
+Go first uses exact-version vendor evidence. Where a full module sum
+exists, match a [Go module ZIP](https://go.dev/ref/mod#authenticating)
+to the local `h1:` using the Go file tree algorithm. Ignore manifest-only
+sums, stale versions, replacements and local workspace modules. Check
+a dedicated operator-provided mirror first. A configured Go proxy may
+receive only the exact path and version approved for that checksum in
+the consuming repository. Keep these grants separate from deps.dev
+permissions. A checksum database lookup itself reveals the coordinates.
+Never query it to establish public identity. Require a matching ZIP root
+and digest before classifying root license files or retaining notice text.
+
+PyPI release metadata is a package-level declaration. For file-level
+notices inspect the [distribution](https://docs.pypi.org/api/json/#get-a-release)
+selected by digest because [License-Expression](https://packaging.python.org/en/latest/specifications/core-metadata/#license-expression)
 applies to that file. Composer, Swift, CocoaPods, Conan, Pub and Hex
 currently lack a deps.dev mapping. Use applicable local, pinned Git or
 imported evidence where supported. Report unavailable routes explicitly.
@@ -848,7 +887,7 @@ attempt counts as well as final verdicts.
    the source-aware schema switch, then decode the existing deps.dev batches.
    Add bounded warm-up and retry handling. Test zero extra requests on an
    existing batch with usable licenses and zero network calls offline.
-4. **Automatic recovery.** Implement Cargo and npm registry jobs and
+4. **Automatic recovery.** Implement Cargo, npm, Maven, NuGet, PyPI and RubyGems registry jobs, Go archive recovery and
    approved commit-pinned Git reads. Share artifacts
    with ADR-051. Verify cold recovery, warm reuse and offline replay.
 5. **Measure before expanding.** Compare local, batch and recovery results on

@@ -332,7 +332,7 @@ func TestReconcileResolvesFindingsOfUpgradedComponentWhenScanFailed(t *testing.T
 	suffix := uuid.NewString()[:8]
 	component := func(name, version string) uuid.UUID {
 		t.Helper()
-		row, err := srv.queries.UpsertComponent(ctx, "pkg:npm/"+name+"-"+suffix+"@"+version, name+"-"+suffix, version, "npm", nil)
+		row, err := srv.queries.UpsertComponent(ctx, "pkg:npm/"+name+"-"+suffix+"@"+version, name+"-"+suffix, version, "npm")
 		if err != nil {
 			t.Fatalf("UpsertComponent(%s@%s): %v", name, version, err)
 		}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,7 +17,15 @@ import (
 	"github.com/hibouhq/hibou/internal/store"
 )
 
+func (f *fakeStore) ApprovedPackages(context.Context, []uuid.UUID) ([]store.ApprovedPackage, error) {
+	return f.approved, nil
+}
+func (f *fakeStore) UpsertLicenseProviderMetadata(context.Context, []store.LicenseProviderMetadataRow) error {
+	return nil
+}
+
 type fakeStore struct {
+	approved    []store.ApprovedPackage
 	mu          sync.Mutex
 	signals     map[string]store.PackageSignal
 	acceptances []store.PackagePolicyAcceptance
@@ -65,6 +74,7 @@ func (f *fakeStore) ListPackagePolicyAcceptancesForPurls(_ context.Context, _ uu
 }
 
 type fakeLookup struct {
+	size     atomic.Int32
 	calls    atomic.Int32
 	findings map[depsdev.VersionKey]depsdev.FindingsResult
 	infos    map[string]*depsdev.VersionInfo
@@ -73,6 +83,7 @@ type fakeLookup struct {
 }
 
 func (f *fakeLookup) FindingsBatch(_ context.Context, keys []depsdev.VersionKey) (map[depsdev.VersionKey]depsdev.FindingsResult, error) {
+	f.size.Store(int32(len(keys)))
 	f.calls.Add(1)
 	time.Sleep(f.delay)
 	if f.err != nil {
@@ -220,7 +231,8 @@ func TestEvaluateLooksUpMissingOnceAcrossCallers(t *testing.T) {
 	}
 	fs := &fakeStore{signals: map[string]store.PackageSignal{}}
 	e := New(fs, Options{Lookup: lookup})
-	orgID := uuid.New()
+	orgID, repoID, snapshotID := uuid.New(), uuid.New(), uuid.New()
+	fs.approved = []store.ApprovedPackage{{OrgID: orgID, RepoID: repoID, PURL: "pkg:npm/express@5.3.0"}}
 
 	var wg sync.WaitGroup
 	results := make([][]Decision, 5)
@@ -228,7 +240,7 @@ func TestEvaluateLooksUpMissingOnceAcrossCallers(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			decisions, err := e.Evaluate(context.Background(), Request{OrgID: orgID, Now: now, Policy: e.DefaultPolicy(), Purls: []string{"pkg:npm/express@5.3.0"}})
+			decisions, err := e.Evaluate(context.Background(), Request{OrgID: orgID, RepoID: &repoID, SnapshotID: snapshotID, Now: now, Policy: e.DefaultPolicy(), Purls: []string{"pkg:npm/express@5.3.0"}})
 			if err != nil {
 				t.Error(err)
 				return
@@ -246,7 +258,7 @@ func TestEvaluateLooksUpMissingOnceAcrossCallers(t *testing.T) {
 		}
 	}
 	// Stored now: a later evaluation reads the row, no lookup.
-	if _, err := e.Evaluate(context.Background(), Request{OrgID: orgID, Now: now, Policy: e.DefaultPolicy(), Purls: []string{"pkg:npm/express@5.3.0"}}); err != nil {
+	if _, err := e.Evaluate(context.Background(), Request{OrgID: orgID, RepoID: &repoID, SnapshotID: snapshotID, Now: now, Policy: e.DefaultPolicy(), Purls: []string{"pkg:npm/express@5.3.0"}}); err != nil {
 		t.Fatal(err)
 	}
 	if calls := lookup.calls.Load(); calls != 1 {
@@ -256,12 +268,45 @@ func TestEvaluateLooksUpMissingOnceAcrossCallers(t *testing.T) {
 
 func TestEvaluateLookupFailureIsNotEvaluated(t *testing.T) {
 	fs := &fakeStore{signals: map[string]store.PackageSignal{}}
+	orgID, repoID := uuid.New(), uuid.New()
+	fs.approved = []store.ApprovedPackage{{OrgID: orgID, RepoID: repoID, PURL: "pkg:npm/express@5.3.0"}}
 	e := New(fs, Options{Lookup: &fakeLookup{err: errors.New("429 from upstream")}})
-	decisions, err := e.Evaluate(context.Background(), Request{OrgID: uuid.New(), Policy: e.DefaultPolicy(), Purls: []string{"pkg:npm/express@5.3.0"}})
+	decisions, err := e.Evaluate(context.Background(), Request{OrgID: orgID, RepoID: &repoID, SnapshotID: uuid.New(), Policy: e.DefaultPolicy(), Purls: []string{"pkg:npm/express@5.3.0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d := decisions[0]; d.Decision != DecisionAllow || d.Evaluated || d.Reason == "" {
 		t.Errorf("a failed lookup must fail open as not evaluated, got %+v", d)
+	}
+}
+
+func TestLookupNeedsSameRepositoryEvidence(t *testing.T) {
+	org, repo := uuid.New(), uuid.New()
+	const purl = "pkg:npm/private@1"
+	fs := &fakeStore{approved: []store.ApprovedPackage{{OrgID: org, RepoID: uuid.New(), PURL: purl}}}
+	lookup := &fakeLookup{}
+	e := New(fs, Options{Lookup: lookup})
+	for _, snapshot := range []uuid.UUID{uuid.Nil, uuid.New()} {
+		d, err := e.Evaluate(t.Context(), Request{OrgID: org, RepoID: &repo, SnapshotID: snapshot, Purls: []string{purl}})
+		if err != nil || d[0].Evaluated || lookup.calls.Load() != 0 {
+			t.Fatalf("unapproved lookup %+v %v", d, err)
+		}
+	}
+}
+
+func TestLookupBudgetAppliedAfterApprovalAndDeduplication(t *testing.T) {
+	org, repo := uuid.New(), uuid.New()
+	fs := &fakeStore{signals: map[string]store.PackageSignal{}}
+	purls := []string{"pkg:npm/blocked@1"}
+	for i := range 251 {
+		p := fmt.Sprintf("pkg:npm/test-%d@1", i)
+		fs.approved = append(fs.approved, store.ApprovedPackage{OrgID: org, RepoID: repo, PURL: p})
+		purls = append(purls, p, p)
+	}
+	lookup := &fakeLookup{}
+	e := New(fs, Options{Lookup: lookup})
+	d, err := e.Evaluate(t.Context(), Request{OrgID: org, RepoID: &repo, SnapshotID: uuid.New(), Purls: purls})
+	if err != nil || len(d) != len(purls) || lookup.calls.Load() != 1 || lookup.size.Load() != 250 {
+		t.Fatalf("calls=%d size=%d decisions=%d err=%v", lookup.calls.Load(), lookup.size.Load(), len(d), err)
 	}
 }

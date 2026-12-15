@@ -203,6 +203,52 @@ type VersionInfo struct {
 	} `json:"cooldown,omitempty"`
 	Links           []VersionLink    `json:"links,omitempty"`
 	RelatedProjects []RelatedProject `json:"relatedProjects,omitempty"`
+	Licenses        []string         `json:"licenses,omitempty"`
+	LicenseDetails  []LicenseDetail  `json:"licenseDetails,omitempty"`
+}
+
+// LicenseDetail is one entry in deps.dev's licenseDetails array.
+type LicenseDetail struct {
+	License string `json:"license"`
+	Spdx    string `json:"spdx"`
+}
+
+// DeclaredLicenses returns deduplicated declared licenses from VersionInfo,
+// preferring non-empty SPDX identifiers other than "non-standard" over raw
+// license strings.
+func (v *VersionInfo) DeclaredLicenses() []string {
+	if v == nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(value string) {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seen[trimmed]; ok {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	for _, detail := range v.LicenseDetails {
+		spdx := strings.TrimSpace(detail.Spdx)
+		if spdx != "" && !strings.EqualFold(spdx, "non-standard") {
+			add(spdx)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, raw := range v.Licenses {
+		if strings.EqualFold(strings.TrimSpace(raw), "non-standard") {
+			continue
+		}
+		add(raw)
+	}
+	return out
 }
 
 // VersionLink is one link the registry metadata declares ("SOURCE_REPO",

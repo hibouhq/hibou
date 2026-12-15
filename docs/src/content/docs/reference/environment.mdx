@@ -37,6 +37,18 @@ All Hibou configuration is done via environment variables. Variables use the `HI
 | `HIBOU_OPENSSF_SCORECARD_ENABLED` | `true` | Enable OpenSSF Scorecard supply-chain posture checks |
 | `HIBOU_OPENSSF_SCORECARD_URL` | (empty) | Custom OpenSSF Scorecard base URL |
 | `HIBOU_OPENSSF_SCORECARD_DAILY_BUDGET` | `5000` | Daily OpenSSF Scorecard request budget (`1`–`100000`) |
+| `HIBOU_DEPSDEV_ENABLED` | `true` | Enable deps.dev package metadata |
+| `HIBOU_DEPSDEV_HASH_LOOKUP` | `true` | Send eligible npm, Cargo, PyPI, NuGet, Maven and RubyGems artifact digests to deps.dev when enabled |
+| `HIBOU_LICENSES_RECOVERY_GO_ARCHIVE_DIR` | (empty) | Absolute path to a read-only Go module ZIP mirror in proxy layout |
+| `HIBOU_LICENSES_RECOVERY_GO_PROXY_URL` | (empty) | Go module proxy base URL for explicitly approved versions (HTTPS, or HTTP for loopback) |
+| `HIBOU_LICENSES_RECOVERY_CARGO_INDEX_URL` | (empty) | Opt-in Cargo sparse index base URL for license recovery |
+| `HIBOU_LICENSES_RECOVERY_CARGO_DOWNLOAD_URL` | (empty) | Opt-in Cargo `.crate` download base URL for license recovery |
+| `HIBOU_LICENSES_RECOVERY_NPM_REGISTRY_URL` | (empty) | Opt-in npm registry base URL for license recovery |
+| `HIBOU_LICENSES_RECOVERY_MAVEN_REGISTRY_URL` | (empty) | Maven repository base URL (`https://repo.maven.apache.org/maven2`) |
+| `HIBOU_LICENSES_RECOVERY_NUGET_REGISTRY_URL` | (empty) | NuGet flat container base URL (`https://api.nuget.org/v3-flatcontainer`) |
+| `HIBOU_LICENSES_RECOVERY_PYPI_REGISTRY_URL` | (empty) | PyPI JSON API base URL (`https://pypi.org`) |
+| `HIBOU_LICENSES_RECOVERY_RUBYGEMS_REGISTRY_URL` | (empty) | RubyGems version API base URL (`https://rubygems.org`) |
+| `HIBOU_LICENSES_RECOVERY_GITHUB_API_URL` | (empty) | Opt-in GitHub API base URL for pinned commit manifest reads |
 
 ## Metrics and storage usage
 

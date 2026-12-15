@@ -8,6 +8,7 @@ package dbgen
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -100,32 +101,39 @@ func (q *Queries) ListSnapshotComponentLabels(ctx context.Context, snapshotID uu
 }
 
 const upsertComponent = `-- name: UpsertComponent :one
-INSERT INTO components (purl, name, version, ecosystem, licenses)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO components (purl, name, version, ecosystem)
+VALUES ($1, $2, $3, $4)
 ON CONFLICT (purl, version) DO UPDATE SET
 	name = EXCLUDED.name,
-	ecosystem = EXCLUDED.ecosystem,
-	licenses = CASE WHEN cardinality(EXCLUDED.licenses) > 0 THEN EXCLUDED.licenses ELSE components.licenses END
-RETURNING id, purl, name, version, ecosystem, created_at, licenses
+	ecosystem = EXCLUDED.ecosystem
+RETURNING id,purl,name,version,ecosystem,created_at,ARRAY[]::text[] AS licenses
 `
 
 type UpsertComponentParams struct {
-	Purl      string   `json:"purl"`
-	Name      string   `json:"name"`
-	Version   string   `json:"version"`
-	Ecosystem string   `json:"ecosystem"`
-	Licenses  []string `json:"licenses"`
+	Purl      string `json:"purl"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Ecosystem string `json:"ecosystem"`
 }
 
-func (q *Queries) UpsertComponent(ctx context.Context, arg UpsertComponentParams) (Component, error) {
+type UpsertComponentRow struct {
+	ID        uuid.UUID `json:"id"`
+	Purl      string    `json:"purl"`
+	Name      string    `json:"name"`
+	Version   string    `json:"version"`
+	Ecosystem string    `json:"ecosystem"`
+	CreatedAt time.Time `json:"created_at"`
+	Licenses  []string  `json:"licenses"`
+}
+
+func (q *Queries) UpsertComponent(ctx context.Context, arg UpsertComponentParams) (UpsertComponentRow, error) {
 	row := q.db.QueryRowContext(ctx, upsertComponent,
 		arg.Purl,
 		arg.Name,
 		arg.Version,
 		arg.Ecosystem,
-		pq.Array(arg.Licenses),
 	)
-	var i Component
+	var i UpsertComponentRow
 	err := row.Scan(
 		&i.ID,
 		&i.Purl,

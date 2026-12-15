@@ -23,6 +23,8 @@ import (
 // LicenseSummary counts evaluated policy violations before the reason list
 // is truncated. Whole-tree violations cannot be described as new.
 type LicenseSummary struct {
+	ReasonCount int         `json:"-"`
+	Missing     []uuid.UUID `json:"-"`
 	Evaluated   bool
 	DeltaScoped bool
 	Violations  int
@@ -808,6 +810,7 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 	}
 	var selected []violationRow
 	var denied map[licensePackage]struct{}
+	var missing []uuid.UUID
 	violations := 0
 	inherited := 0
 	exempted := 0
@@ -839,6 +842,9 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 			}
 		}
 		violations++
+		if summary != nil && violation.License == "" {
+			missing = append(missing, component.ID)
+		}
 		if summary != nil && component.Purl != "" {
 			if denied == nil {
 				denied = make(map[licensePackage]struct{})
@@ -869,10 +875,13 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 	}
 
 	if summary != nil {
-		*summary = LicenseSummary{Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Violations: violations, denied: denied, examples: examples}
+		*summary = LicenseSummary{Missing: missing, Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Violations: violations, denied: denied, examples: examples}
 	}
 	if violations > len(reasons) {
 		reasons = append(reasons, fmt.Sprintf("Additional packages needing license review · %d", violations-len(reasons)))
+	}
+	if summary != nil {
+		summary.ReasonCount = len(reasons)
 	}
 	// Disclosures are unconditional: the backlog a delta-scoped gate chooses not
 	// to fail on is exactly the thing a reader needs to see, and it is most

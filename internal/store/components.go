@@ -9,17 +9,14 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
-func (q *Queries) UpsertComponent(ctx context.Context, purl, name, version, ecosystem string, licenses []string) (dbgen.Component, error) {
-	if licenses == nil {
-		licenses = []string{}
-	}
-	return q.db.UpsertComponent(ctx, dbgen.UpsertComponentParams{
+func (q *Queries) UpsertComponent(ctx context.Context, purl, name, version, ecosystem string) (dbgen.Component, error) {
+	row, err := q.db.UpsertComponent(ctx, dbgen.UpsertComponentParams{
 		Purl:      purl,
 		Name:      name,
 		Version:   version,
 		Ecosystem: ecosystem,
-		Licenses:  licenses,
 	})
+	return dbgen.Component(row), err
 }
 
 // ListSnapshotComponentLabels returns each component's provenance labels in

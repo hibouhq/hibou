@@ -9,14 +9,15 @@ import (
 // engine release plus hibou's own rules. Bump the suffix when the
 // relationship or scope rules change, since the inventory is a function
 // of both.
-const Version = "osv-scalibr-v0.5.3+hibou-1"
+const Version = "osv-scalibr-v0.5.3+hibou-4"
 
 // manifestNames are the exact file names the allowlisted extractors read,
 // plus the manifests the relationship rules read next to them.
 var manifestNames = map[string]struct{}{
-	"go.mod": {}, "go.sum": {},
+	"go.mod": {}, "go.sum": {}, "go.work": {},
 	"package.json": {}, "package-lock.json": {}, "npm-shrinkwrap.json": {}, "pnpm-lock.yaml": {}, "yarn.lock": {}, "bun.lock": {},
 	"pyproject.toml": {}, "uv.lock": {}, "poetry.lock": {}, "pdm.lock": {}, "Pipfile": {}, "Pipfile.lock": {}, "pylock.toml": {},
+	"packages.lock.json": {}, "Gemfile.lock": {},
 	"Cargo.toml": {}, "Cargo.lock": {},
 	"pom.xml": {}, "gradle.lockfile": {}, "verification-metadata.xml": {},
 }

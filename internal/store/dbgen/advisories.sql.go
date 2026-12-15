@@ -209,12 +209,22 @@ func (q *Queries) GetAdvisoryIDByAlias(ctx context.Context, alias string) (uuid.
 }
 
 const getComponentByID = `-- name: GetComponentByID :one
-SELECT id, purl, name, version, ecosystem, created_at, licenses FROM components WHERE id = $1
+SELECT id, purl, name, version, ecosystem, created_at, ARRAY[]::text[] AS licenses FROM components WHERE id = $1
 `
 
-func (q *Queries) GetComponentByID(ctx context.Context, id uuid.UUID) (Component, error) {
+type GetComponentByIDRow struct {
+	ID        uuid.UUID `json:"id"`
+	Purl      string    `json:"purl"`
+	Name      string    `json:"name"`
+	Version   string    `json:"version"`
+	Ecosystem string    `json:"ecosystem"`
+	CreatedAt time.Time `json:"created_at"`
+	Licenses  []string  `json:"licenses"`
+}
+
+func (q *Queries) GetComponentByID(ctx context.Context, id uuid.UUID) (GetComponentByIDRow, error) {
 	row := q.db.QueryRowContext(ctx, getComponentByID, id)
-	var i Component
+	var i GetComponentByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.Purl,
@@ -228,18 +238,28 @@ func (q *Queries) GetComponentByID(ctx context.Context, id uuid.UUID) (Component
 }
 
 const getComponentsByIDs = `-- name: GetComponentsByIDs :many
-SELECT id, purl, name, version, ecosystem, created_at, licenses FROM components WHERE id = ANY($1::uuid[])
+SELECT id, purl, name, version, ecosystem, created_at, ARRAY[]::text[] AS licenses FROM components WHERE id = ANY($1::uuid[])
 `
 
-func (q *Queries) GetComponentsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]Component, error) {
+type GetComponentsByIDsRow struct {
+	ID        uuid.UUID `json:"id"`
+	Purl      string    `json:"purl"`
+	Name      string    `json:"name"`
+	Version   string    `json:"version"`
+	Ecosystem string    `json:"ecosystem"`
+	CreatedAt time.Time `json:"created_at"`
+	Licenses  []string  `json:"licenses"`
+}
+
+func (q *Queries) GetComponentsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]GetComponentsByIDsRow, error) {
 	rows, err := q.db.QueryContext(ctx, getComponentsByIDs, pq.Array(dollar_1))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Component{}
+	items := []GetComponentsByIDsRow{}
 	for rows.Next() {
-		var i Component
+		var i GetComponentsByIDsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Purl,

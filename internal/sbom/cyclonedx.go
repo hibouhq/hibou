@@ -1,6 +1,8 @@
 package sbom
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 // LicenseClaim retains declaration provenance even when the inventory
 // collapses several package occurrences into one component.
 type LicenseClaim struct {
+	Binding      *license.Binding
 	SourceKind   string
 	Occurrence   string
 	Relationship string
@@ -48,7 +51,14 @@ type cycloneDXDocument struct {
 	Dependencies []cycloneDXDependency `json:"dependencies"`
 }
 
+type cycloneDXHash struct {
+	Algorithm string `json:"alg"`
+	Content   string `json:"content"`
+}
+
 type cycloneDXComponent struct {
+	Type   string          `json:"type"`
+	Hashes []cycloneDXHash `json:"hashes"`
 	// Group carries the namespace CycloneDX splits off the name (npm scope,
 	// Maven groupId); dropping it made hibou query advisories under the bare
 	// name — see canonicalComponentName.
@@ -191,6 +201,65 @@ func parseCycloneDXJSONGraph(data []byte) (parsedCycloneDXGraph, error) {
 	return parsed, nil
 }
 
+// Use a single strong artifact checksum when the producer explicitly
+// labels a Maven or NuGet library public. Conflicting digests stay local.
+func archiveClaim(c cycloneDXComponent, ecosystem string) *LicenseClaim {
+	if c.Type != "library" || (ecosystem != "nuget" && ecosystem != "maven") || len(c.Hashes) == 0 {
+		return nil
+	}
+	public := false
+	for _, p := range c.Properties {
+		switch p.Name {
+		case "hibou:license-binding":
+			return nil
+		case "hibou:registry":
+			if p.Value != "public" {
+				return nil
+			}
+			public = true
+		}
+	}
+	if !public {
+		return nil
+	}
+	sums := map[string]string{}
+	for _, h := range c.Hashes {
+		var value string
+		switch h.Algorithm {
+		case "SHA-256", "SHA-512":
+			digest, err := hex.DecodeString(h.Content)
+			if err != nil {
+				return nil
+			}
+			if h.Algorithm == "SHA-512" {
+				if len(digest) != 64 {
+					return nil
+				}
+				value = "sha512-" + base64.StdEncoding.EncodeToString(digest)
+			} else {
+				if len(digest) != 32 {
+					return nil
+				}
+				value = strings.ToLower(h.Content)
+			}
+		default:
+			continue
+		}
+		if prior := sums[h.Algorithm]; prior != "" && prior != value {
+			return nil
+		}
+		sums[h.Algorithm] = value
+	}
+	integrity := sums["SHA-512"]
+	if integrity == "" {
+		integrity = sums["SHA-256"]
+	}
+	if integrity == "" {
+		return nil
+	}
+	return &LicenseClaim{SourceKind: "inventory:cyclonedx", Occurrence: c.BomRef, Relationship: "unspecified", Binding: &license.Binding{Origin: ecosystem, Integrity: integrity}}
+}
+
 func collectCycloneDXComponent(component cycloneDXComponent, seen map[string]int, parsed *parsedCycloneDXGraph) {
 	purl := strings.TrimSpace(component.PURL)
 	version := strings.TrimSpace(component.Version)
@@ -216,9 +285,23 @@ func collectCycloneDXComponent(component cycloneDXComponent, seen map[string]int
 				})
 			}
 			appendComponentBomRef(parsed, index, bomRef)
+			c := &parsed.Components[index]
+			if hash := archiveClaim(component, ecosystem); hash != nil {
+				c.LicenseClaims = append(c.LicenseClaims, *hash)
+			}
 			if len(claim.Licenses) > 0 {
-				c := &parsed.Components[index]
 				c.LicenseClaims = append(c.LicenseClaims, claim)
+			}
+			for _, prop := range component.Properties {
+				if prop.Name != "hibou:license-binding" {
+					continue
+				}
+				var decl license.Declaration
+				if json.Unmarshal([]byte(prop.Value), &decl) != nil || decl.Binding.Origin == "" {
+					continue
+				}
+				c.LicenseClaims = append(c.LicenseClaims, LicenseClaim{SourceKind: "inventory:" + decl.Source, Occurrence: bomRef, Binding: &decl.Binding,
+					Raw: decl.Raw, Licenses: license.NormalizeSourceLicenses(decl.Source, ecosystem, decl.Raw), Relationship: "unspecified"})
 			}
 		}
 	}

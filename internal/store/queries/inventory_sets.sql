@@ -20,9 +20,10 @@ DELETE FROM inventory_staging_edges WHERE staging_key = $1;
 -- A source re-ingested under the same label (a restored artifact, a
 -- re-extraction) replaces its set; a NULL set, artifact or run keeps what
 -- is recorded, so a link can be added after the fact.
-INSERT INTO inventory_sources (snapshot_id, label, set_id, artifact_id, extraction_run_id, license_set_id, license_origin_artifact_id)
-VALUES (sqlc.arg(snapshot_id), sqlc.arg(label), sqlc.narg(set_id), sqlc.narg(artifact_id), sqlc.narg(extraction_run_id), sqlc.narg(license_set_id), sqlc.narg(license_origin_artifact_id))
+INSERT INTO inventory_sources (snapshot_id, label, set_id, artifact_id, extraction_run_id, license_set_id, license_origin_artifact_id,license_replay_state)
+VALUES (sqlc.arg(snapshot_id), sqlc.arg(label), sqlc.narg(set_id), sqlc.narg(artifact_id), sqlc.narg(extraction_run_id), sqlc.narg(license_set_id), sqlc.narg(license_origin_artifact_id),CASE WHEN sqlc.narg(set_id)::bigint IS NOT NULL THEN 'current' END)
 ON CONFLICT (snapshot_id, label) DO UPDATE SET
+    license_replay_state = COALESCE(EXCLUDED.license_replay_state,inventory_sources.license_replay_state),
     set_id = COALESCE(EXCLUDED.set_id, inventory_sources.set_id),
     -- Replacing inventory also replaces its claims, including an empty set.
     license_set_id = CASE

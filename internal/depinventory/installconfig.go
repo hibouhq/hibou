@@ -54,6 +54,7 @@ type UpdaterConfig struct {
 
 // installConfigPaths are the files read in addition to manifests.
 var installConfigNames = map[string]struct{}{
+	"NuGet.Config": {}, "nuget.config": {}, "NuGet.config": {}, ".yarnrc": {},
 	".npmrc": {}, "pnpm-workspace.yaml": {}, ".yarnrc.yml": {}, "bunfig.toml": {},
 	"pip.conf": {}, "pip.ini": {},
 	"renovate.json": {}, "renovate.json5": {}, ".renovaterc": {}, ".renovaterc.json": {}, "dependabot.yml": {}, "dependabot.yaml": {},
@@ -79,7 +80,7 @@ func IsInstallConfigPath(repoPath string) bool {
 // IsExtractionPath is the sparse checkout selector: manifests plus install
 // and updater settings.
 func IsExtractionPath(repoPath string) bool {
-	return IsManifestPath(repoPath) || IsInstallConfigPath(repoPath) || IsIaCPath(repoPath)
+	return IsManifestPath(repoPath) || IsInstallConfigPath(repoPath) || IsIaCPath(repoPath) || vendorLicensePath(repoPath)
 }
 
 // ecosystemTools lists the package managers a module's files imply.

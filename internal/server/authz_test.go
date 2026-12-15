@@ -544,7 +544,7 @@ func TestTriageRequiresInstanceAuthority(t *testing.T) {
 		if err != nil {
 			t.Fatalf("snapshot: %v", err)
 		}
-		component, err := mine.srv.queries.UpsertComponent(ctx, "pkg:npm/"+name+"@1.0.0", name, "1.0.0", "npm", nil)
+		component, err := mine.srv.queries.UpsertComponent(ctx, "pkg:npm/"+name+"@1.0.0", name, "1.0.0", "npm")
 		if err != nil {
 			t.Fatalf("component: %v", err)
 		}

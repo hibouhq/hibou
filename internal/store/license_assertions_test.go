@@ -24,7 +24,7 @@ func TestLicenseAssertionsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	component, err := q.UpsertComponent(ctx, "pkg:npm/assertions@1", "assertions", "1", "npm", []string{"legacy"})
+	component, err := q.UpsertComponent(ctx, "pkg:npm/assertions@1", "assertions", "1", "npm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestLicenseAssertionsConcurrentIngest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := q.UpsertComponent(ctx, "pkg:npm/concurrent@1", "concurrent", "1", "npm", nil)
+	c, err := q.UpsertComponent(ctx, "pkg:npm/concurrent@1", "concurrent", "1", "npm")
 	if err != nil {
 		t.Fatal(err)
 	}
