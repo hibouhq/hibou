@@ -69,13 +69,6 @@ the engine (MPL-2.0), source availability, the rule pack
 Betterleaks (MIT) and OSV-SCALIBR (Apache-2.0 including its BSD and MIT files).
 Regenerate and check the distributed notices with those files in place.
 
-The optional image verifies and installs the tagged engine licence, rule
-licence and third-party notices under `/usr/local/share/fouine/`. From a
-clean checkout of the exact release tag, calculate `FOUINE_NOTICES_SHA256`
-with `sha256sum LICENSE rules/LICENSE THIRD_PARTY_NOTICES.md | sha256sum`.
-Review those files before pinning the digest. A missing file or digest
-mismatch stops the optional build.
-
 ## From the server
 
 A Hibou server renders the notices of a snapshot from the evidence it already
