@@ -137,6 +137,27 @@ func NotifyPush(ctx context.Context, o PushOptions) (pushhint.Response, error) {
 				return zero, errors.New("invalid ref or commit ID")
 			}
 		}
+		if o.Wait {
+			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			for _, item := range updates {
+				if !strings.HasPrefix(item.Ref, "refs/heads/") || strings.Trim(item.To, "0") == "" {
+					continue
+				}
+				tracking := "refs/remotes/" + o.Remote + "/" + strings.TrimPrefix(item.Ref, "refs/heads/")
+				for {
+					sha, e := g.output(wait, "rev-parse", "--verify", "--end-of-options", tracking)
+					if e == nil && strings.EqualFold(strings.TrimSpace(sha), item.To) {
+						break
+					}
+					select {
+					case <-wait.Done():
+						return zero, wait.Err()
+					case <-time.After(300 * time.Millisecond):
+					}
+				}
+			}
+		}
 	} else {
 		u := o.Update
 		if u.Ref == "" {

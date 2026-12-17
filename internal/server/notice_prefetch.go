@@ -96,9 +96,34 @@ func (s *Server) noticeCandidates(ctx context.Context, job store.NoticePrefetch,
 	if err != nil || repo == nil || repo.OrgID != job.OrgID {
 		return nil, err
 	}
-	_, ids, err := s.shippedNoticeInput(ctx, q, org, repo, job.SnapshotID, "", nil, nil)
+	saved, err := readPersistedRepoConfig(ctx, q, repo.ID)
 	if err != nil {
 		return nil, err
+	}
+	var ids []uuid.UUID
+	switch {
+	case saved.ProductsSet && len(saved.Products) == 0:
+		return nil, nil
+	case saved.ProductsSet && len(saved.Products) > 1:
+		seen := make(map[uuid.UUID]struct{})
+		for _, p := range saved.Products {
+			_, pIDs, err := s.shippedNoticeInput(ctx, q, org, repo, job.SnapshotID, p.ID, nil, nil)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range pIDs {
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+	default:
+		_, ids, err = s.shippedNoticeInput(ctx, q, org, repo, job.SnapshotID, "", nil, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return q.PendingNoticeTexts(ctx, job.SnapshotID, ids, origins, limit)
 }

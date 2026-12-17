@@ -120,6 +120,25 @@ func TestEvaluateProfileBehaviors(t *testing.T) {
 	if d := EvaluateProfile(ProfileOSSCopyleft, ProfileEvalOptions{ProjectLicense: "GPL-3.0-only"}, ComponentLicenseInput{Licenses: []string{"AGPL-3.0-only"}}); d.Outcome != OutcomeDeny {
 		t.Fatalf("AGPL in GPL-3.0-only = %+v, want deny", d)
 	}
+	if d := EvaluateProfile(ProfileOSSCopyleft, ProfileEvalOptions{ProjectLicense: "AGPL-3.0-only"}, ComponentLicenseInput{Licenses: []string{"SSPL-1.0"}}); d.Outcome != OutcomeDeny {
+		t.Fatalf("SSPL-1.0 in AGPL-3.0-only = %+v, want deny", d)
+	}
+	if d := EvaluateProfile(ProfileOSSCopyleft, ProfileEvalOptions{ProjectLicense: "AGPL-3.0-or-later"}, ComponentLicenseInput{Licenses: []string{"AGPL-3.0-only"}}); d.Outcome != OutcomeAllow {
+		t.Fatalf("AGPL-3.0-only in AGPL-3.0-or-later = %+v, want allow", d)
+	}
+
+	if IsCommercialLicenseID("LicenseRef-Commercial AND AGPL-3.0-only") {
+		t.Fatal("compound expression must not be treated as single commercial token")
+	}
+	if !IsCommercialLicenseID("LicenseRef-Commercial") || !IsCommercialLicenseID("LicenseRef-Commercial-Acme") {
+		t.Fatal("valid commercial tokens rejected")
+	}
+	if !CommercialAllowedByOrgPolicy(&Policy{DenyCategories: []string{"unknown"}, DenyUnknown: true}, "LicenseRef-Commercial") {
+		t.Fatal("default DenyUnknown org policy must allow LicenseRef-Commercial")
+	}
+	if CommercialAllowedByOrgPolicy(&Policy{Deny: []string{"LicenseRef-Commercial*"}}, "LicenseRef-Commercial") {
+		t.Fatal("explicit org deny rule must block LicenseRef-Commercial")
+	}
 
 	// Shared component evaluated independently under two profiles, plus org policy override.
 	shared := ComponentLicenseInput{Purl: "pkg:golang/example.com/lib@v1.0.0", Licenses: []string{"GPL-3.0-only"}}

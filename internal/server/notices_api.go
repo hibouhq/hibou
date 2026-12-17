@@ -23,7 +23,10 @@ import (
 
 var noticesClassifier = sync.OnceValues(notices.NewClassifier)
 
-var errNoticeProductNotFound = errors.New("product not found")
+var (
+	errNoticeProductNotFound  = errors.New("product not found")
+	errNoticeProductAmbiguous = errors.New("multiple products configured; specify product")
+)
 
 // noticesBlockedResponse is the body of a refused download.
 type noticesBlockedResponse struct {
@@ -122,14 +125,6 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 	if err != nil {
 		return notices.Input{}, nil, err
 	}
-	profileRes, err := license.ResolveProfile(license.ProfileResolutionInput{
-		ProductDistribution:    license.DistributionProfile(strings.TrimSpace(product.Distribution)),
-		RepoConfigDistribution: license.DistributionProfile(strings.TrimSpace(cfg.Distribution)),
-		ProductLicense:         strings.TrimSpace(product.License),
-	})
-	if err != nil {
-		return notices.Input{}, nil, err
-	}
 	shipping := s.buildShippingPolicyWithQueries(ctx, q, org, repo, cfg, labels)
 	if shipping.loadErr != nil {
 		return notices.Input{}, nil, shipping.loadErr
@@ -140,6 +135,20 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 		for _, c := range components {
 			policy.TrustedScopes[strings.ToLower(strings.TrimSpace(c.Ecosystem))] = true
 		}
+	}
+	snap, err := q.GetSnapshotByID(ctx, snapshotID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return notices.Input{}, nil, err
+	}
+	infraEvidence := computeInfraInventoryEvidence(snap != nil && snap.Status == store.SnapshotStatusComplete, components, labels, policy)
+	profileRes, err := license.ResolveProfile(license.ProfileResolutionInput{
+		ProductDistribution:    license.DistributionProfile(strings.TrimSpace(product.Distribution)),
+		RepoConfigDistribution: license.DistributionProfile(strings.TrimSpace(cfg.Distribution)),
+		ProductLicense:         strings.TrimSpace(product.License),
+		Inventory:              infraEvidence,
+	})
+	if err != nil {
+		return notices.Input{}, nil, err
 	}
 	in := notices.Input{
 		Evidence: map[string]notices.Evidence{},
@@ -234,6 +243,9 @@ func resolveNoticeProduct(cfg *repoconfig.RepoConfig, productID string) (*repoco
 	}
 	if cfg != nil && cfg.ProductsSet && len(cfg.Products) == 1 {
 		return &cfg.Products[0], nil
+	}
+	if cfg != nil && cfg.ProductsSet && len(cfg.Products) > 1 {
+		return nil, errNoticeProductAmbiguous
 	}
 	return &repoconfig.ProductConfig{ID: repoconfig.DefaultProductID}, nil
 }
@@ -335,6 +347,7 @@ func isBrowserNPMModule(ecosystem string, modules, paths []string) bool {
 // @Param        format    query  string  false  "markdown (default) or text"
 // @Param        draft     query  bool    false  "Allow a labeled preview with gaps"
 // @Success      200  {string}  string
+// @Failure      400  {object}  api.Response
 // @Failure      404  {object}  api.Response
 // @Failure      409  {object}  api.Response{data=server.noticesBlockedResponse}
 // @Security     BearerAuth
@@ -376,6 +389,10 @@ func (s *Server) handleGetRepoNotices(w http.ResponseWriter, r *http.Request) {
 	}
 	productID := strings.TrimSpace(r.URL.Query().Get("product"))
 	in, err := s.noticesInput(r.Context(), org, repo, snapshot.ID, productID)
+	if errors.Is(err, errNoticeProductAmbiguous) {
+		api.JSONError(w, http.StatusBadRequest, "multiple products configured; specify ?product=<id>")
+		return
+	}
 	if errors.Is(err, errNoticeProductNotFound) {
 		api.JSONError(w, http.StatusNotFound, "product not found in repository configuration")
 		return

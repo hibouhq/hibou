@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -101,7 +102,33 @@ func (s *Server) syncLicenseFindingsForSnapshot(ctx context.Context, snapshotID 
 
 	products := cfg.Products
 	if !cfg.ProductsSet || len(products) == 0 {
-		products = []repoconfig.ProductConfig{{ID: repoconfig.DefaultProductID}}
+		if cfg.ProductsSet {
+			products = nil
+		} else {
+			products = []repoconfig.ProductConfig{{ID: repoconfig.DefaultProductID}}
+		}
+	}
+	if ref.RefType == store.RefTypeTag && cfg.ProductsSet && len(products) > 0 {
+		if matcher, matchErr := cfg.CompileProductMatcher(); matchErr == nil {
+			if matchedID, matched, matchErr := matcher.Match(ref.Name); matchErr == nil {
+				if matched {
+					if p, ok := cfg.ProductByID(matchedID); ok {
+						products = []repoconfig.ProductConfig{*p}
+					}
+				} else {
+					products = nil
+				}
+			}
+		}
+	}
+
+	waived := map[string]struct{}{}
+	acceptances, err := s.queries.ListActiveFindingAcceptancesByRepo(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	for _, a := range acceptances {
+		waived[a.Fingerprint] = struct{}{}
 	}
 
 	infraEvidence := computeInfraInventoryEvidence(snapshot.Status == store.SnapshotStatusComplete, components, labels, policy)
@@ -149,11 +176,13 @@ func (s *Server) syncLicenseFindingsForSnapshot(ctx context.Context, snapshotID 
 				if strings.TrimSpace(ov.License) != "" {
 					effectiveLicenses = []string{strings.TrimSpace(ov.License)}
 				} else if strings.TrimSpace(ov.Choose) != "" {
-					effectiveLicenses = []string{strings.TrimSpace(ov.Choose)}
+					if chosen, valid := applyChooseOverride(effectiveLicenses, ov.Choose); valid {
+						effectiveLicenses = chosen
+					}
 				}
 			}
-			if len(effectiveLicenses) == 1 && isCommercialLicenseID(effectiveLicenses[0]) {
-				if orgPolicy == nil || orgPolicy.Empty() || orgPolicy.Evaluate(effectiveLicenses) == nil {
+			if len(effectiveLicenses) == 1 && license.IsCommercialLicenseID(effectiveLicenses[0]) {
+				if license.CommercialAllowedByOrgPolicy(orgPolicy, effectiveLicenses[0]) {
 					continue
 				}
 			}
@@ -170,12 +199,6 @@ func (s *Server) syncLicenseFindingsForSnapshot(ctx context.Context, snapshotID 
 				continue
 			}
 
-			if eval.Outcome == license.OutcomeReview {
-				reviewCount++
-			} else {
-				contaminatedCount++
-			}
-
 			licID := strings.TrimSpace(eval.License)
 			if licID == "" {
 				licID = "UNKNOWN"
@@ -185,6 +208,18 @@ func (s *Server) syncLicenseFindingsForSnapshot(ctx context.Context, snapshotID 
 				continue
 			}
 			seenFingerprints[fp] = struct{}{}
+
+			_, isWaived := waived[fp]
+			if !isWaived {
+				isWaived = license.HasWaiver(waived, c.Purl, licID)
+			}
+			if !isWaived {
+				if eval.Outcome == license.OutcomeReview {
+					reviewCount++
+				} else {
+					contaminatedCount++
+				}
+			}
 
 			sev := store.SeverityLevelHigh
 			if eval.Outcome == license.OutcomeReview {
@@ -268,8 +303,42 @@ func computeInfraInventoryEvidence(complete bool, components []store.NoticeCompo
 	return ev
 }
 
-func isCommercialLicenseID(id string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(id)), "licenseref-commercial")
+func applyChooseOverride(declared []string, choose string) ([]string, bool) {
+	chooseAlts, err := license.Alternatives(strings.TrimSpace(choose))
+	if err != nil || len(chooseAlts) != 1 || len(declared) == 0 {
+		return nil, false
+	}
+	want := license.NormalizeIDs(chooseAlts[0])
+	if len(want) == 0 {
+		return nil, false
+	}
+	slices.Sort(want)
+	var matched string
+	for _, expr := range declared {
+		alts, err := license.Alternatives(expr)
+		if err != nil || len(alts) <= 1 {
+			return nil, false
+		}
+		foundInExpr := false
+		for _, alt := range alts {
+			got := license.NormalizeIDs(alt)
+			slices.Sort(got)
+			if slices.Equal(got, want) {
+				if matched == "" {
+					matched = strings.Join(alt, " AND ")
+				}
+				foundInExpr = true
+				break
+			}
+		}
+		if !foundInExpr {
+			return nil, false
+		}
+	}
+	if matched == "" {
+		return nil, false
+	}
+	return []string{matched}, true
 }
 
 func matchRepoLicenseOverride(overrides []repoconfig.LicenseOverride, purl string) (repoconfig.LicenseOverride, bool) {

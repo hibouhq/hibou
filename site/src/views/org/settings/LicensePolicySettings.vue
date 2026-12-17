@@ -644,10 +644,10 @@ async function load() {
     // Policy only — the repository fan-out is a separate, explicit action.
     const [policyRes, settingsRes] = await Promise.all([
       api.getOrgLicensePolicy(provider, slug),
-      api.getOrgSettings(provider, slug).catch(() => null),
+      api.getOrgSettings(provider, slug),
     ])
     applyPolicy(policyRes.data)
-    incidentMode.value = normalizeIncidentMode(settingsRes?.data?.license_contamination_incidents)
+    incidentMode.value = normalizeIncidentMode(settingsRes.data?.license_contamination_incidents)
     loaded.value = true
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : 'Failed to load the license policy'

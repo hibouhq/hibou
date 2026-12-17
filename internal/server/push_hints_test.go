@@ -213,4 +213,23 @@ func TestCommitCompletionStatusAndSupersededHead(t *testing.T) {
 	if !superseded.Superseded || superseded.Complete || superseded.LatestCommitSHA != sha2 {
 		t.Fatalf("superseded completion = %+v", superseded)
 	}
+
+	// Freshly pushed sha3 not yet ingested on Hibou must NOT report Superseded=true.
+	sha3 := strings.Repeat("c", 40)
+	fresh := fetch(sha3, "main")
+	if fresh.Superseded || fresh.Complete {
+		t.Fatalf("uningested fresh commit reported superseded/complete: %+v", fresh)
+	}
+
+	// Processing snapshot must NOT report Complete=true even when one engine job finished.
+	if _, err := s.queries.CreateSnapshot(ctx, ref.ID, sha2, store.SnapshotStatusProcessing); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO dep_extraction_jobs (repo_id, ref_name, commit_sha, status, finished_at) VALUES ($1, 'main', $2, 'complete', now())`, repo.ID, sha2); err != nil {
+		t.Fatal(err)
+	}
+	processing := fetch(sha2, "main")
+	if processing.Complete || processing.Superseded {
+		t.Fatalf("processing snapshot reported complete: %+v", processing)
+	}
 }

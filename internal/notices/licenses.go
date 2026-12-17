@@ -68,17 +68,19 @@ func chooseAlternative(expression, choose string) (chosen, reason string) {
 }
 
 // demand ranks how much a licence asks of a distributor: 0 attribution only,
-// 1 source of the covered files, 2 corresponding source, 3 unknown.
+// 1 weak copyleft, 2 strong copyleft, 3 network copyleft, 4 unknown/restricted.
 func demand(expression string) int {
 	worst := 0
 	ids := expressionIDs(expression)
 	if len(ids) == 0 {
-		return 3
+		return 4
 	}
 	for _, id := range ids {
-		rank := 3
+		rank := 4
 		switch license.Categorize(id) {
-		case license.CategoryCopyleft, license.CategoryNetworkCopyleft:
+		case license.CategoryNetworkCopyleft:
+			rank = 3
+		case license.CategoryCopyleft:
 			rank = 2
 		case license.CategoryWeakCopyleft:
 			rank = 1

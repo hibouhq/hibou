@@ -66,7 +66,7 @@ func BuildContext(ctx context.Context, in Input, classifier Classifier, format s
 	if len(out.Contaminations) > 0 && !allowPreview {
 		return out, nil
 	}
-	if !in.Draft && len(gapBlocking) > 0 {
+	if !in.Draft && !allowPreview && len(gapBlocking) > 0 {
 		return out, nil
 	}
 	out.Rendered, err = Render(doc, format)

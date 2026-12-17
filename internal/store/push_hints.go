@@ -140,8 +140,6 @@ func (q *Queries) GetCommitCompletionStatus(ctx context.Context, repoID uuid.UUI
 		}
 	}
 
-	out.Superseded = out.LatestCommitSHA != "" && !strings.EqualFold(out.LatestCommitSHA, sha)
-
 	type engineQuery struct {
 		name string
 		sql  string
@@ -203,10 +201,18 @@ func (q *Queries) GetCommitCompletionStatus(ctx context.Context, repoID uuid.UUI
 		}
 	}
 
+	// Mark superseded only once the queried commit has actually been observed
+	// by Hibou (snapshot or engine job exists); otherwise an uningested push
+	// still pointing at the parent ref head would abort polling immediately.
+	observed := out.SnapshotStatus != "" || len(out.Engines) > 0
+	out.Superseded = observed && out.LatestCommitSHA != "" && !strings.EqualFold(out.LatestCommitSHA, sha)
+
 	if !out.Superseded && !anyRunning {
 		switch out.SnapshotStatus {
 		case "complete", "active", "archived":
 			out.Complete = true
+		case "pending", "processing":
+			out.Complete = false
 		default:
 			out.Complete = anyDone
 		}

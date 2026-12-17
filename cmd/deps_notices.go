@@ -176,15 +176,16 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 	if cfg.Dependencies != nil {
 		exclude = append(exclude, cfg.Dependencies.Exclude...)
 	}
-	all, err := scanNoticesTargets(ctx, targets, root, exclude, warn, noticesCfg.DevScopesValue() == "keep")
+	var productPaths []string
+	if product != nil {
+		productPaths = product.Paths
+	}
+	all, err := scanNoticesTargetsWithPaths(ctx, targets, root, exclude, warn, noticesCfg.DevScopesValue() == "keep", productPaths)
 	if err != nil {
 		return exitError{2, err}
 	}
 	if warned.Load() {
 		return exitError{2, errors.New("inventory reported warnings; resolve them before generating notices")}
-	}
-	if product != nil && len(product.Paths) > 0 {
-		all = filterComponentsByProductPaths(all, product.Paths)
 	}
 	components, skipped, err := shippedComponents(all, cfg)
 	if err != nil {
@@ -283,7 +284,7 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 		}
 		fmt.Fprintf(os.Stderr, "%s is up to date\n", check)
 	case writeSet:
-		if err := os.MkdirAll(filepath.Dir(write), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(write), 0o750); err != nil {
 			return exitError{2, err}
 		}
 		if err := os.WriteFile(write, []byte(rendered), 0o644); err != nil { // #nosec G306 -- a notices file is public by nature
@@ -338,6 +339,10 @@ func noticesRoot(targets []string) string {
 // Directory inputs use lockfiles, not installed artifact metadata which would
 // lose dev/test scope. Deliverables remain explicit file targets.
 func scanNoticesTargets(ctx context.Context, targets []string, root string, exclude []string, warn func(string), keepDev bool) ([]depinventory.Component, error) {
+	return scanNoticesTargetsWithPaths(ctx, targets, root, exclude, warn, keepDev, nil)
+}
+
+func scanNoticesTargetsWithPaths(ctx context.Context, targets []string, root string, exclude []string, warn func(string), keepDev bool, productPaths []string) ([]depinventory.Component, error) {
 	if len(targets) == 0 {
 		targets = []string{"."}
 	}
@@ -390,11 +395,16 @@ func scanNoticesTargets(ctx context.Context, targets []string, root string, excl
 		if err != nil {
 			return nil, err
 		}
+		var walked []depinventory.Component
 		for _, component := range inv.Components {
 			component.Module = filepath.ToSlash(filepath.Join(prefix, component.Module))
 			component.Path = filepath.ToSlash(filepath.Join(prefix, component.Path))
-			components = append(components, component)
+			walked = append(walked, component)
 		}
+		if len(productPaths) > 0 {
+			walked = filterComponentsByProductPaths(walked, productPaths)
+		}
+		components = append(components, walked...)
 	}
 	return components, nil
 }
@@ -618,8 +628,47 @@ func reportNotices(doc *notices.Document, skipped noticesSkipped) {
 }
 
 func isInsideGitDir(target string) bool {
-	cleaned := filepath.ToSlash(filepath.Clean(target))
-	return cleaned == ".git" || strings.HasPrefix(cleaned, ".git/") || strings.Contains(cleaned, "/.git/") || strings.HasSuffix(cleaned, "/.git")
+	if hasGitSegment(target) {
+		return true
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		abs = filepath.Clean(target)
+	}
+	if hasGitSegment(abs) {
+		return true
+	}
+	resolved := resolvePathWithSymlinks(abs)
+	return hasGitSegment(resolved)
+}
+
+func hasGitSegment(p string) bool {
+	cleaned := filepath.ToSlash(filepath.Clean(strings.TrimSpace(p)))
+	for _, seg := range strings.Split(cleaned, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvePathWithSymlinks(abs string) string {
+	var tail []string
+	cur := filepath.Clean(abs)
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 func selectNoticesProduct(cfg *repoconfig.RepoConfig, requested string) (*repoconfig.ProductConfig, error) {

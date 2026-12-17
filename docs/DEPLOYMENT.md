@@ -265,9 +265,11 @@ grant admin to make it go away.
 
 ### GitLab
 
-Hibou supports the latest GitLab release only. Its GitLab provider uses OAuth
-for sign-in and holds no server token, so it writes nothing to GitLab and has
-nothing to confine.
+Hibou supports the latest GitLab release only. User authentication uses OAuth; when
+`HIBOU_FORGE_N_TOKEN` is configured with a dedicated project/group/bot token,
+Hibou uses that token solely to publish commit statuses and sticky MR comments.
+Without `HIBOU_FORGE_N_TOKEN`, writes fail closed rather than reusing user OAuth
+sessions.
 
 ## Step 2: GitHub Connectivity
 
@@ -350,7 +352,7 @@ tag deletions automatically, and returning immediately while a background child
 process delivers the hint):
 
 ```bash
-hibou notify-push --remote "$1" --stdin --detach --source=hook
+hibou notify-push --remote "$1" --stdin --detach --wait-remote-ref --source=hook
 ```
 
 Connected editors send branch updates **and** remote-tracking branch deletions

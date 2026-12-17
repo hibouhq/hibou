@@ -817,6 +817,7 @@ func (s *Server) repairTagReleases(ctx context.Context, repoID uuid.UUID, applie
 }
 
 func (s *Server) applyObservedReleases(ctx context.Context, repo *store.Repository, previous, current []forge.ReleaseObservation) error {
+	ctx = withReleaseTagPolicyMemo(ctx)
 	seen := map[string]bool{}
 	for _, release := range current {
 		if release.ID == "" || strings.TrimSpace(release.Event.TagName) == "" {

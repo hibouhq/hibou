@@ -137,6 +137,60 @@ func TestBuildContextContaminationGateAndCommercialOverride(t *testing.T) {
 	if len(lgplOut.Contaminations) != 1 || lgplOut.Contaminations[0].Outcome != license.OutcomeReview {
 		t.Fatalf("expected LGPL review contamination, got %+v", lgplOut.Contaminations)
 	}
+
+	// Default DenyUnknown org policy must still allow explicit LicenseRef-Commercial,
+	// whereas compound LicenseRef-Commercial AND AGPL-3.0-only must fail closed.
+	defaultOrgPolicy := &license.Policy{DenyCategories: []string{"unknown"}, DenyUnknown: true}
+	orgCommercial, err := Build(Input{
+		Components: []Component{gplComp},
+		Evidence:   gplEvidence,
+		Overrides: []Override{{
+			Purl:      gplComp.Purl,
+			License:   "LicenseRef-Commercial",
+			Copyright: "Copyright (c) 2026 Example Inc.",
+			Reason:    "Commercial agreement #42",
+		}},
+		Policy: &PolicyInput{
+			ProductID: "agent",
+			Profile:   license.ProfileProprietaryDistributed,
+			OrgPolicy: defaultOrgPolicy,
+		},
+	}, classifier, FormatMarkdown)
+	if err != nil || len(orgCommercial.Contaminations) != 0 {
+		t.Fatalf("commercial override rejected under default org policy: contam=%+v err=%v", orgCommercial.Contaminations, err)
+	}
+	smuggled, err := Build(Input{
+		Components: []Component{gplComp},
+		Evidence:   gplEvidence,
+		Overrides: []Override{{
+			Purl:    gplComp.Purl,
+			License: "LicenseRef-Commercial AND AGPL-3.0-only",
+			Reason:  "Attempt compound bypass",
+		}},
+		Policy: &PolicyInput{
+			ProductID: "agent",
+			Profile:   license.ProfileProprietaryDistributed,
+			OrgPolicy: defaultOrgPolicy,
+		},
+	}, classifier, FormatMarkdown)
+	if err != nil || len(smuggled.Contaminations) != 1 {
+		t.Fatalf("compound commercial expression bypassed evaluation: contam=%+v err=%v", smuggled.Contaminations, err)
+	}
+
+	// GPL-3.0-only OR AGPL-3.0-only must choose GPL-3.0-only and pass proprietary-network.
+	dualComp := Component{Purl: "pkg:npm/dual-copyleft@1.0.0", Name: "dual-copyleft", Version: "1.0.0", Ecosystem: "npm"}
+	dualOut, err := Build(Input{
+		Components: []Component{dualComp},
+		Evidence: map[string]Evidence{
+			dualComp.Purl: StoredEvidence("cache", []string{"GPL-3.0-only OR AGPL-3.0-only"}, []File{
+				{Path: "LICENSE", Text: "Copyright (c) 2025 Dual Authors\n\n" + string(gplBytes)},
+			}),
+		},
+		Policy: &PolicyInput{ProductID: "cloud", Profile: license.ProfileProprietaryNetwork},
+	}, classifier, FormatMarkdown)
+	if err != nil || len(dualOut.Contaminations) != 0 {
+		t.Fatalf("dual GPL OR AGPL should pass proprietary-network: contam=%+v err=%v", dualOut.Contaminations, err)
+	}
 }
 
 func TestSanitizeDiagnostic(t *testing.T) {

@@ -856,7 +856,7 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 	// Load base components whenever baseSnapshotID is present so relicensing
 	// between base and head is still detected in whole-tree mode.
 	preExisting := map[string]struct{}{}
-	baseLicensesByPkg := map[string]string{}
+	baseLicensesByPkg := map[string][]string{}
 	deltaScoped := !gate.EvaluatesWholeTree() && baseSnapshotID != uuid.Nil
 	if baseSnapshotID != uuid.Nil {
 		baseComponents, baseErr := lister.ListComponentsBySnapshot(ctx, baseSnapshotID)
@@ -864,14 +864,19 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 			return nil, nil, fmt.Errorf("list base components for license gate: %w", baseErr)
 		}
 		for _, component := range baseComponents {
-			if deltaScoped {
-				preExisting[componentIdentity(component.Purl, component.Version)] = struct{}{}
-			}
+			preExisting[componentIdentity(component.Purl, component.Version)] = struct{}{}
 			if component.Purl != "" {
 				if baseLic := normalizedLicenseSet(component.Licenses); baseLic != "" {
-					baseLicensesByPkg[stripPURLVersionForDelta(component.Purl)] = baseLic
+					key := stripPURLVersionForDelta(component.Purl)
+					if !slices.Contains(baseLicensesByPkg[key], baseLic) {
+						baseLicensesByPkg[key] = append(baseLicensesByPkg[key], baseLic)
+					}
 				}
 			}
+		}
+		for key, list := range baseLicensesByPkg {
+			slices.Sort(list)
+			baseLicensesByPkg[key] = list
 		}
 	}
 
@@ -902,12 +907,14 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 		// spelling normalization changes.
 		normLicenses := license.NormalizeIDs(component.Licenses)
 		if summary != nil && baseSnapshotID != uuid.Nil && component.Purl != "" {
-			if baseLic := baseLicensesByPkg[stripPURLVersionForDelta(component.Purl)]; baseLic != "" {
-				if headLic := normalizedLicenseSet(normLicenses); headLic != "" && baseLic != headLic {
-					if relicensed == nil {
-						relicensed = make(map[licensePackage]LicenseTransition)
+			if _, sameVersion := preExisting[componentIdentity(component.Purl, component.Version)]; !sameVersion {
+				if baseSet := baseLicensesByPkg[stripPURLVersionForDelta(component.Purl)]; len(baseSet) > 0 {
+					if headLic := normalizedLicenseSet(normLicenses); headLic != "" && !slices.Contains(baseSet, headLic) {
+						if relicensed == nil {
+							relicensed = make(map[licensePackage]LicenseTransition)
+						}
+						relicensed[licensePackage{component.Purl, component.Version}] = LicenseTransition{From: baseSet[0], To: headLic}
 					}
-					relicensed[licensePackage{component.Purl, component.Version}] = LicenseTransition{From: baseLic, To: headLic}
 				}
 			}
 		}

@@ -251,9 +251,19 @@ func TestNoticesCLIFailClosedAntiContaminationAndProducts(t *testing.T) {
 		}
 	}
 
-	// Refuse writing inside .git.
+	// Refuse writing inside .git (including uppercase variants and symlinks).
 	noticesWrite = filepath.Join(root, ".git", "THIRD_PARTY_NOTICES.md")
 	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 2)
+	noticesWrite = filepath.Join(root, ".GIT", "THIRD_PARTY_NOTICES.md")
+	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 2)
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	symGit := filepath.Join(root, "git-link")
+	if err := os.Symlink(filepath.Join(root, ".git"), symGit); err == nil {
+		noticesWrite = filepath.Join(symGit, "hooks", "pre-push")
+		assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 2)
+	}
 	noticesWrite = ""
 
 	mitBytes, err := assets.ReadLicenseFile("License/MIT/pristine.txt")
@@ -362,5 +372,72 @@ licenses:
 	agentBytes, err := os.ReadFile(outAgent)
 	if err != nil || !strings.Contains(string(agentBytes), "LicenseRef-Commercial") || strings.Contains(string(agentBytes), "GNU GENERAL PUBLIC LICENSE") {
 		t.Fatalf("commercial override output unexpected: %v\n%s", err, agentBytes)
+	}
+
+	// Explicit SBOM deliverable target outside product.Paths must still keep its components and enforce profile.
+	writeFile(".hibou.yaml", `version: 1
+products:
+  - id: agent
+    tags: "agent/v*"
+    distribution: proprietary-distributed
+    paths: ["cmd/agent/**"]
+`)
+	sbomFile := filepath.Join(root, "dist", "agent.cdx.json")
+	writeFile("dist/agent.cdx.json", `{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"type":"library","name":"sbom-gpl","version":"1.0.0","purl":"pkg:npm/sbom-gpl@1.0.0","licenses":[{"license":{"id":"GPL-3.0-only"}}]}]}`)
+	noticesProduct = "agent"
+	noticesWrite = outAgent
+	noticesConfigPath = filepath.Join(root, ".hibou.yaml")
+	defer func() { noticesConfigPath = "" }()
+	assertExitCode(t, runDepsNotices(context.Background(), []string{sbomFile}), 1)
+}
+
+func TestNoticesBuildAllowContaminatedPreviewWithGaps(t *testing.T) {
+	// Direct regression check for --allow-contaminated-preview without --draft when gaps also exist.
+	gplBytes, err := assets.ReadLicenseFile("License/GPL-2.0/a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile := func(dir, rel, content string) string {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	root := t.TempDir()
+	writeFile(root, "package.json", `{"name":"app","version":"1.0.0","dependencies":{"gpl-dep":"1.0.0","gap-dep":"1.0.0"}}`)
+	writeFile(root, "package-lock.json", `{"name":"app","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"app","version":"1.0.0"},"node_modules/gpl-dep":{"version":"1.0.0","license":"GPL-2.0"},"node_modules/gap-dep":{"version":"1.0.0","license":"MIT"}}}`)
+	writeFile(root, "node_modules/gpl-dep/package.json", `{"name":"gpl-dep","version":"1.0.0","license":"GPL-2.0"}`)
+	writeFile(root, "node_modules/gpl-dep/LICENSE", "Copyright (c) 2025 GPL Author\n\n"+string(gplBytes))
+	writeFile(root, ".hibou.yaml", "version: 1\ndistribution: proprietary-distributed\n")
+
+	prevWrite, prevCheck, prevDraft, prevAllow, prevProduct, prevCfg := noticesWrite, noticesCheck, noticesDraft, noticesAllowContaminatedPreview, noticesProduct, noticesConfigPath
+	defer func() {
+		noticesWrite, noticesCheck, noticesDraft, noticesAllowContaminatedPreview, noticesProduct, noticesConfigPath = prevWrite, prevCheck, prevDraft, prevAllow, prevProduct, prevCfg
+	}()
+	noticesWrite, noticesCheck, noticesDraft, noticesAllowContaminatedPreview, noticesProduct, noticesConfigPath = "", "", false, true, "", ""
+
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	runErr := runDepsNotices(context.Background(), []string{root})
+	_ = w.Close()
+	os.Stdout = origStdout
+
+	buf := make([]byte, 32768)
+	n, _ := r.Read(buf)
+	_ = r.Close()
+	out := string(buf[:n])
+	if runErr != nil {
+		t.Fatalf("unexpected error: %v", runErr)
+	}
+	if !strings.Contains(out, "DO NOT DISTRIBUTE: UNRESOLVED LICENSE CONTAMINATION") {
+		t.Fatalf("expected forensic preview output with gaps present, got:\n%s", out)
 	}
 }

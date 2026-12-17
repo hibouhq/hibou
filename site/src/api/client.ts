@@ -3252,9 +3252,14 @@ class ApiClient {
     const res = await fetch(`${API_BASE}/orgs/${provider}/${slug}/repos/${repoSlug}/notices?${query.toString()}`)
     if (!res.ok) {
       const body = await res.json().catch(() => ({}))
-      const blocked = Array.isArray(body?.data?.blocking) ? body.data.blocking[0] : undefined
-      const message = body?.error?.message || blocked || `HTTP ${res.status}`
-      throw new ApiError(res.status, message, typeof message === 'string' && message.length > 0)
+      const contamReason = Array.isArray(body?.data?.contaminations) ? body.data.contaminations[0]?.reason : undefined
+      const contamBlocking = Array.isArray(body?.data?.blocking)
+        ? body.data.blocking.find((line: unknown) => typeof line === 'string' && line.includes(': contamination:'))
+        : undefined
+      const blocked = contamReason || contamBlocking || (Array.isArray(body?.data?.blocking) ? body.data.blocking[0] : undefined)
+      const serverMessage = body?.error?.message || blocked
+      const hasServerMessage = typeof serverMessage === 'string' && serverMessage.length > 0
+      throw new ApiError(res.status, hasServerMessage ? serverMessage : `HTTP ${res.status}`, hasServerMessage)
     }
     return res.text()
   }

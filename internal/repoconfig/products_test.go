@@ -139,6 +139,20 @@ products:
     notices:
       path: ".git/hooks/x"
 `,
+		"nested git notices path": `version: 1
+products:
+  - id: a
+    tags: "v*"
+    notices:
+      path: "sub/.git/hooks/x"
+`,
+		"uppercase git notices path": `version: 1
+products:
+  - id: a
+    tags: "v*"
+    notices:
+      path: ".GIT/hooks/x"
+`,
 		"unsafe sbom_covers": `version: 1
 products:
   - id: a

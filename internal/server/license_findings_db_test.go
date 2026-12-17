@@ -252,4 +252,138 @@ func TestLicenseContaminationIncidentOptInToggle(t *testing.T) {
 	if n, err := srv.sweepIncidentRules(ctx, defaultOnlyRepo.ID); err != nil || n != 1 {
 		t.Fatalf("default_and_released default branch sweep = (%d, %v), want (1, nil)", n, err)
 	}
+
+	// 4. Risk-accepted waiver prevents incident creation and posture counting.
+	waivedFP := license.ProductFingerprint("default", "pkg:golang/example.com/gpl-inc@v1.0.0", "GPL-3.0-only")
+	if _, err := srv.queries.UpsertFindingAcceptance(ctx, store.AcceptFindingInput{
+		RepoID: repoIDOf(t, defaultOnlyRepo), Fingerprint: waivedFP, ReasonKind: "risk_accepted", Reason: "waived for test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.syncLicenseFindingsForSnapshot(ctx, defaultOnlyRepoSnapID(t, srv, defaultOnlyRepo.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := srv.sweepIncidentRules(ctx, defaultOnlyRepo.ID); err != nil || n != 0 {
+		t.Fatalf("waived finding reopened/created incident: (%d, %v)", n, err)
+	}
+	postures, err := srv.queries.ListRepoProductPostures(ctx, defaultOnlyRepo.ID)
+	if err != nil || len(postures) != 1 || postures[0].ContaminatedCount != 0 {
+		t.Fatalf("waived posture = %+v (err=%v), want contaminated_count=0", postures, err)
+	}
+}
+
+func repoIDOf(t *testing.T, r *store.Repository) uuid.UUID {
+	t.Helper()
+	return r.ID
+}
+
+func defaultOnlyRepoSnapID(t *testing.T, srv *Server, repoID uuid.UUID) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := srv.db.QueryRowContext(t.Context(), `SELECT s.id FROM snapshots s JOIN refs r ON r.id=s.ref_id WHERE r.repo_id=$1 ORDER BY s.created_at DESC LIMIT 1`, repoID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestSyncLicenseFindingsChooseValidationUpgradeAndTagScoping(t *testing.T) {
+	srv, org, _, _ := newDiscoveryTestServer(t)
+	repo := createUploadTestRepository(t, srv, org)
+	ctx := t.Context()
+
+	commit1 := strings.Repeat("1", 40)
+	ref, err := srv.queries.UpsertRef(ctx, repo.ID, repo.DefaultBranch, store.RefTypeBranch, store.UpsertRefOptions{LatestCommitSHA: &commit1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap1, err := srv.queries.CreateSnapshot(ctx, ref.ID, commit1, store.SnapshotStatusComplete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comp1, err := srv.queries.UpsertComponent(ctx, "pkg:npm/choose-check@1.0.0", "choose-check", "1.0.0", "npm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := &license.Binding{Origin: "registry.npmjs.org", Integrity: "sha512-" + strings.Repeat("G", 86) + "=="}
+	if _, err := srv.queries.IngestInventorySource(ctx, snap1.ID, "depinventory:npm", nil, nil, store.InventoryDocument{
+		Rows: []store.InventoryRow{{ComponentID: comp1.ID, Labels: []byte(`{"module:cmd/agent":true,"path:cmd/agent/package-lock.json":true}`)}},
+		LicenseAssertions: []store.InventoryLicenseAssertion{{
+			ComponentID: comp1.ID, Binding: binding, SourceKind: "inventory:npm", Occurrence: "choose-check", Relationship: "expression",
+			Raw: []string{"GPL-3.0-only"}, Licenses: []string{"GPL-3.0-only"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Fake choose: MIT for a GPL-3.0-only package must NOT suppress the finding.
+	srv.persistRepoIncidentConfig(ctx, repo.ID, &repoconfig.RepoConfig{
+		Version:     repoconfig.CurrentVersion,
+		ProductsSet: true,
+		Products: []repoconfig.ProductConfig{
+			{ID: "agent", Tags: repoconfig.TagPatterns{"agent/v*"}, Distribution: "proprietary-distributed", Paths: []string{"cmd/agent/**"}},
+			{ID: "cloud", Tags: repoconfig.TagPatterns{"cloud/v*"}, Distribution: "proprietary-distributed", Paths: []string{"cmd/cloud/**"}},
+		},
+		Licenses: &repoconfig.LicensesConfig{
+			Overrides: []repoconfig.LicenseOverride{{Purl: "pkg:npm/choose-check", Choose: "MIT", Reason: "claimed dual"}},
+		},
+	})
+	if err := srv.syncLicenseFindingsForSnapshot(ctx, snap1.ID); err != nil {
+		t.Fatal(err)
+	}
+	postures, err := srv.queries.ListRepoProductPostures(ctx, repo.ID)
+	if err != nil || len(postures) != 2 || postures[0].ContaminatedCount != 1 {
+		t.Fatalf("bogus choose bypassed finding: postures=%+v err=%v", postures, err)
+	}
+
+	// Upgrade to v2.0.0 on default branch must refresh findings.component_version.
+	commit2 := strings.Repeat("2", 40)
+	snap2, err := srv.queries.CreateSnapshot(ctx, ref.ID, commit2, store.SnapshotStatusComplete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comp2, err := srv.queries.UpsertComponent(ctx, "pkg:npm/choose-check@2.0.0", "choose-check", "2.0.0", "npm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.queries.IngestInventorySource(ctx, snap2.ID, "depinventory:npm", nil, nil, store.InventoryDocument{
+		Rows: []store.InventoryRow{{ComponentID: comp2.ID, Labels: []byte(`{"module:cmd/agent":true,"path:cmd/agent/package-lock.json":true}`)}},
+		LicenseAssertions: []store.InventoryLicenseAssertion{{
+			ComponentID: comp2.ID, Binding: binding, SourceKind: "inventory:npm", Occurrence: "choose-check", Relationship: "expression",
+			Raw: []string{"GPL-3.0-only"}, Licenses: []string{"GPL-3.0-only"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.syncLicenseFindingsForSnapshot(ctx, snap2.ID); err != nil {
+		t.Fatal(err)
+	}
+	var gotVer string
+	if err := srv.db.QueryRowContext(ctx, `SELECT component_version FROM findings WHERE repo_id=$1 AND type='license' LIMIT 1`, repo.ID).Scan(&gotVer); err != nil || gotVer != "2.0.0" {
+		t.Fatalf("upgraded license finding component_version = %q (err=%v), want 2.0.0", gotVer, err)
+	}
+
+	// Tag snapshot cloud/v1.0.0 evaluates ONLY cloud (not agent's contamination).
+	tagRef, err := srv.queries.UpsertRef(ctx, repo.ID, "cloud/v1.0.0", store.RefTypeTag, store.UpsertRefOptions{LatestCommitSHA: &commit2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagSnap, err := srv.queries.CreateSnapshot(ctx, tagRef.ID, commit2, store.SnapshotStatusComplete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.queries.IngestInventorySource(ctx, tagSnap.ID, "depinventory:npm", nil, nil, store.InventoryDocument{
+		Rows: []store.InventoryRow{{ComponentID: comp2.ID, Labels: []byte(`{"module:cmd/agent":true,"path:cmd/agent/package-lock.json":true}`)}},
+		LicenseAssertions: []store.InventoryLicenseAssertion{{
+			ComponentID: comp2.ID, Binding: binding, SourceKind: "inventory:npm", Occurrence: "choose-check", Relationship: "expression",
+			Raw: []string{"GPL-3.0-only"}, Licenses: []string{"GPL-3.0-only"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.syncLicenseFindingsForSnapshot(ctx, tagSnap.ID); err != nil {
+		t.Fatal(err)
+	}
+	var tagFindings int
+	if err := srv.db.QueryRowContext(ctx, `SELECT count(*) FROM vulnerabilities WHERE snapshot_id=$1 AND type='license'`, tagSnap.ID).Scan(&tagFindings); err != nil || tagFindings != 0 {
+		t.Fatalf("cloud tag snapshot inherited agent license findings: count=%d err=%v", tagFindings, err)
+	}
 }

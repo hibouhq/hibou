@@ -7765,6 +7765,12 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -12153,6 +12159,95 @@ const docTemplate = `{
                 }
             }
         },
+        "/repos/{repoID}/commits/{commitSHA}/completion": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns per-engine completion status and superseded head information for a pushed commit.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "repositories"
+                ],
+                "summary": "Commit scan completion status",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Repository ID",
+                        "name": "repoID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Commit SHA",
+                        "name": "commitSHA",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional branch or tag name",
+                        "name": "ref",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/store.CommitCompletionStatus"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/scanner-catalog": {
             "get": {
                 "security": [
@@ -14141,6 +14236,23 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "target_branch": {
+                    "type": "string"
+                }
+            }
+        },
+        "forge.PublicationCapabilities": {
+            "type": "object",
+            "properties": {
+                "check_runs": {
+                    "type": "boolean"
+                },
+                "commit_statuses": {
+                    "type": "boolean"
+                },
+                "pr_comments": {
+                    "type": "boolean"
+                },
+                "write_identity": {
                     "type": "string"
                 }
             }
@@ -16946,6 +17058,9 @@ const docTemplate = `{
                 },
                 "provider": {
                     "type": "string"
+                },
+                "publication": {
+                    "$ref": "#/definitions/forge.PublicationCapabilities"
                 },
                 "scopes": {
                     "type": "array",
@@ -19867,6 +19982,55 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "store.CommitCompletionStatus": {
+            "type": "object",
+            "properties": {
+                "commit_sha": {
+                    "type": "string"
+                },
+                "complete": {
+                    "type": "boolean"
+                },
+                "engines": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/store.CommitEngineStatus"
+                    }
+                },
+                "latest_commit_sha": {
+                    "type": "string"
+                },
+                "ref_name": {
+                    "type": "string"
+                },
+                "repo_id": {
+                    "type": "string"
+                },
+                "snapshot_status": {
+                    "type": "string"
+                },
+                "superseded": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "store.CommitEngineStatus": {
+            "type": "object",
+            "properties": {
+                "engine": {
+                    "type": "string"
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "status": {
                     "type": "string"
                 }
             }

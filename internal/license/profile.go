@@ -218,6 +218,37 @@ type ProfileDecision struct {
 	NoticesNotRequired bool
 }
 
+// IsCommercialLicenseID reports whether raw is a single LicenseRef-Commercial
+// identifier rather than a compound SPDX expression.
+func IsCommercialLicenseID(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "licenseref-commercial" {
+		return true
+	}
+	return strings.HasPrefix(lower, "licenseref-commercial-") && !strings.ContainsAny(lower, " \t\r\n()")
+}
+
+// CommercialAllowedByOrgPolicy reports whether an explicit LicenseRef-Commercial
+// grant is allowed by orgPolicy. Because LicenseRef-Commercial is unknown to
+// the public SPDX catalog, default DenyUnknown org rules do not reject it;
+// only explicit Deny entries targeting the commercial identifier block it.
+func CommercialAllowedByOrgPolicy(orgPolicy *Policy, id string) bool {
+	if orgPolicy == nil || orgPolicy.Empty() {
+		return true
+	}
+	filtered := Policy{
+		Deny:        orgPolicy.Deny,
+		Allow:       orgPolicy.Allow,
+		DenyUnknown: false,
+	}
+	for _, cat := range orgPolicy.DenyCategories {
+		if !strings.EqualFold(strings.TrimSpace(cat), string(CategoryUnknown)) {
+			filtered.DenyCategories = append(filtered.DenyCategories, cat)
+		}
+	}
+	return filtered.Evaluate([]string{id}) == nil
+}
+
 // EvaluateProfile checks a component's licenses against one ADR-067 profile.
 func EvaluateProfile(profile DistributionProfile, opts ProfileEvalOptions, comp ComponentLicenseInput) ProfileDecision {
 	if opts.OrgPolicy != nil && !opts.OrgPolicy.Empty() {
@@ -459,7 +490,15 @@ func evalOSSCopyleftAtom(projectLicense, atom string, cat Category) ProfileDecis
 				Reason:   fmt.Sprintf("network-copyleft %s is incompatible with project license %q", atom, projectLicense),
 			}
 		}
-		if !strings.EqualFold(proj, atom) && !strings.HasPrefix(strings.ToLower(proj), "agpl-") {
+		if strings.HasPrefix(strings.ToLower(atom), "sspl-") && !strings.EqualFold(proj, atom) {
+			return ProfileDecision{
+				Outcome:  OutcomeDeny,
+				License:  atom,
+				Category: cat,
+				Reason:   fmt.Sprintf("%s is not OSI-compliant and is incompatible with %s", atom, proj),
+			}
+		}
+		if !strings.EqualFold(proj, atom) && (!strings.EqualFold(proj, "AGPL-3.0-or-later") || !strings.EqualFold(atom, "AGPL-3.0-only")) {
 			return ProfileDecision{
 				Outcome:  OutcomeReview,
 				License:  atom,

@@ -43,10 +43,12 @@ quality_gates:
 # upload:
 #   window: 10m
 
-# Which tags derive releases when their analysis is uploaded (ADR-024).
-# Default matches v-prefixed semver-ish tags (v1.2.3, 1.2, v2.0.0-rc.1):
-# releases:
-#   tag_pattern: "^payments-v\\d+\\.\\d+\\.\\d+$"
+# Which tags derive releases and which distribution profile they use (ADR-067).
+# Default derives an implicit product from v-prefixed semver-ish tags:
+# products:
+#   - id: default
+#     tags: ["v*"]
+#     distribution: proprietary-distributed
 
 # Built-in dependency inventory (ADR-045 §8). The extractor's test corpus
 # under testdata/ holds real lockfiles (django, express...) that are test

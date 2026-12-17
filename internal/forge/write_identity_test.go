@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"golang.org/x/oauth2"
 )
 
 func TestProviderPublicationCapabilities(t *testing.T) {
@@ -86,5 +88,33 @@ func TestProvidersRequireExplicitServerTokenForWrites(t *testing.T) {
 	}
 	if gotGLToken != "glpat_explicit" {
 		t.Fatalf("gitlab PRIVATE-TOKEN = %q, want glpat_explicit", gotGLToken)
+	}
+}
+
+func TestGitLabUserOAuthIgnoresServerToken(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v4/user" {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		if got := r.Header.Get("PRIVATE-TOKEN"); got != "" {
+			t.Errorf("OAuth /user leaked server PRIVATE-TOKEN=%q", got)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer user-oauth-tok" {
+			t.Errorf("OAuth /user Authorization=%q, want Bearer user-oauth-tok", got)
+		}
+		_, _ = w.Write([]byte(`{"id":99,"username":"alice","name":"Alice","email":"alice@example.org"}`))
+	}))
+	defer srv.Close()
+
+	gl := NewGitLab(srv.URL, "id", "secret", "", WithGitLabToken("glpat_server_secret"))
+	tok := &oauth2.Token{AccessToken: "user-oauth-tok"}
+	info, err := gl.UserInfo(ctx, tok)
+	if err != nil || info == nil || info.ProviderID != "99" || info.DisplayName != "Alice" {
+		t.Fatalf("UserInfo = (%+v, %v), want alice", info, err)
+	}
+	login, err := gl.AccountLogin(ctx, tok)
+	if err != nil || login != "alice" {
+		t.Fatalf("AccountLogin = (%q, %v), want alice", login, err)
 	}
 }

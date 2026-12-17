@@ -438,6 +438,7 @@ func (g *GitLab) UserInfo(ctx context.Context, token *oauth2.Token) (*UserInfo, 
 	if err != nil {
 		return nil, err
 	}
+	request.Header.Del("PRIVATE-TOKEN")
 	request.Header.Set("Authorization", "Bearer "+token.AccessToken)
 
 	var payload gitlabUser
@@ -459,6 +460,7 @@ func (g *GitLab) AccountLogin(ctx context.Context, token *oauth2.Token) (string,
 	if err != nil {
 		return "", err
 	}
+	request.Header.Del("PRIVATE-TOKEN")
 	request.Header.Set("Authorization", "Bearer "+token.AccessToken)
 	var payload gitlabUser
 	if err := g.do(request, &payload); err != nil {

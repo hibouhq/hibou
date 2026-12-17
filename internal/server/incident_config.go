@@ -169,7 +169,7 @@ func (s *Server) effectiveIncidentRules(ctx context.Context, orgID, repoID uuid.
 			switch orgSettings.LicenseContaminationIncidents {
 			case LicenseContaminationIncidentsReleased:
 				rules = append(rules, incident.Rule{
-					Match:    "type:license",
+					Match:    "type:license severity:high acceptance:open",
 					Kind:     incident.KindPolicyBreach,
 					Refs:     []string{repoconfig.RefsReleased},
 					Regimes:  []string{incident.RegimeInternal},
@@ -178,7 +178,7 @@ func (s *Server) effectiveIncidentRules(ctx context.Context, orgID, repoID uuid.
 				})
 			case LicenseContaminationIncidentsDefaultAndReleased:
 				rules = append(rules, incident.Rule{
-					Match:    "type:license",
+					Match:    "type:license severity:high acceptance:open",
 					Kind:     incident.KindPolicyBreach,
 					Refs:     []string{repoconfig.RefsDefault, repoconfig.RefsReleased},
 					Regimes:  []string{incident.RegimeInternal},

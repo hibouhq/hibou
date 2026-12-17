@@ -239,11 +239,11 @@ func (w *workspace) reportPushes(ctx context.Context, root *os.Root, before, aft
 			continue
 		}
 		send, cancel := context.WithTimeout(ctx, 5*time.Second)
-		result, err := client.sendHint(send, info, dest, pushhint.Request{Source: "lsp", Updates: updates[:min(8, len(updates))]})
+		_, err = client.sendHint(send, info, dest, pushhint.Request{Source: "lsp", Updates: updates[:min(8, len(updates))]})
 		cancel()
-		if err == nil && result.Woken {
+		if err == nil {
 			for _, u := range updates {
-				if u.Ref == "refs/heads/"+branch {
+				if u.Ref == "refs/heads/"+branch && u.To != "" {
 					return u, true
 				}
 			}

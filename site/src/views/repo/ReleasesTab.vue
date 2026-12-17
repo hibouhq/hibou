@@ -175,11 +175,6 @@
                 class="inline-flex shrink-0 items-center rounded border border-surface-border bg-surface-overlay px-1.5 py-0.5 font-mono text-[11px] text-gray-300"
                 :title="`Product stream: ${release.product_id}`"
               >{{ release.product_id }}</span>
-              <span
-                v-if="releaseContaminationCount(release) > 0"
-                class="inline-flex shrink-0 items-center rounded border border-danger/50 bg-danger/10 px-1.5 py-0.5 text-[11px] font-medium text-danger"
-                :title="`${releaseContaminationCount(release)} incompatible license finding(s) on default branch`"
-              >Contaminated</span>
               <RouterLink
                 v-if="remediationAvailable && release.snapshot_id"
                 :to="{ name: 'repo-remediation', params: route.params, query: { release: release.id } }"
@@ -429,25 +424,14 @@
                 </RouterLink>
                 <button
                   v-if="release.snapshot_id"
-                  class="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
-                  :class="releaseContaminationCount(release) > 0
-                    ? 'border-danger/40 bg-danger/10 text-danger'
-                    : 'border-surface-border bg-surface-overlay text-gray-300 hover:border-accent/50 hover:text-white'"
+                  class="inline-flex items-center gap-1.5 rounded-md border border-surface-border bg-surface-overlay px-3 py-1.5 text-xs font-medium text-gray-300 transition hover:border-accent/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
                   type="button"
-                  :disabled="downloadingNotices === release.id || releaseContaminationCount(release) > 0"
-                  :title="releaseContaminationCount(release) > 0
-                    ? 'Clean notices locked: this product stream has incompatible licenses on the default branch'
-                    : 'Download product-scoped THIRD_PARTY_NOTICES.md for this release'"
+                  :disabled="downloadingNotices === release.id"
+                  title="Download product-scoped THIRD_PARTY_NOTICES.md for this release (server refuses export if this snapshot is contaminated)"
                   @click="downloadNotices(release)"
                 >
                   <FileDown class="h-3.5 w-3.5" />
-                  {{
-                    releaseContaminationCount(release) > 0
-                      ? 'Notices locked · contaminated'
-                      : downloadingNotices === release.id
-                        ? 'Downloading…'
-                        : 'Download notices (.md)'
-                  }}
+                  {{ downloadingNotices === release.id ? 'Downloading…' : 'Download notices (.md)' }}
                 </button>
                 <button
                   v-if="isReleaseManager && release.snapshot_id && release.inventory?.has_inventory"
@@ -838,17 +822,12 @@ function postureSummaryTitle(posture: RepoProductPosture): string {
   return `${posture.distribution} · ${posture.contaminated_count} contaminated · ${posture.review_count} review`
 }
 
-function releaseContaminationCount(release: ReleaseWithRisk): number {
-  const posture = postureByProduct.value.get(release.product_id || 'default')
-  return posture?.contaminated_count ?? 0
-}
-
 function releaseDistributionProfile(release: ReleaseWithRisk): string {
   return postureByProduct.value.get(release.product_id || 'default')?.distribution ?? ''
 }
 
 async function downloadNotices(release: ReleaseWithRisk) {
-  if (!release.snapshot_id || downloadingNotices.value || releaseContaminationCount(release) > 0) {
+  if (!release.snapshot_id || downloadingNotices.value) {
     return
   }
   downloadingNotices.value = release.id

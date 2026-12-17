@@ -148,12 +148,22 @@ func validateProductsConfig(products []ProductConfig) error {
 		}
 		if p.Notices != nil && strings.TrimSpace(p.Notices.Path) != "" {
 			np := strings.TrimSpace(p.Notices.Path)
-			if !isSafeRepoPath(np) || np == ".git" || strings.HasPrefix(np, ".git/") {
+			if !isSafeRepoPath(np) || hasGitPathSegment(np) {
 				return fmt.Errorf("products[%d].notices.path must be a safe repository-relative path, got %q", i, p.Notices.Path)
 			}
 		}
 	}
 	return nil
+}
+
+func hasGitPathSegment(raw string) bool {
+	cleaned := path.Clean(strings.TrimSpace(raw))
+	for _, seg := range strings.Split(cleaned, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
 }
 
 func validateProductIdentity(rawPURL, rawCPE, prefix string) error {

@@ -404,7 +404,7 @@ func buildEntry(c Component, opts Options, classified map[string]classification)
 	// Metadata may be wrong. Keep every observed licence/copyright text,
 	// including bundled third-party notices, even when choosing an OR branch.
 	files := evidence.Files
-	if overridden && isCommercialOverride(entry.Chosen) {
+	if overridden && license.IsCommercialLicenseID(entry.Chosen) {
 		files = nil
 	}
 	for _, f := range files {
@@ -472,7 +472,7 @@ func filesBeforeDeclaration(detected []string, declared string) string {
 
 func gapsFor(entry Entry, evidence Evidence, declared string, detected []string, overridden bool) []Gap {
 	var gaps []Gap
-	commercial := overridden && isCommercialOverride(entry.Chosen)
+	commercial := overridden && license.IsCommercialLicenseID(entry.Chosen)
 	for _, issue := range evidence.Issues {
 		gaps = append(gaps, Gap{GapEvidence, issue, "repair or install the package's complete licence evidence"})
 	}

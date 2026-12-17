@@ -18,7 +18,7 @@ type PolicyInput struct {
 	AllowContaminatedPreview bool
 }
 
-// Contamination records one shipped dependency whose license violates or
+// Contamination records one shipped dependency whose license conflicts with or
 // requires review under the product's distribution profile.
 type Contamination struct {
 	Purl     string                      `json:"purl"`
@@ -61,24 +61,33 @@ func SanitizeDiagnostic(s string) string {
 	return b.String()
 }
 
-func isCommercialOverride(chosen string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(chosen)), "licenseref-commercial")
-}
-
 func evaluateContaminations(doc *Document, policy *PolicyInput) []Contamination {
 	if doc == nil || policy == nil || policy.Profile == "" {
 		return nil
 	}
 	var out []Contamination
 	for _, entry := range doc.Entries {
-		if entry.Source == SourceOverride && isCommercialOverride(entry.Chosen) {
-			if policy.OrgPolicy == nil || policy.OrgPolicy.Empty() || policy.OrgPolicy.Evaluate([]string{entry.Chosen}) == nil {
+		chosen := strings.TrimSpace(entry.Chosen)
+		if entry.Source == SourceOverride && license.IsCommercialLicenseID(chosen) {
+			if license.CommercialAllowedByOrgPolicy(policy.OrgPolicy, chosen) {
 				continue
 			}
+			out = append(out, Contamination{
+				Purl:     SanitizeDiagnostic(entry.Purl),
+				Name:     SanitizeDiagnostic(entry.Name),
+				Version:  SanitizeDiagnostic(entry.Version),
+				Module:   SanitizeDiagnostic(entry.Module),
+				License:  SanitizeDiagnostic(chosen),
+				Category: license.CategoryUnknown,
+				Profile:  policy.Profile,
+				Outcome:  license.OutcomeDeny,
+				Reason:   "denied by organization license policy",
+			})
+			continue
 		}
-		effective := strings.TrimSpace(entry.Chosen)
-		if effective == "" {
-			effective = strings.TrimSpace(entry.License)
+		effective := strings.TrimSpace(entry.License)
+		if entry.ChoiceReason == "override" || effective == "" {
+			effective = chosen
 		}
 		// Unresolved missing evidence ("NOASSERTION") is already tracked and
 		// blocked in strict mode as an attribution gap (GapUnknown / GapNotFound),

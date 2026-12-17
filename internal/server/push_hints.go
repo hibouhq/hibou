@@ -122,6 +122,21 @@ func (s *Server) handlePushHints(w http.ResponseWriter, r *http.Request) {
 	api.JSON(w, http.StatusAccepted, result)
 }
 
+// @Summary      Commit scan completion status
+// @Description  Returns per-engine completion status and superseded head information for a pushed commit.
+// @Tags         repositories
+// @Produce      json
+// @Param        repoID     path   string  true   "Repository ID"
+// @Param        commitSHA  path   string  true   "Commit SHA"
+// @Param        ref        query  string  false  "Optional branch or tag name"
+// @Success      200  {object}  api.Response{data=store.CommitCompletionStatus}
+// @Failure      400  {object}  api.Response
+// @Failure      401  {object}  api.Response
+// @Failure      403  {object}  api.Response
+// @Failure      404  {object}  api.Response
+// @Failure      500  {object}  api.Response
+// @Security     BearerAuth
+// @Router       /repos/{repoID}/commits/{commitSHA}/completion [get]
 func (s *Server) handleCommitCompletionStatus(w http.ResponseWriter, r *http.Request) {
 	repoID, _, ok := s.authorizePushRepoByID(w, r)
 	if !ok {

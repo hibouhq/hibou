@@ -218,7 +218,7 @@ and 64 MiB of expanded evidence per inventory.
 
 Both follow ADR-064 §3:
 
-1. a `notices.overrides` entry;
+1. a `licenses.overrides` entry;
 2. the licence files the package ships;
 3. the package's declaration.
 
@@ -264,10 +264,7 @@ deliverable also require a resolved build SBOM instead of a completeness claim.
 
 ```yaml
 version: 1
-notices:
-  dev_scopes: skip
-  include:
-    - NOTICES.manual.md
+licenses:
   overrides:
     - purl: "pkg:npm/example@1.2.3"
       license: "MIT AND ISC"
@@ -275,6 +272,10 @@ notices:
     - purl: "pkg:cargo/example"
       choose: "Apache-2.0"
       reason: "Select the alternative explicitly offered by upstream"
+notices:
+  dev_scopes: skip
+  include:
+    - NOTICES.manual.md
   exclude:
     - purl: "pkg:npm/@our-project/*"
       reason: "Our own code, not third-party"
@@ -334,14 +335,14 @@ Both `hibou deps notices` and server `GET /notices` evaluate the same
 fail-closed policy before rendering clean output:
 
 - Use `--product <id>` (CLI) or `?product=<id>` (API) to scope notices to a
-  single product stream; override the profile with `--distribution <profile>` or
-  pass `X-Hibou-Notices-Profile`. Server responses include `X-Hibou-Notices-Profile`.
+  single product stream; override the profile on the CLI with `--distribution <profile>`.
+  Server responses include the resolved `X-Hibou-Notices-Profile` header.
 - Clean `--write` / `--check` and server `GET /notices` fail closed (`409
   Conflict`, even when `draft=true`) if any shipped component introduces a
   denied license for the active distribution profile.
 - Use `--allow-contaminated-preview` (CLI, incompatible with `--write`/`--check`)
-  or `--force` (for operator inspection only) when an unshipped preview is
-  needed; contaminated previews carry a `DO NOT DISTRIBUTE` header.
+  to print an unshipped `DO NOT DISTRIBUTE` forensic preview, or `--force`
+  to generate notices for an `internal` distribution profile.
 - Record commercial vendor agreements with `licenses.overrides`
   (`license: LicenseRef-Commercial`) to clear false-positive contamination while
   retaining attribution. Writing notices inside `.git` paths is rejected.

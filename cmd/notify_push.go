@@ -92,9 +92,9 @@ func spawnDetachedNotifyPush(opts lsp.PushOptions) error {
 		if opts.ExplicitTarget || opts.Update.To != "" {
 			args = append(args, "--to="+opts.Update.To)
 		}
-		if opts.Wait {
-			args = append(args, "--wait-remote-ref")
-		}
+	}
+	if opts.Wait {
+		args = append(args, "--wait-remote-ref")
 	}
 	c := exec.Command(exe, args...) // #nosec G204 -- re-execs the current hibou binary with validated CLI flags.
 	c.SysProcAttr = detachedSysProcAttr()

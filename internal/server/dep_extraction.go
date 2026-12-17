@@ -751,6 +751,10 @@ func (s *Server) maybeEnqueueDepExtraction(ctx context.Context, repo *store.Repo
 		if _, matched, err := matcher.Match(refName); err == nil && matched {
 			reason = store.DepExtractionReasonRelease
 		} else if err != nil {
+			if !hasReleaseTagPolicyMemo(ctx) && ctx.Value(forgeObservationSourceKey{}) != "poll" {
+				s.log.Warn().Err(err).Str("repo_id", repo.ID.String()).Str("tag", refName).Msg("release tag match error; deferring tag dependency extraction")
+				return nil
+			}
 			return err
 		}
 	}

@@ -46,6 +46,22 @@ func (q *Queries) SyncSnapshotLicenseFindings(ctx context.Context, snapshotID uu
 		if err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE findings f
+			SET component_id = $2,
+			    component_name = $3,
+			    component_version = $4,
+			    component_purl = $5
+			FROM snapshots s
+			JOIN refs r ON r.id = s.ref_id
+			JOIN repositories repo ON repo.id = r.repo_id
+			WHERE f.id = $1
+			  AND s.id = $6
+			  AND r.ref_type = 'branch'
+			  AND r.name = repo.default_branch`,
+			id, item.ComponentID, item.ComponentName, item.ComponentVersion, item.ComponentPurl, snapshotID); err != nil {
+			return err
+		}
 		activeIDs = append(activeIDs, id)
 	}
 

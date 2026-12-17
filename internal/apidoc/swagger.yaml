@@ -685,6 +685,17 @@ definitions:
       target_branch:
         type: string
     type: object
+  forge.PublicationCapabilities:
+    properties:
+      check_runs:
+        type: boolean
+      commit_statuses:
+        type: boolean
+      pr_comments:
+        type: boolean
+      write_identity:
+        type: string
+    type: object
   forge.PullRequest:
     properties:
       html_url:
@@ -2647,6 +2658,8 @@ definitions:
         type: string
       provider:
         type: string
+      publication:
+        $ref: '#/definitions/forge.PublicationCapabilities'
       scopes:
         items:
           $ref: '#/definitions/server.forgeDeliveryScope'
@@ -4646,6 +4659,38 @@ definitions:
       slug:
         type: string
       updated_at:
+        type: string
+    type: object
+  store.CommitCompletionStatus:
+    properties:
+      commit_sha:
+        type: string
+      complete:
+        type: boolean
+      engines:
+        items:
+          $ref: '#/definitions/store.CommitEngineStatus'
+        type: array
+      latest_commit_sha:
+        type: string
+      ref_name:
+        type: string
+      repo_id:
+        type: string
+      snapshot_status:
+        type: string
+      superseded:
+        type: boolean
+    type: object
+  store.CommitEngineStatus:
+    properties:
+      engine:
+        type: string
+      finished_at:
+        type: string
+      last_error:
+        type: string
+      status:
         type: string
     type: object
   store.CoverageException:
@@ -10704,6 +10749,10 @@ paths:
           description: OK
           schema:
             type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
         "404":
           description: Not Found
           schema:
@@ -13603,6 +13652,62 @@ paths:
       summary: Readiness check
       tags:
       - system
+  /repos/{repoID}/commits/{commitSHA}/completion:
+    get:
+      description: Returns per-engine completion status and superseded head information
+        for a pushed commit.
+      parameters:
+      - description: Repository ID
+        in: path
+        name: repoID
+        required: true
+        type: string
+      - description: Commit SHA
+        in: path
+        name: commitSHA
+        required: true
+        type: string
+      - description: Optional branch or tag name
+        in: query
+        name: ref
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/store.CommitCompletionStatus'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Commit scan completion status
+      tags:
+      - repositories
   /scanner-catalog:
     get:
       description: 'The scanners hibou supports in CI (ADR-035): capabilities per
