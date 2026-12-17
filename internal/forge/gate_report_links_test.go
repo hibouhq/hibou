@@ -77,7 +77,7 @@ func TestGateReportPackageRollup(t *testing.T) {
 }
 
 func TestGateReportDomainOutcomes(t *testing.T) {
-	g := &delta.GateResult{Configured: true, Breaches: delta.GateBreaches{Shared: true, Code: true, Licenses: true}, LicenseSummary: &delta.LicenseSummary{Evaluated: true, Violations: 1, DeltaScoped: true}, Dependencies: &delta.DependencyDelta{}}
+	g := &delta.GateResult{Configured: true, Breaches: delta.GateBreaches{Shared: true, Code: true, Licenses: true}, LicenseSummary: &delta.LicenseSummary{Evaluated: true, Issues: 1, DeltaScoped: true}, Dependencies: &delta.DependencyDelta{}}
 	d := &delta.DeltaResult{New: []store.Vulnerability{{Type: "sast"}, {Type: "secret"}}}
 	for _, tc := range []struct{ mode, outcome, conclusion string }{{enforcementBlocking, "Blocking", "failure"}, {enforcementAdvisory, "Advisory", "neutral"}} {
 		status := gateForgeStatus(g, d, tc.mode, reportScope{})

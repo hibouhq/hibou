@@ -7,10 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/hibouhq/hibou/internal/incident"
 	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/repoconfig"
 	"github.com/hibouhq/hibou/internal/store"
+	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
 func TestSparseLicenseFindingsAndProductPosture(t *testing.T) {
@@ -144,5 +147,109 @@ func TestSparseLicenseFindingsAndProductPosture(t *testing.T) {
 	postures, err := srv.queries.ListOrgProductPostures(ctx, org.ID, true, "")
 	if err != nil || len(postures) != 0 {
 		t.Fatalf("cleared org contaminated postures = %+v err=%v", postures, err)
+	}
+}
+
+func TestLicenseContaminationIncidentOptInToggle(t *testing.T) {
+	srv, org, _, _ := newDiscoveryTestServer(t)
+	ctx := t.Context()
+
+	ingestGPL := func(repo *store.Repository, refName string, refType store.RefType) *store.Snapshot {
+		commit := strings.Repeat("a", 40)
+		ref, err := srv.queries.UpsertRef(ctx, repo.ID, refName, refType, store.UpsertRefOptions{LatestCommitSHA: &commit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := srv.queries.CreateSnapshot(ctx, ref.ID, commit, store.SnapshotStatusComplete)
+		if err != nil {
+			t.Fatal(err)
+		}
+		comp, err := srv.queries.UpsertComponent(ctx, "pkg:golang/example.com/gpl-inc@v1.0.0", "gpl-inc", "v1.0.0", "golang")
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding := &license.Binding{Origin: "proxy.golang.org", Integrity: "h1:optintoggle"}
+		doc := store.InventoryDocument{
+			Rows: []store.InventoryRow{{ComponentID: comp.ID}},
+			LicenseAssertions: []store.InventoryLicenseAssertion{{
+				ComponentID:  comp.ID,
+				Binding:      binding,
+				SourceKind:   "inventory:go",
+				Occurrence:   "go.mod",
+				Relationship: "expression",
+				Raw:          []string{"GPL-3.0-only"},
+				Licenses:     []string{"GPL-3.0-only"},
+			}},
+		}
+		if _, err := srv.queries.IngestInventorySource(ctx, snap.ID, "depinventory:go", nil, nil, doc); err != nil {
+			t.Fatal(err)
+		}
+		srv.persistRepoIncidentConfig(ctx, repo.ID, &repoconfig.RepoConfig{
+			Version:      repoconfig.CurrentVersion,
+			Distribution: "proprietary-distributed",
+		})
+		if err := srv.syncLicenseFindingsForSnapshot(ctx, snap.ID); err != nil {
+			t.Fatalf("sync license findings: %v", err)
+		}
+		return snap
+	}
+
+	// Repo 1: contamination only on default branch (no release yet).
+	defaultOnlyRepo := createUploadTestRepository(t, srv, org)
+	ingestGPL(defaultOnlyRepo, defaultOnlyRepo.DefaultBranch, store.RefTypeBranch)
+
+	// Repo 2: contamination on a shipped release tag.
+	releasedRepo := createUploadTestRepository(t, srv, org)
+	releaseSnap := ingestGPL(releasedRepo, "v1.0.0", store.RefTypeTag)
+	if _, err := srv.queries.UpsertRelease(ctx, store.UpsertReleaseParams{
+		RepoID:     releasedRepo.ID,
+		RefID:      releaseSnap.RefID,
+		SnapshotID: &releaseSnap.ID,
+		Version:    "v1.0.0",
+		ProductID:  "default",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Off by default: neither repo opens incidents.
+	if n, err := srv.sweepIncidentRules(ctx, defaultOnlyRepo.ID); err != nil || n != 0 {
+		t.Fatalf("default-off default branch sweep = (%d, %v), want (0, nil)", n, err)
+	}
+	if n, err := srv.sweepIncidentRules(ctx, releasedRepo.ID); err != nil || n != 0 {
+		t.Fatalf("default-off released sweep = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// 2. "released" opens a KindPolicyBreach incident on shipped releases only.
+	if _, err := srv.queries.UpdateOrganizationSettings(ctx, org.ID, json.RawMessage(`{"license_contamination_incidents":"released"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := srv.sweepIncidentRules(ctx, defaultOnlyRepo.ID); err != nil || n != 0 {
+		t.Fatalf("released-only default branch sweep = (%d, %v), want (0, nil)", n, err)
+	}
+	if n, err := srv.sweepIncidentRules(ctx, releasedRepo.ID); err != nil || n != 1 {
+		t.Fatalf("released-only released sweep = (%d, %v), want (1, nil)", n, err)
+	}
+
+	wantFP := license.ProductFingerprint("default", "pkg:golang/example.com/gpl-inc@v1.0.0", "GPL-3.0-only")
+	inc, err := srv.queries.Incidents().FindIncidentForSubject(ctx, dbgen.FindIncidentForSubjectParams{
+		OrgID:       org.ID,
+		RepoID:      uuid.NullUUID{UUID: releasedRepo.ID, Valid: true},
+		Kind:        incident.KindPolicyBreach,
+		SubjectType: incident.SubjectFinding,
+		SubjectID:   wantFP,
+	})
+	if err != nil {
+		t.Fatalf("FindIncidentForSubject(released): %v", err)
+	}
+	if inc.Kind != incident.KindPolicyBreach {
+		t.Fatalf("incident kind = %q, want %q", inc.Kind, incident.KindPolicyBreach)
+	}
+
+	// 3. "default_and_released" also opens on the default-branch-only repo.
+	if _, err := srv.queries.UpdateOrganizationSettings(ctx, org.ID, json.RawMessage(`{"license_contamination_incidents":"default_and_released"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := srv.sweepIncidentRules(ctx, defaultOnlyRepo.ID); err != nil || n != 1 {
+		t.Fatalf("default_and_released default branch sweep = (%d, %v), want (1, nil)", n, err)
 	}
 }

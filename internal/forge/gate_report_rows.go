@@ -265,6 +265,9 @@ func packageLine(r packageRow, mismatch bool, root string, licenses *delta.Licen
 			}
 		}
 	}
+	if tr, ok := licenses.RelicenseFor(c.Purl, c.Version); ok && tr.From != "" && tr.To != "" {
+		line += " · license changed " + reportCode(tr.From+" → "+tr.To)
+	}
 	if r.deprecated {
 		line += " · ⚠ deprecated upstream"
 	} else if len(c.Warnings) > 0 {

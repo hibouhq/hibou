@@ -249,6 +249,7 @@ export interface Release {
   repo_id: string
   ref_id: string
   snapshot_id?: string
+  product_id: string
   version: string
   build_metadata?: Record<string, unknown>
   artifact_ids?: unknown[]
@@ -296,6 +297,21 @@ export interface ReleaseInventory {
   can_extract: boolean
   detail?: string
   job_id?: string
+}
+
+export interface RepoProductPosture {
+  repo_id: string
+  provider?: string
+  repo_slug?: string
+  repo_name?: string
+  product_id: string
+  snapshot_id?: string
+  distribution: string
+  profile_source: string
+  profile_evidence?: string
+  contaminated_count: number
+  review_count: number
+  updated_at: string
 }
 
 export interface ReleaseInventorySummary {
@@ -929,6 +945,7 @@ export interface OrgSettings {
   vex_reachability_analysis: boolean
   default_tlp_label: string
   login_tokens: LoginTokensPolicy
+  license_contamination_incidents?: 'off' | 'released' | 'default_and_released'
   /** Dependency policy (ADR-048 §3, ADR-045 §6): the org floor a repository can only tighten. */
   dependency_cooldown_window?: string
   dependency_cooldown_enforcement?: '' | 'inherit' | 'advisory' | 'blocking' | string
@@ -3032,7 +3049,7 @@ class ApiClient {
     return this.request<ApiResponse<OrgSettings>>(`/orgs/${provider}/${slug}/settings`)
   }
 
-  updateOrgSettings(provider: string, slug: string, body: OrgSettings) {
+  updateOrgSettings(provider: string, slug: string, body: Partial<OrgSettings>) {
     return this.request<ApiResponse<OrgSettings>>(`/orgs/${provider}/${slug}/settings`, {
       method: 'PUT',
       body: JSON.stringify(body),
@@ -3167,7 +3184,7 @@ class ApiClient {
     provider: string,
     slug: string,
     repoSlug: string,
-    params?: { page?: number; per_page?: number; q?: string; client?: string; vulnerable?: boolean },
+    params?: { page?: number; per_page?: number; q?: string; client?: string; vulnerable?: boolean; product_id?: string },
   ) {
     const query = new URLSearchParams()
     if (params?.page) {
@@ -3185,10 +3202,19 @@ class ApiClient {
     if (params?.vulnerable) {
       query.set('vulnerable', 'true')
     }
+    if (params?.product_id) {
+      query.set('product_id', params.product_id)
+    }
 
     const qs = query.toString()
     return this.request<PaginatedResponse<ReleaseWithRisk> & { inventory?: ReleaseInventorySummary }>(
       `/orgs/${provider}/${slug}/repos/${repoSlug}/releases${qs ? `?${qs}` : ''}`,
+    )
+  }
+
+  getRepoProductPosture(provider: string, slug: string, repoSlug: string) {
+    return this.request<ApiResponse<RepoProductPosture[]>>(
+      `/orgs/${provider}/${slug}/repos/${repoSlug}/products/posture`,
     )
   }
 
@@ -4088,6 +4114,24 @@ class ApiClient {
 
   getOrgLicenses(provider: string, slug: string) {
     return this.request<ApiResponse<OrgLicenseOverview>>(`/orgs/${provider}/${slug}/licenses`)
+  }
+
+  getOrgProductPosture(
+    provider: string,
+    slug: string,
+    params?: { contaminated?: boolean; distribution?: string },
+  ) {
+    const query = new URLSearchParams()
+    if (params?.contaminated !== undefined) {
+      query.set('contaminated', params.contaminated ? 'true' : 'false')
+    }
+    if (params?.distribution) {
+      query.set('distribution', params.distribution)
+    }
+    const qs = query.toString()
+    return this.request<ApiResponse<RepoProductPosture[]>>(
+      `/orgs/${provider}/${slug}/products/posture${qs ? `?${qs}` : ''}`,
+    )
   }
 
   // Reads every repository's .hibou.yaml from the forge, one fetch per repo, so

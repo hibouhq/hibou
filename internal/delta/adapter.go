@@ -29,13 +29,14 @@ func NewStoreAdapter(queries *store.Queries) *StoreAdapter {
 // evaluation in production — the PR compare and the forge check publisher —
 // failed with "gate store is not configured" from that release on.
 var (
-	_ GateStore           = (*StoreAdapter)(nil)
-	_ componentLister     = (*StoreAdapter)(nil)
-	_ acceptanceLister    = (*StoreAdapter)(nil)
-	_ licensePolicyReader = (*StoreAdapter)(nil)
-	_ kevLister           = (*StoreAdapter)(nil)
-	_ cweLister           = (*StoreAdapter)(nil)
-	_ coverageStore       = (*StoreAdapter)(nil)
+	_ GateStore            = (*StoreAdapter)(nil)
+	_ componentLister      = (*StoreAdapter)(nil)
+	_ acceptanceLister     = (*StoreAdapter)(nil)
+	_ licensePolicyReader  = (*StoreAdapter)(nil)
+	_ productPostureLister = (*StoreAdapter)(nil)
+	_ kevLister            = (*StoreAdapter)(nil)
+	_ cweLister            = (*StoreAdapter)(nil)
+	_ coverageStore        = (*StoreAdapter)(nil)
 )
 
 func (a *StoreAdapter) SnapshotProducerRuns(ctx context.Context, snapshotID uuid.UUID) ([]store.ProducerRun, error) {
@@ -60,6 +61,10 @@ func (a *StoreAdapter) ListActiveFindingAcceptancesByRepo(ctx context.Context, r
 
 func (a *StoreAdapter) GetOrgLicensePolicy(ctx context.Context, orgID uuid.UUID) (*license.Spec, error) {
 	return a.queries.GetOrgLicensePolicy(ctx, orgID)
+}
+
+func (a *StoreAdapter) ListRepoProductPostures(ctx context.Context, repoID uuid.UUID) ([]store.RepoProductPosture, error) {
+	return a.queries.ListRepoProductPostures(ctx, repoID)
 }
 
 func (a *StoreAdapter) GetOrganizationByID(ctx context.Context, id uuid.UUID) (*store.Organization, error) {

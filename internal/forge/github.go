@@ -36,6 +36,7 @@ type GitHub struct {
 	webhookSecret string
 	appID         int64
 	privateKey    []byte
+	serverToken   string
 	// orgMembershipScope adds read:org to the login scopes so an OAuth App
 	// (non-App mode) token can answer the sign-in org allowlist.
 	orgMembershipScope bool
@@ -102,6 +103,33 @@ func WithOrgMembershipScope() GitHubOption {
 	return func(g *GitHub) {
 		g.orgMembershipScope = true
 	}
+}
+
+// WithServerToken configures an explicit server-side API token for non-App
+// GitHub publication (commit statuses and PR comments). Never reuses OAuth
+// login credentials.
+func WithServerToken(token string) GitHubOption {
+	return func(g *GitHub) {
+		g.serverToken = strings.TrimSpace(token)
+	}
+}
+
+// WriteIdentity reports the configured GitHub server write identity mode.
+func (g *GitHub) WriteIdentity() string {
+	switch {
+	case g.isAppMode():
+		return "github_app"
+	case g.serverToken != "":
+		return "server_token"
+	default:
+		return "none"
+	}
+}
+
+// SupportsCommitStatuses reports whether GitHub can publish commit statuses
+// via App installation credentials or an explicit server token.
+func (g *GitHub) SupportsCommitStatuses() bool {
+	return g.isAppMode() || g.serverToken != ""
 }
 
 func NewGitHub(clientID, clientSecret, webhookSecret string, opts ...GitHubOption) *GitHub {
@@ -404,6 +432,9 @@ func (g *GitHub) CreatePullRequest(ctx context.Context, owner, repo string, opts
 }
 
 func (g *GitHub) CreateCommitStatus(ctx context.Context, owner, repo, sha string, status CommitStatus) error {
+	if !g.SupportsCommitStatuses() {
+		return errors.New("commit statuses require GitHub App credentials or an explicit server token")
+	}
 	payload := map[string]string{
 		"state":       status.State,
 		"context":     status.Context,

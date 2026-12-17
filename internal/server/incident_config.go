@@ -159,5 +159,34 @@ func (s *Server) effectiveIncidentRules(ctx context.Context, orgID, repoID uuid.
 		return nil, err
 	}
 	cfg := s.loadPersistedRepoConfig(ctx, repoID)
-	return incident.EffectiveRules(settings.Locked, settings.Defaults, settings.DefaultsSet, cfg.Incidents), nil
+	rules := incident.EffectiveRules(settings.Locked, settings.Defaults, settings.DefaultsSet, cfg.Incidents)
+	org, err := s.queries.GetOrganizationByID(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if org != nil {
+		if orgSettings, parseErr := parseOrgSettings(org.Settings); parseErr == nil {
+			switch orgSettings.LicenseContaminationIncidents {
+			case LicenseContaminationIncidentsReleased:
+				rules = append(rules, incident.Rule{
+					Match:    "type:license",
+					Kind:     incident.KindPolicyBreach,
+					Refs:     []string{repoconfig.RefsReleased},
+					Regimes:  []string{incident.RegimeInternal},
+					Priority: "P2",
+					Source:   incident.SourceOrg,
+				})
+			case LicenseContaminationIncidentsDefaultAndReleased:
+				rules = append(rules, incident.Rule{
+					Match:    "type:license",
+					Kind:     incident.KindPolicyBreach,
+					Refs:     []string{repoconfig.RefsDefault, repoconfig.RefsReleased},
+					Regimes:  []string{incident.RegimeInternal},
+					Priority: "P2",
+					Source:   incident.SourceOrg,
+				})
+			}
+		}
+	}
+	return rules, nil
 }

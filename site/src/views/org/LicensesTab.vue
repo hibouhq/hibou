@@ -355,6 +355,137 @@
       </template>
     </section>
 
+    <!-- Product distribution posture (ADR-067 §4). Persisted default-branch
+         posture loaded with zero forge requests alongside org coverage. -->
+    <section
+      v-if="orgProductPostures.length > 0"
+      class="rounded-2xl border border-surface-border-subtle bg-surface-raised/40"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-surface-border-subtle px-4 py-3">
+        <div>
+          <h2 class="text-[11px] font-semibold uppercase tracking-[0.18em] text-gray-400">
+            Product distribution posture
+          </h2>
+          <p class="mt-0.5 text-xs text-gray-500">
+            Persisted default-branch distribution profiles and incompatible license counts per product stream
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="rounded-full border px-2.5 py-0.5 text-xs transition"
+            :class="postureFilter === 'all'
+              ? 'border-accent/60 bg-accent/15 text-accent'
+              : 'border-surface-border bg-surface-overlay text-gray-400 hover:text-gray-200'"
+            @click="postureFilter = 'all'"
+          >
+            All ({{ orgProductPostures.length }})
+          </button>
+          <button
+            type="button"
+            class="rounded-full border px-2.5 py-0.5 text-xs transition"
+            :class="postureFilter === 'contaminated'
+              ? 'border-danger/60 bg-danger/15 text-danger'
+              : 'border-surface-border bg-surface-overlay text-gray-400 hover:text-gray-200'"
+            @click="postureFilter = postureFilter === 'contaminated' ? 'all' : 'contaminated'"
+          >
+            Contaminated ({{ contaminatedPostureCount }})
+          </button>
+          <select
+            v-model="distributionFilter"
+            class="h-7 rounded-md border border-surface-border bg-surface-overlay px-2 text-xs text-gray-200 focus:border-accent/50 focus:outline-none"
+          >
+            <option value="">
+              All profiles
+            </option>
+            <option
+              v-for="dist in distinctDistributions"
+              :key="dist"
+              :value="dist"
+            >
+              {{ dist }}
+            </option>
+          </select>
+        </div>
+      </div>
+
+      <div
+        v-if="filteredProductPostures.length === 0"
+        class="px-4 py-6 text-center text-xs text-gray-500"
+      >
+        No product streams match the active filter.
+      </div>
+      <div
+        v-else
+        class="overflow-x-auto"
+      >
+        <table class="w-full text-left text-sm">
+          <thead class="border-b border-surface-border-subtle text-[11px] uppercase tracking-[0.12em] text-gray-500">
+            <tr>
+              <th class="px-4 py-2 font-medium">
+                Repository
+              </th>
+              <th class="px-4 py-2 font-medium">
+                Product stream
+              </th>
+              <th class="px-4 py-2 font-medium">
+                Distribution profile
+              </th>
+              <th class="px-4 py-2 text-right font-medium">
+                Posture
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="item in filteredProductPostures"
+              :key="`${item.repo_id}:${item.product_id}`"
+              class="border-b border-surface-border-subtle/50 last:border-0"
+              :class="item.contaminated_count > 0 ? 'border-l-2 border-l-danger/70' : ''"
+            >
+              <td class="px-4 py-2">
+                <RouterLink
+                  v-if="item.repo_slug"
+                  :to="{ name: 'repo-releases', params: { provider, slug, repoSlug: item.repo_slug } }"
+                  class="text-gray-200 hover:text-white hover:underline"
+                >
+                  {{ item.repo_name || item.repo_slug }}
+                </RouterLink>
+                <span
+                  v-else
+                  class="text-gray-400"
+                >{{ item.repo_name || item.repo_id }}</span>
+              </td>
+              <td class="px-4 py-2 font-mono text-xs text-gray-300">
+                {{ item.product_id }}
+              </td>
+              <td class="px-4 py-2 text-xs text-gray-300">
+                <span>{{ item.distribution }}</span>
+                <span
+                  v-if="item.profile_source"
+                  class="ml-1.5 text-[11px] text-gray-500"
+                >({{ item.profile_source }})</span>
+              </td>
+              <td class="px-4 py-2 text-right text-xs">
+                <span
+                  v-if="item.contaminated_count > 0"
+                  class="inline-flex items-center rounded border border-danger/50 bg-danger/10 px-2 py-0.5 font-medium text-danger"
+                >Contaminated · {{ item.contaminated_count }}</span>
+                <span
+                  v-else-if="item.review_count > 0"
+                  class="inline-flex items-center rounded border border-warn/50 bg-warn/10 px-2 py-0.5 font-medium text-warn"
+                >Review · {{ item.review_count }}</span>
+                <span
+                  v-else
+                  class="inline-flex items-center rounded border border-ok/40 px-2 py-0.5 font-medium text-ok"
+                >Clean</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <template v-if="!loading && !error && overview">
       <!-- Category partition, most restrictive first: the categories that force
            a decision lead, rather than the ones with the biggest counts. -->
@@ -773,6 +904,7 @@ import {
   type OrgLicensePolicyRepo,
   type OrgLicenseRelation,
   type OrgLicenseRepoStat,
+  type RepoProductPosture,
 } from '@/api/client'
 import { LICENSE_CATEGORY_LABELS, LICENSE_CATEGORY_ORDER } from '@/lib/licenses'
 
@@ -781,6 +913,9 @@ const provider = computed(() => route.params.provider as string)
 const slug = computed(() => route.params.slug as string)
 
 const overview = ref<OrgLicenseOverview | null>(null)
+const orgProductPostures = ref<RepoProductPosture[]>([])
+const postureFilter = ref<'all' | 'contaminated'>('all')
+const distributionFilter = ref('')
 const loading = ref(true)
 const error = ref('')
 const licenseSearch = ref('')
@@ -1174,11 +1309,31 @@ async function loadDrilldown() {
   }
 }
 
+const contaminatedPostureCount = computed(() =>
+  orgProductPostures.value.filter((item) => item.contaminated_count > 0).length,
+)
+
+const distinctDistributions = computed(() => {
+  const seen = new Set(orgProductPostures.value.map((item) => item.distribution).filter(Boolean))
+  return Array.from(seen).sort()
+})
+
+const filteredProductPostures = computed(() =>
+  orgProductPostures.value.filter((item) => {
+    if (postureFilter.value === 'contaminated' && item.contaminated_count === 0) return false
+    if (distributionFilter.value && item.distribution !== distributionFilter.value) return false
+    return true
+  }),
+)
+
 watch(
   [provider, slug],
   async () => {
     closeDrilldown()
     resetPolicy()
+    orgProductPostures.value = []
+    postureFilter.value = 'all'
+    distributionFilter.value = ''
     if (!provider.value || !slug.value) {
       overview.value = null
       return
@@ -1186,8 +1341,12 @@ watch(
     loading.value = true
     error.value = ''
     try {
-      const res = await api.getOrgLicenses(provider.value, slug.value)
-      overview.value = res.data
+      const [overviewRes, postureRes] = await Promise.all([
+        api.getOrgLicenses(provider.value, slug.value),
+        api.getOrgProductPosture(provider.value, slug.value).catch(() => ({ data: [] as RepoProductPosture[] })),
+      ])
+      overview.value = overviewRes.data
+      orgProductPostures.value = postureRes.data ?? []
     } catch {
       overview.value = null
       error.value = 'Failed to load license data.'

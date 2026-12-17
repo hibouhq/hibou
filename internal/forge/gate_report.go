@@ -162,8 +162,11 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope, enf
 		resolved := strconv.Itoa(c.fixed)
 		if i == int(licenseDomain) && g.LicenseSummary != nil {
 			l := g.LicenseSummary
-			if l.Evaluated && l.Violations == 0 && c == (reportCounts{}) && !breach[i] {
+			if l.Evaluated && l.Issues == 0 && c == (reportCounts{}) && !breach[i] {
 				continue
+			}
+			if profile := strings.TrimSpace(l.Profile); profile != "" {
+				label = fmt.Sprintf("Licenses (%s)", reportText(profile))
 			}
 			switch {
 			case !l.Evaluated:
@@ -172,12 +175,12 @@ func scorecard(g *delta.GateResult, d *delta.DeltaResult, scope reportScope, enf
 			case l.DeltaScoped:
 				highlight = "New license issues"
 			default:
-				highlight = licenseIssueCount(l.Violations) + " across the inventory"
+				highlight = licenseIssueCount(l.Issues) + " across the inventory"
 			}
 			if c.added == 0 && c.fixed == 0 {
 				added, resolved = "—", "—"
 				if l.Evaluated && l.DeltaScoped {
-					added = strconv.Itoa(l.Violations)
+					added = strconv.Itoa(l.Issues)
 				}
 			}
 		}
@@ -340,8 +343,8 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	if g.Passed || len(d.New) > 0 || fixed > 0 {
 		fmt.Fprintf(&b, " · %s · %d fixed", findingCount(len(d.New), "new"), fixed)
 	}
-	if l := g.LicenseSummary; l != nil && l.Violations > 0 {
-		b.WriteString(" · " + licenseIssueCount(l.Violations))
+	if l := g.LicenseSummary; l != nil && l.Issues > 0 {
+		b.WriteString(" · " + licenseIssueCount(l.Issues))
 	}
 	b.WriteString("\n\n")
 	if incomplete {
@@ -357,6 +360,18 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	}
 	if table != "" {
 		b.WriteString(table + "\n")
+	}
+	if g.LicenseSummary != nil && len(g.LicenseSummary.PreExistingContaminations) > 0 {
+		items := make([]string, 0, len(g.LicenseSummary.PreExistingContaminations))
+		for _, p := range g.LicenseSummary.PreExistingContaminations {
+			dist := strings.TrimSpace(p.Distribution)
+			if dist != "" {
+				items = append(items, fmt.Sprintf("%s (%s · %d contaminated)", reportCode(p.ProductID), reportText(dist), p.Count))
+			} else {
+				items = append(items, fmt.Sprintf("%s (%d contaminated)", reportCode(p.ProductID), p.Count))
+			}
+		}
+		fmt.Fprintf(&b, "> **Pre-existing license contamination on default branch** (not introduced by this PR): %s.\n\n", strings.Join(items, ", "))
 	}
 	if chips := severityChips(d.New); chips != "" {
 		b.WriteString("**New by severity** · " + chips + "\n\n")

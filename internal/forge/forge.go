@@ -97,6 +97,49 @@ type CloneAuthProvider interface {
 	CloneToken(ctx context.Context, owner, repo string) (string, error)
 }
 
+// CommitStatusCapability is implemented by providers that can report whether an
+// explicit server write identity is configured for commit status publication.
+type CommitStatusCapability interface {
+	SupportsCommitStatuses() bool
+}
+
+// PublicationCapabilities describes which PR gate surfaces and server write
+// identity a configured forge provider supports without performing network I/O.
+type PublicationCapabilities struct {
+	CommitStatuses bool   `json:"commit_statuses"`
+	CheckRuns      bool   `json:"check_runs"`
+	PRComments     bool   `json:"pr_comments"`
+	WriteIdentity  string `json:"write_identity"`
+}
+
+// ProviderPublicationCapabilities inspects a forge provider's configured
+// server-side PR gate publication capabilities.
+func ProviderPublicationCapabilities(p Provider) PublicationCapabilities {
+	caps := PublicationCapabilities{
+		CommitStatuses: true,
+		WriteIdentity:  "none",
+	}
+	if p == nil {
+		caps.CommitStatuses = false
+		return caps
+	}
+	if c, ok := p.(CommitStatusCapability); ok {
+		caps.CommitStatuses = c.SupportsCommitStatuses()
+	}
+	if cr, ok := p.(CheckRunProvider); ok {
+		caps.CheckRuns = cr.SupportsCheckRuns()
+	}
+	if cm, ok := p.(CommentProvider); ok {
+		caps.PRComments = cm.SupportsPRComments()
+	}
+	if wi, ok := p.(interface{ WriteIdentity() string }); ok {
+		caps.WriteIdentity = wi.WriteIdentity()
+	} else if caps.CommitStatuses || caps.CheckRuns || caps.PRComments {
+		caps.WriteIdentity = "server_token"
+	}
+	return caps
+}
+
 // CloneURLProvider is implemented by forges whose HTTPS clone URL is derivable
 // from owner and name alone, without an API round trip. The secret scanner
 // falls back to it when the mirrored forge_repositories row carries no URL —

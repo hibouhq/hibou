@@ -61,6 +61,41 @@
       </div>
     </div>
 
+    <div
+      v-if="productPostures.length > 0"
+      class="mt-2.5 flex flex-wrap items-center gap-1.5"
+    >
+      <span class="text-[11px] font-medium uppercase tracking-[0.14em] text-gray-500">Product stream</span>
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition"
+        :class="productFilter === ''
+          ? 'border-accent/60 bg-accent/15 text-accent'
+          : 'border-surface-border bg-surface-overlay text-gray-400 hover:text-gray-200'"
+        @click="productFilter = ''"
+      >
+        All
+      </button>
+      <button
+        v-for="posture in productPostures"
+        :key="posture.product_id"
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition"
+        :class="productFilter === posture.product_id
+          ? 'border-accent/60 bg-accent/15 text-white'
+          : 'border-surface-border bg-surface-overlay text-gray-300 hover:border-accent/40 hover:text-white'"
+        :title="postureSummaryTitle(posture)"
+        @click="productFilter = productFilter === posture.product_id ? '' : posture.product_id"
+      >
+        <span
+          class="h-1.5 w-1.5 rounded-full"
+          :class="postureDotClass(posture)"
+        />
+        <span class="font-mono">{{ posture.product_id }}</span>
+        <span class="text-[11px] text-gray-500">{{ posture.distribution }}</span>
+      </button>
+    </div>
+
     <p
       v-if="releaseInventoryPending(inventorySummary)"
       class="mt-3 text-xs text-gray-400"
@@ -135,6 +170,16 @@
             <div class="flex items-center gap-2">
               <Tag class="h-4 w-4 shrink-0 text-gray-500" />
               <span class="truncate font-mono text-sm font-semibold text-white">{{ release.version }}</span>
+              <span
+                v-if="release.product_id && (productPostures.length > 1 || release.product_id !== 'default')"
+                class="inline-flex shrink-0 items-center rounded border border-surface-border bg-surface-overlay px-1.5 py-0.5 font-mono text-[11px] text-gray-300"
+                :title="`Product stream: ${release.product_id}`"
+              >{{ release.product_id }}</span>
+              <span
+                v-if="releaseContaminationCount(release) > 0"
+                class="inline-flex shrink-0 items-center rounded border border-danger/50 bg-danger/10 px-1.5 py-0.5 text-[11px] font-medium text-danger"
+                :title="`${releaseContaminationCount(release)} incompatible license finding(s) on default branch`"
+              >Contaminated</span>
               <RouterLink
                 v-if="remediationAvailable && release.snapshot_id"
                 :to="{ name: 'repo-remediation', params: route.params, query: { release: release.id } }"
@@ -617,7 +662,7 @@ import { ChevronDown, ExternalLink, Flame, PackageSearch, RefreshCw, Rocket, Sea
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
-import { api, type Client, type ReleaseClient, type ReleaseInventorySummary, type ReleaseSource, type ReleaseSources, type ReleaseWithRisk } from '@/api/client'
+import { api, type Client, type ReleaseClient, type ReleaseInventorySummary, type ReleaseSource, type ReleaseSources, type ReleaseWithRisk, type RepoProductPosture } from '@/api/client'
 import { remediationApi, remediationPath } from '@/api/remediation'
 import { useDialog } from '@/composables/useDialog'
 import { useOrgRole } from '@/composables/useOrgRole'
@@ -638,6 +683,7 @@ const orgSlug = computed(() => route.params.slug as string)
 const repoSlug = computed(() => route.params.repoSlug as string)
 
 const releases = ref<ReleaseWithRisk[]>([])
+const productPostures = ref<RepoProductPosture[]>([])
 const orgClients = ref<Client[]>([])
 const loading = ref(true)
 const loadError = ref('')
@@ -649,6 +695,7 @@ const perPage = 25
 
 const versionQuery = ref('')
 const clientFilter = ref('')
+const productFilter = ref('')
 const vulnerableOnly = ref(false)
 const expandedId = ref<string | null>(null)
 
@@ -668,7 +715,24 @@ async function loadRemediationCapabilities() {
   }
 }
 
-const hasFilters = computed(() => versionQuery.value !== '' || clientFilter.value !== '' || vulnerableOnly.value)
+const hasFilters = computed(() => versionQuery.value !== '' || clientFilter.value !== '' || productFilter.value !== '' || vulnerableOnly.value)
+
+const postureByProduct = computed(() => new Map(productPostures.value.map((posture) => [posture.product_id, posture])))
+
+function postureDotClass(posture: RepoProductPosture): string {
+  if (posture.contaminated_count > 0) return 'bg-danger'
+  if (posture.review_count > 0) return 'bg-warn'
+  return 'bg-ok'
+}
+
+function postureSummaryTitle(posture: RepoProductPosture): string {
+  return `${posture.distribution} · ${posture.contaminated_count} contaminated · ${posture.review_count} review`
+}
+
+function releaseContaminationCount(release: ReleaseWithRisk): number {
+  const posture = postureByProduct.value.get(release.product_id || 'default')
+  return posture?.contaminated_count ?? 0
+}
 
 // A released snapshot whose advisory data is older than the staleness window
 // deserves a visible nudge, whatever the refresh worker's cadence is.
@@ -726,6 +790,7 @@ async function loadReleases(background = false) {
       q: versionQuery.value || undefined,
       client: clientFilter.value || undefined,
       vulnerable: vulnerableOnly.value || undefined,
+      product_id: productFilter.value || undefined,
     })
     if (disposed || token !== requestToken) {
       return
@@ -757,6 +822,18 @@ async function loadClients() {
     orgClients.value = response.data
   } catch {
     orgClients.value = []
+  }
+}
+
+async function loadProductPostures() {
+  const scope = currentScope()
+  try {
+    const response = await api.getRepoProductPosture(provider.value, orgSlug.value, repoSlug.value)
+    if (disposed || scope !== currentScope()) return
+    productPostures.value = response.data ?? []
+  } catch {
+    if (disposed || scope !== currentScope()) return
+    productPostures.value = []
   }
 }
 
@@ -931,7 +1008,7 @@ watch(versionQuery, () => {
   }, 250)
 })
 
-watch([clientFilter, vulnerableOnly], () => {
+watch([clientFilter, productFilter, vulnerableOnly], () => {
   page.value = 1
   void loadReleases()
 })
@@ -943,6 +1020,8 @@ watch([provider, orgSlug, repoSlug], () => {
   clearTimeout(searchDebounce)
   inventorySummary.value = null
   releases.value = []
+  productPostures.value = []
+  productFilter.value = ''
   loadError.value = ''
   backfillError.value = ''
   extractingRelease.value = null
@@ -951,12 +1030,14 @@ watch([provider, orgSlug, repoSlug], () => {
   page.value = 1
   expandedId.value = null
   void loadReleases()
+  void loadProductPostures()
   void loadClients()
   void loadRemediationCapabilities()
 })
 
 onMounted(() => {
   void loadReleases()
+  void loadProductPostures()
   void loadClients()
   void loadRemediationCapabilities()
 })

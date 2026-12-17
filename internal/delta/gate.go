@@ -20,22 +20,62 @@ import (
 	"github.com/hibouhq/hibou/internal/store/dbgen"
 )
 
-// LicenseSummary counts evaluated policy violations before the reason list
-// is truncated. Whole-tree violations cannot be described as new.
+// LicenseTransition records a normalized license change between the base and
+// head snapshots for an upgraded package.
+type LicenseTransition struct {
+	From string
+	To   string
+}
+
+// ProductContaminationNotice summarizes a persisted contaminated product stream
+// on the repository's default branch so PR checks can separate pre-existing debt
+// from issues introduced by the PR.
+type ProductContaminationNotice struct {
+	ProductID    string
+	Distribution string
+	Count        int
+}
+
+// LicenseSummary counts evaluated policy issues before the reason list
+// is truncated. Whole-tree findings cannot be described as new.
 type LicenseSummary struct {
-	ReasonCount int         `json:"-"`
-	Missing     []uuid.UUID `json:"-"`
-	Evaluated   bool
-	DeltaScoped bool
-	Violations  int
-	denied      map[licensePackage]struct{}
-	examples    map[licensePackage]licenseExample
+	ReasonCount               int                          `json:"-"`
+	Missing                   []uuid.UUID                  `json:"-"`
+	Profile                   string                       `json:"-"`
+	PreExistingContaminations []ProductContaminationNotice `json:"-"`
+	Evaluated                 bool
+	DeltaScoped               bool
+	Issues                    int
+	denied                    map[licensePackage]struct{}
+	examples                  map[licensePackage]licenseExample
+	relicensed                map[licensePackage]LicenseTransition
 }
 
 type licensePackage struct{ purl, version string }
 type licenseExample struct {
 	index   int
 	license string
+}
+
+// RelicenseFor returns the base-to-head normalized license transition for a
+// package version when one was observed.
+func (s *LicenseSummary) RelicenseFor(purl, version string) (LicenseTransition, bool) {
+	if s == nil || purl == "" {
+		return LicenseTransition{}, false
+	}
+	tr, ok := s.relicensed[licensePackage{purl, version}]
+	return tr, ok
+}
+
+// RecordRelicense records a normalized license transition for a package version.
+func (s *LicenseSummary) RecordRelicense(purl, version, from, to string) {
+	if s == nil || purl == "" || from == "" || to == "" {
+		return
+	}
+	if s.relicensed == nil {
+		s.relicensed = make(map[licensePackage]LicenseTransition)
+	}
+	s.relicensed[licensePackage{purl, version}] = LicenseTransition{From: from, To: to}
 }
 
 // LicenseExample returns the ID for a violation in the bounded reason list.
@@ -144,6 +184,9 @@ type GateConfig struct {
 	// NotShipped says which findings on not-shipped components still block
 	// (ADR-045 §6); nil applies the defaults (malware and KEV block).
 	NotShipped *NotShippedGate
+	// LicenseProfile is the resolved repository distribution profile from
+	// `.hibou.yaml` (ADR-067), used as advisory context on PR checks.
+	LicenseProfile string
 }
 
 // NotShippedGate is `dependencies.gate_not_shipped` (ADR-045 §6).
@@ -352,6 +395,25 @@ func (s *Service) EvaluateGatesWithConfig(ctx context.Context, repoID, orgID uui
 			licenseReasons, licenseNotes, licenseErr := s.evaluateLicenseGate(ctx, repoID, cfg.HeadSnapshotID, cfg.BaseSnapshotID, licensePolicy, licenseSummary)
 			if licenseErr != nil {
 				return nil, licenseErr
+			}
+			if licenseSummary != nil {
+				licenseSummary.Profile = strings.TrimSpace(cfg.LicenseProfile)
+				if lister, ok := s.store.(productPostureLister); ok && repoID != uuid.Nil {
+					postures, postureErr := lister.ListRepoProductPostures(ctx, repoID)
+					if postureErr != nil {
+						s.log.Warn().Err(postureErr).Str("repo_id", repoID.String()).Msg("list repo product posture for gate summary")
+					} else {
+						for _, posture := range postures {
+							if posture.ContaminatedCount > 0 {
+								licenseSummary.PreExistingContaminations = append(licenseSummary.PreExistingContaminations, ProductContaminationNotice{
+									ProductID:    posture.ProductID,
+									Distribution: posture.Distribution,
+									Count:        posture.ContaminatedCount,
+								})
+							}
+						}
+					}
+				}
 			}
 			licenseStart = len(reasons)
 			breaches.Licenses = len(licenseReasons) > 0
@@ -633,6 +695,12 @@ type licensePolicyReader interface {
 	GetOrgLicensePolicy(ctx context.Context, orgID uuid.UUID) (*license.Spec, error)
 }
 
+// productPostureLister is satisfied by the store when persisted default-branch
+// product contamination summaries can be attached as PR check context.
+type productPostureLister interface {
+	ListRepoProductPostures(ctx context.Context, repoID uuid.UUID) ([]store.RepoProductPosture, error)
+}
+
 // Spec converts the file-declared gate into the shared declarative policy type,
 // so an override can be compared against the org's.
 func (g *LicenseGate) Spec() license.Spec {
@@ -785,33 +853,44 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 
 	// Delta scope. A missing base snapshot means we cannot tell new from old, so
 	// we fail closed to whole-tree rather than silently passing everything.
+	// Load base components whenever baseSnapshotID is present so relicensing
+	// between base and head is still detected in whole-tree mode.
 	preExisting := map[string]struct{}{}
+	baseLicensesByPkg := map[string]string{}
 	deltaScoped := !gate.EvaluatesWholeTree() && baseSnapshotID != uuid.Nil
-	if deltaScoped {
+	if baseSnapshotID != uuid.Nil {
 		baseComponents, baseErr := lister.ListComponentsBySnapshot(ctx, baseSnapshotID)
 		if baseErr != nil {
 			return nil, nil, fmt.Errorf("list base components for license gate: %w", baseErr)
 		}
 		for _, component := range baseComponents {
-			preExisting[componentIdentity(component.Purl, component.Version)] = struct{}{}
+			if deltaScoped {
+				preExisting[componentIdentity(component.Purl, component.Version)] = struct{}{}
+			}
+			if component.Purl != "" {
+				if baseLic := normalizedLicenseSet(component.Licenses); baseLic != "" {
+					baseLicensesByPkg[stripPURLVersionForDelta(component.Purl)] = baseLic
+				}
+			}
 		}
 	}
 
 	const maxReasons = 20
 	// Retain a deterministic prefix before formatting. The database supplies
 	// components in no particular order, including on an unchanged retry.
-	type violationRow struct {
+	type issueRow struct {
 		component *dbgen.Component
-		violation *license.Violation
+		issue     *license.Violation
 	}
-	compare := func(a, b violationRow) int {
+	compare := func(a, b issueRow) int {
 		x, y := a.component, b.component
-		return cmp.Or(cmp.Compare(x.Purl, y.Purl), cmp.Compare(x.Version, y.Version), cmp.Compare(x.Name, y.Name), cmp.Compare(a.violation.License, b.violation.License))
+		return cmp.Or(cmp.Compare(x.Purl, y.Purl), cmp.Compare(x.Version, y.Version), cmp.Compare(x.Name, y.Name), cmp.Compare(a.issue.License, b.issue.License))
 	}
-	var selected []violationRow
+	var selected []issueRow
 	var denied map[licensePackage]struct{}
+	var relicensed map[licensePackage]LicenseTransition
 	var missing []uuid.UUID
-	violations := 0
+	issues := 0
 	inherited := 0
 	exempted := 0
 	accepted := 0
@@ -821,8 +900,19 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 		// Normalized, matching the policy simulator and the org overview. Left
 		// raw, the gate and its own preview disagreed on any expression whose
 		// spelling normalization changes.
-		violation := policy.Evaluate(license.NormalizeIDs(component.Licenses))
-		if violation == nil {
+		normLicenses := license.NormalizeIDs(component.Licenses)
+		if summary != nil && baseSnapshotID != uuid.Nil && component.Purl != "" {
+			if baseLic := baseLicensesByPkg[stripPURLVersionForDelta(component.Purl)]; baseLic != "" {
+				if headLic := normalizedLicenseSet(normLicenses); headLic != "" && baseLic != headLic {
+					if relicensed == nil {
+						relicensed = make(map[licensePackage]LicenseTransition)
+					}
+					relicensed[licensePackage{component.Purl, component.Version}] = LicenseTransition{From: baseLic, To: headLic}
+				}
+			}
+		}
+		issue := policy.Evaluate(normLicenses)
+		if issue == nil {
 			continue
 		}
 		// Exemptions are counted and reported, never silent: a suppression
@@ -831,7 +921,7 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 			exempted++
 			continue
 		}
-		if license.HasWaiver(waived, component.Purl, violation.License) {
+		if license.HasWaiver(waived, component.Purl, issue.License) {
 			accepted++
 			continue
 		}
@@ -841,8 +931,8 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 				continue
 			}
 		}
-		violations++
-		if summary != nil && violation.License == "" {
+		issues++
+		if summary != nil && issue.License == "" {
 			missing = append(missing, component.ID)
 		}
 		if summary != nil && component.Purl != "" {
@@ -851,7 +941,7 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 			}
 			denied[licensePackage{component.Purl, component.Version}] = struct{}{}
 		}
-		row := violationRow{component, violation}
+		row := issueRow{component, issue}
 		if len(selected) == maxReasons && compare(row, selected[maxReasons-1]) >= 0 {
 			continue
 		}
@@ -869,16 +959,16 @@ func (s *Service) evaluateLicenseGate(ctx context.Context, repoID, headSnapshotI
 	}
 	for _, row := range selected {
 		if examples != nil && row.component.Purl != "" {
-			examples[licensePackage{row.component.Purl, row.component.Version}] = licenseExample{index: len(reasons), license: row.violation.License}
+			examples[licensePackage{row.component.Purl, row.component.Version}] = licenseExample{index: len(reasons), license: row.issue.License}
 		}
-		reasons = append(reasons, licenseViolationReason(row.component.Name, row.component.Version, deltaScoped, row.violation))
+		reasons = append(reasons, licenseIssueReason(row.component.Name, row.component.Version, deltaScoped, row.issue))
 	}
 
 	if summary != nil {
-		*summary = LicenseSummary{Missing: missing, Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Violations: violations, denied: denied, examples: examples}
+		*summary = LicenseSummary{Missing: missing, Evaluated: len(components) > 0, DeltaScoped: deltaScoped, Issues: issues, denied: denied, examples: examples, relicensed: relicensed}
 	}
-	if violations > len(reasons) {
-		reasons = append(reasons, fmt.Sprintf("Additional packages needing license review · %d", violations-len(reasons)))
+	if issues > len(reasons) {
+		reasons = append(reasons, fmt.Sprintf("Additional packages needing license review · %d", issues-len(reasons)))
 	}
 	if summary != nil {
 		summary.ReasonCount = len(reasons)
@@ -909,21 +999,62 @@ func componentIdentity(purl, version string) string {
 	return purl + "@" + version
 }
 
+// stripPURLVersionForDelta strips qualifiers, subpaths, and any trailing
+// @version after the last path separator so scoped packages keep their @scope.
+func stripPURLVersionForDelta(raw string) string {
+	clean := raw
+	if i := strings.IndexAny(clean, "?#"); i >= 0 {
+		clean = clean[:i]
+	}
+	slash := strings.LastIndex(clean, "/")
+	if at := strings.LastIndex(clean, "@"); at > slash {
+		clean = clean[:at]
+	}
+	return clean
+}
+
+// normalizedLicenseSet returns a deterministic sorted AND-joined representation
+// of normalized license IDs for base-vs-head comparison.
+func normalizedLicenseSet(licenses []string) string {
+	if len(licenses) == 0 {
+		return ""
+	}
+	norm := license.NormalizeIDs(licenses)
+	seen := make(map[string]struct{}, len(norm))
+	unique := make([]string, 0, len(norm))
+	for _, raw := range norm {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		unique = append(unique, trimmed)
+	}
+	if len(unique) == 0 {
+		return ""
+	}
+	slices.Sort(unique)
+	return strings.Join(unique, " AND ")
+}
+
 // licenseViolationReason words the failure honestly. "Introduces" is only true
 // for a delta-scoped run; whole-tree mode says "carries" instead, and a missing
 // license is reported as absent metadata rather than as a license named "".
-func licenseViolationReason(name, version string, deltaScoped bool, violation *license.Violation) string {
+func licenseIssueReason(name, version string, deltaScoped bool, issue *license.Violation) string {
 	verb := "carries"
 	if deltaScoped {
 		verb = "introduces"
 	}
-	if violation.License == "" {
+	if issue.License == "" {
 		return fmt.Sprintf("%s@%s %s no license metadata (unreviewed)", name, version, verb)
 	}
-	if violation.Category == license.CategoryUnknown {
-		return fmt.Sprintf("%s@%s %s unrecognized license %s (category unknown)", name, version, verb, violation.License)
+	if issue.Category == license.CategoryUnknown {
+		return fmt.Sprintf("%s@%s %s unrecognized license %s (category unknown)", name, version, verb, issue.License)
 	}
-	return fmt.Sprintf("%s@%s %s denied license %s (category %s)", name, version, verb, violation.License, violation.Category)
+	return fmt.Sprintf("%s@%s %s denied license %s (category %s)", name, version, verb, issue.License, issue.Category)
 }
 
 // matchesPurlGlob delegates to internal/license so the gate and the policy

@@ -17,11 +17,20 @@ import (
 	"github.com/hibouhq/hibou/internal/store"
 )
 
+const (
+	LicenseContaminationIncidentsOff                = "off"
+	LicenseContaminationIncidentsReleased           = "released"
+	LicenseContaminationIncidentsDefaultAndReleased = "default_and_released"
+)
+
 type OrgSettings struct {
 	PRChecksLock            string `json:"pr_checks_lock,omitempty"`
 	VEXAutoPropagate        bool   `json:"vex_auto_propagate"`
 	VEXReachabilityAnalysis bool   `json:"vex_reachability_analysis"`
 	DefaultTLPLabel         string `json:"default_tlp_label"`
+	// LicenseContaminationIncidents opts into opening ADR-053 KindPolicyBreach
+	// incidents on unwaived type="license" contamination findings (ADR-067 §4.4).
+	LicenseContaminationIncidents string `json:"license_contamination_incidents"`
 	// LoginTokens governs membership-wide device-login tokens in this org
 	// (ADR-043 §4): allow, read_only (role capped at viewer) or deny.
 	LoginTokens string `json:"login_tokens"`
@@ -114,6 +123,10 @@ func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request)
 			api.JSONError(w, http.StatusBadRequest, "default_tlp_label must be empty or one of TLP:CLEAR, TLP:GREEN, TLP:AMBER, TLP:AMBER+STRICT, TLP:RED")
 			return
 		}
+		if errors.Is(err, errInvalidLicenseContaminationIncidents) {
+			api.JSONError(w, http.StatusBadRequest, "license_contamination_incidents must be one of off, released, default_and_released")
+			return
+		}
 		if errors.Is(err, errInvalidDependencyPolicy) {
 			api.JSONError(w, http.StatusBadRequest, err.Error())
 			return
@@ -135,9 +148,10 @@ func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request)
 }
 
 var (
-	errInvalidOrgSettingsPatch = errors.New("invalid settings patch")
-	errInvalidTLPLabel         = errors.New("invalid tlp label")
-	errInvalidLoginTokens      = errors.New("invalid login tokens policy")
+	errInvalidOrgSettingsPatch              = errors.New("invalid settings patch")
+	errInvalidTLPLabel                      = errors.New("invalid tlp label")
+	errInvalidLoginTokens                   = errors.New("invalid login tokens policy")
+	errInvalidLicenseContaminationIncidents = errors.New("invalid license contamination incidents mode")
 )
 
 var orgSettingsPatchKeys = map[string]struct{}{
@@ -146,6 +160,7 @@ var orgSettingsPatchKeys = map[string]struct{}{
 	"vex_reachability_analysis":       {},
 	"default_tlp_label":               {},
 	"login_tokens":                    {},
+	"license_contamination_incidents": {},
 	"dependency_cooldown_window":      {},
 	"dependency_cooldown_enforcement": {},
 	"dependency_install_config":       {},
@@ -208,8 +223,18 @@ func mergeOrgSettingsPatch(existingRaw json.RawMessage, patch map[string]json.Ra
 	if !isValidLoginTokens(merged.LoginTokens) {
 		return OrgSettings{}, nil, errInvalidLoginTokens
 	}
+	if !isValidLicenseContaminationIncidents(merged.LicenseContaminationIncidents) {
+		return OrgSettings{}, nil, errInvalidLicenseContaminationIncidents
+	}
 	if err := validateDependencySettings(merged); err != nil {
 		return OrgSettings{}, nil, err
+	}
+	if _, ok := patch["license_contamination_incidents"]; ok {
+		normalized, err := json.Marshal(merged.LicenseContaminationIncidents)
+		if err != nil {
+			return OrgSettings{}, nil, err
+		}
+		existing["license_contamination_incidents"] = normalized
 	}
 	if _, ok := patch["login_tokens"]; ok {
 		normalized, err := json.Marshal(merged.LoginTokens)
@@ -259,7 +284,25 @@ func parseOrgSettings(raw json.RawMessage) (OrgSettings, error) {
 	}
 	settings.DefaultTLPLabel = normalizeTLPLabel(settings.DefaultTLPLabel)
 	settings.LoginTokens = normalizeLoginTokens(settings.LoginTokens)
+	settings.LicenseContaminationIncidents = normalizeLicenseContaminationIncidents(settings.LicenseContaminationIncidents)
 	return settings, nil
+}
+
+func normalizeLicenseContaminationIncidents(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return LicenseContaminationIncidentsOff
+	}
+	return value
+}
+
+func isValidLicenseContaminationIncidents(value string) bool {
+	switch value {
+	case LicenseContaminationIncidentsOff, LicenseContaminationIncidentsReleased, LicenseContaminationIncidentsDefaultAndReleased:
+		return true
+	default:
+		return false
+	}
 }
 
 // normalizeLoginTokens maps an unset policy to the default, allow. An

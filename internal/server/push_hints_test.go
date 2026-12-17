@@ -140,3 +140,77 @@ func TestPushHintProviderBackoff(t *testing.T) {
 		t.Fatal(job, err)
 	}
 }
+
+func TestCommitCompletionStatusAndSupersededHead(t *testing.T) {
+	s, repo, f := newReconciliationFixture(t)
+	ctx := t.Context()
+	org, err := s.queries.GetOrganizationByID(ctx, repo.OrgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha1 := strings.Repeat("a", 40)
+	sha2 := strings.Repeat("b", 40)
+
+	ref, err := s.queries.UpsertRef(ctx, repo.ID, "main", store.RefTypeBranch, store.UpsertRefOptions{LatestCommitSHA: &sha1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.queries.CreateSnapshot(ctx, ref.ID, sha1, store.SnapshotStatusComplete); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO dep_extraction_jobs (repo_id, ref_name, commit_sha, status) VALUES ($1, 'main', $2, 'pending')`, repo.ID, sha1); err != nil {
+		t.Fatal(err)
+	}
+
+	fetch := func(sha, refQuery string) store.CommitCompletionStatus {
+		t.Helper()
+		target := "/"
+		if refQuery != "" {
+			target = "/?ref=" + refQuery
+		}
+		r := newOrgRequest(t, f.admin, "GET", target, repo.Provider, org.Slug)
+		chi.RouteContext(r.Context()).URLParams.Add("repoID", repo.ID.String())
+		chi.RouteContext(r.Context()).URLParams.Add("commitSHA", sha)
+		r = r.WithContext(auth.WithTokenAuth(r.Context(), &auth.TokenAuth{
+			Scoped: true,
+			Scope: apitoken.Scope{
+				Org:         org.Slug,
+				Repos:       apitoken.RepoSelector{Mode: apitoken.RepoList, Slugs: []string{repo.Slug}},
+				Permissions: map[apitoken.Capability]apitoken.AccessLevel{apitoken.CapCoverage: apitoken.AccessRead},
+			},
+		}))
+		w := httptest.NewRecorder()
+		s.handleCommitCompletionStatus(w, r)
+		if w.Code != 200 {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		var got struct {
+			Data store.CommitCompletionStatus `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Data
+	}
+
+	pending := fetch(sha1, "main")
+	if pending.Complete || pending.Superseded || len(pending.Engines) != 1 || pending.Engines[0].Engine != "dependencies" || pending.Engines[0].Status != "pending" {
+		t.Fatalf("pending completion = %+v", pending)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `UPDATE dep_extraction_jobs SET status = 'complete', finished_at = now() WHERE repo_id = $1 AND commit_sha = $2`, repo.ID, sha1); err != nil {
+		t.Fatal(err)
+	}
+	done := fetch(sha1, "main")
+	if !done.Complete || done.Superseded || done.Engines[0].Status != "complete" {
+		t.Fatalf("completed completion = %+v", done)
+	}
+
+	if _, err := s.queries.UpsertRef(ctx, repo.ID, "main", store.RefTypeBranch, store.UpsertRefOptions{LatestCommitSHA: &sha2}); err != nil {
+		t.Fatal(err)
+	}
+	superseded := fetch(sha1, "main")
+	if !superseded.Superseded || superseded.Complete || superseded.LatestCommitSHA != sha2 {
+		t.Fatalf("superseded completion = %+v", superseded)
+	}
+}

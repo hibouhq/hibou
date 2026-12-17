@@ -230,7 +230,9 @@ func matchedGateConfig(cfg *repoconfig.RepoConfig, targetBranch string) *delta.G
 	if cfg == nil {
 		return nil
 	}
-	out := &delta.GateConfig{}
+	out := &delta.GateConfig{
+		LicenseProfile: strings.TrimSpace(cfg.Distribution),
+	}
 	// The dependencies section applies whatever gate matches (ADR-048 §3):
 	// the cooldown window and private namespaces are repository facts, not
 	// per-branch thresholds.

@@ -2,6 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -57,3 +61,155 @@ const wakePushScopes = `, scheduled AS (
 	ON CONFLICT(provider,scope,kind) DO UPDATE SET requested=true,next_due_at=least(j.next_due_at,now())
 	WHERE j.last_error=''
 	RETURNING j.provider)`
+
+// CommitEngineStatus reports the latest background engine job state for one commit.
+type CommitEngineStatus struct {
+	Engine     string     `json:"engine"`
+	Status     string     `json:"status"`
+	LastError  string     `json:"last_error,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// CommitCompletionStatus aggregates snapshot progress, superseded head checks,
+// and per-engine job states for a single pushed commit (ADR-065).
+type CommitCompletionStatus struct {
+	RepoID          uuid.UUID            `json:"repo_id"`
+	RefName         string               `json:"ref_name,omitempty"`
+	CommitSHA       string               `json:"commit_sha"`
+	LatestCommitSHA string               `json:"latest_commit_sha,omitempty"`
+	Superseded      bool                 `json:"superseded"`
+	SnapshotStatus  string               `json:"snapshot_status,omitempty"`
+	Complete        bool                 `json:"complete"`
+	Engines         []CommitEngineStatus `json:"engines"`
+}
+
+// GetCommitCompletionStatus summarizes per-engine completion and whether ref
+// moved past commitSHA.
+func (q *Queries) GetCommitCompletionStatus(ctx context.Context, repoID uuid.UUID, commitSHA, refName string) (CommitCompletionStatus, error) {
+	sha := strings.ToLower(strings.TrimSpace(commitSHA))
+	normalizedRef := strings.TrimSpace(refName)
+	normalizedRef = strings.TrimPrefix(normalizedRef, "refs/heads/")
+	normalizedRef = strings.TrimPrefix(normalizedRef, "refs/tags/")
+
+	out := CommitCompletionStatus{
+		RepoID:    repoID,
+		RefName:   normalizedRef,
+		CommitSHA: sha,
+		Engines:   []CommitEngineStatus{},
+	}
+
+	var latestSHA sql.NullString
+	var snapRef string
+	var snapStatus string
+	err := q.rawDB().QueryRowContext(ctx, `
+		SELECT r.name, s.status::text, r.latest_commit_sha
+		FROM snapshots s
+		JOIN refs r ON r.id = s.ref_id
+		WHERE r.repo_id = $1
+		  AND lower(s.commit_sha) = $2
+		  AND ($3 = '' OR r.name = $3)
+		ORDER BY s.created_at DESC
+		LIMIT 1`,
+		repoID, sha, normalizedRef,
+	).Scan(&snapRef, &snapStatus, &latestSHA)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return out, err
+	}
+	if err == nil {
+		out.SnapshotStatus = snapStatus
+		if out.RefName == "" {
+			out.RefName = snapRef
+		}
+		if latestSHA.Valid {
+			out.LatestCommitSHA = strings.TrimSpace(latestSHA.String)
+		}
+	} else if normalizedRef != "" {
+		err = q.rawDB().QueryRowContext(ctx, `
+			SELECT latest_commit_sha
+			FROM refs
+			WHERE repo_id = $1 AND name = $2
+			ORDER BY updated_at DESC
+			LIMIT 1`,
+			repoID, normalizedRef,
+		).Scan(&latestSHA)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return out, err
+		}
+		if latestSHA.Valid {
+			out.LatestCommitSHA = strings.TrimSpace(latestSHA.String)
+		}
+	}
+
+	out.Superseded = out.LatestCommitSHA != "" && !strings.EqualFold(out.LatestCommitSHA, sha)
+
+	type engineQuery struct {
+		name string
+		sql  string
+	}
+	engineQueries := []engineQuery{
+		{
+			name: "dependencies",
+			sql: `SELECT status, last_error, finished_at
+				FROM dep_extraction_jobs
+				WHERE repo_id = $1 AND lower(commit_sha) = $2
+				ORDER BY created_at DESC
+				LIMIT 1`,
+		},
+		{
+			name: "secrets",
+			sql: `SELECT status, last_error, finished_at
+				FROM secret_scan_jobs
+				WHERE repo_id = $1 AND lower(to_commit) = $2
+				ORDER BY created_at DESC
+				LIMIT 1`,
+		},
+		{
+			name: "fouine",
+			sql: `SELECT status, last_error, finished_at
+				FROM fouine_scan_jobs
+				WHERE repo_id = $1 AND lower(commit_sha) = $2
+				ORDER BY created_at DESC
+				LIMIT 1`,
+		},
+	}
+
+	anyRunning := false
+	anyDone := false
+	for _, eq := range engineQueries {
+		var status, lastErr string
+		var finished sql.NullTime
+		err := q.rawDB().QueryRowContext(ctx, eq.sql, repoID, sha).Scan(&status, &lastErr, &finished)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		entry := CommitEngineStatus{
+			Engine:    eq.name,
+			Status:    status,
+			LastError: lastErr,
+		}
+		if finished.Valid {
+			t := finished.Time.UTC()
+			entry.FinishedAt = &t
+		}
+		out.Engines = append(out.Engines, entry)
+		switch status {
+		case "pending", "processing":
+			anyRunning = true
+		case "complete", "failed":
+			anyDone = true
+		}
+	}
+
+	if !out.Superseded && !anyRunning {
+		switch out.SnapshotStatus {
+		case "complete", "active", "archived":
+			out.Complete = true
+		default:
+			out.Complete = anyDone
+		}
+	}
+	return out, nil
+}

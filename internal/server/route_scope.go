@@ -83,7 +83,8 @@ const (
 var routeScopes = map[string]routeScope{
 	"GET /api/v1/users/me": selfRoute(),
 	// UUID route. The handler checks both capability and resolved resource scope.
-	"POST /api/v1/repos/{repoID}/push-hints": anyGrantRoute(),
+	"POST /api/v1/repos/{repoID}/push-hints":                    anyGrantRoute(),
+	"GET /api/v1/repos/{repoID}/commits/{commitSHA}/completion": anyGrantRoute(),
 	// ADR-037 catalog lookup: reference data any authenticated caller needs
 	// to render CWE titles, so no capability gates it.
 	"GET /api/v1/cwe":      selfRoute(),

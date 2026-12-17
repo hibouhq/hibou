@@ -1,8 +1,10 @@
 package lsp
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -17,8 +19,47 @@ import (
 type PushOptions struct {
 	Remote         string
 	Update         pushhint.Update
+	Updates        []pushhint.Update
+	Source         string
 	ExplicitTarget bool
 	Wait           bool
+}
+
+// ParsePrePushUpdates reads standard Git pre-push hook stdin lines
+// (`<local-ref> <local-oid> <remote-ref> <remote-oid>`) into bounded updates.
+func ParsePrePushUpdates(r io.Reader) ([]pushhint.Update, error) {
+	scanner := bufio.NewScanner(r)
+	var updates []pushhint.Update
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 4 {
+			return nil, errors.New("expected 4 fields per pre-push line")
+		}
+		to := fields[1]
+		if strings.Trim(to, "0") == "" {
+			to = ""
+		}
+		from := fields[3]
+		if strings.Trim(from, "0") == "" {
+			from = ""
+		}
+		u := pushhint.Update{Ref: fields[2], From: from, To: to}
+		if !u.Valid() {
+			continue
+		}
+		updates = append(updates, u)
+		if len(updates) >= 8 {
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return updates, nil
 }
 
 // Refuse ambiguous destinations, including a separate push URL pointing
@@ -68,6 +109,15 @@ func NotifyPush(ctx context.Context, o PushOptions) (pushhint.Response, error) {
 		return zero, err
 	}
 	client := apiClient{server: login.Server, token: login.Token, http: login.HTTPClient, agent: "hibou-notify-push"}
+	source := strings.ToLower(strings.TrimSpace(o.Source))
+	if source == "" {
+		source = "cli"
+	}
+	switch source {
+	case "cli", "hook":
+	default:
+		return zero, errors.New("invalid push hint source (expected cli or hook)")
+	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return zero, err
@@ -77,44 +127,57 @@ func NotifyPush(ctx context.Context, o PushOptions) (pushhint.Response, error) {
 	if err != nil {
 		return zero, err
 	}
-	u := o.Update
-	if u.Ref == "" {
-		branch := g.branch(ctx)
-		u.Ref = "refs/heads/" + branch
-		if upstream, e := g.output(ctx, "for-each-ref", "--format=%(upstream:remotename)%09%(upstream:remoteref)", "refs/heads/"+branch); e == nil {
-			if name, ref, ok := strings.Cut(upstream, "\t"); ok && name == o.Remote {
-				u.Ref = ref
+	updates := append([]pushhint.Update(nil), o.Updates...)
+	if len(updates) > 0 {
+		if len(updates) > 8 {
+			updates = updates[:8]
+		}
+		for _, item := range updates {
+			if !item.Valid() {
+				return zero, errors.New("invalid ref or commit ID")
 			}
 		}
-	}
-	if !u.Valid() {
-		return zero, errors.New("invalid ref or commit ID")
-	}
-	if !o.ExplicitTarget || o.Wait {
-		if !strings.HasPrefix(u.Ref, "refs/heads/") || o.Wait && (!o.ExplicitTarget || strings.Trim(u.To, "0") == "") {
-			return zero, errors.New("specify --to for tags and a nonzero branch target for --wait-remote-ref")
-		}
-		tracking := "refs/remotes/" + o.Remote + "/" + strings.TrimPrefix(u.Ref, "refs/heads/")
-		wait, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		for {
-			sha, e := g.output(wait, "rev-parse", "--verify", "--end-of-options", tracking)
-			if e == nil && (!o.Wait || u.To == sha) {
-				u.To = sha
-				break
-			}
-			if !o.Wait {
-				return zero, errors.New("missing remote-tracking branch, specify --ref and --to")
-			}
-			select {
-			case <-wait.Done():
-				return zero, wait.Err()
-			case <-time.After(300 * time.Millisecond):
+	} else {
+		u := o.Update
+		if u.Ref == "" {
+			branch := g.branch(ctx)
+			u.Ref = "refs/heads/" + branch
+			if upstream, e := g.output(ctx, "for-each-ref", "--format=%(upstream:remotename)%09%(upstream:remoteref)", "refs/heads/"+branch); e == nil {
+				if name, ref, ok := strings.Cut(upstream, "\t"); ok && name == o.Remote {
+					u.Ref = ref
+				}
 			}
 		}
-	}
-	if !u.Valid() {
-		return zero, errors.New("invalid remote-tracking commit")
+		if !u.Valid() {
+			return zero, errors.New("invalid ref or commit ID")
+		}
+		if !o.ExplicitTarget || o.Wait {
+			if !strings.HasPrefix(u.Ref, "refs/heads/") || o.Wait && (!o.ExplicitTarget || strings.Trim(u.To, "0") == "") {
+				return zero, errors.New("specify --to for tags and a nonzero branch target for --wait-remote-ref")
+			}
+			tracking := "refs/remotes/" + o.Remote + "/" + strings.TrimPrefix(u.Ref, "refs/heads/")
+			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			for {
+				sha, e := g.output(wait, "rev-parse", "--verify", "--end-of-options", tracking)
+				if e == nil && (!o.Wait || u.To == sha) {
+					u.To = sha
+					break
+				}
+				if !o.Wait {
+					return zero, errors.New("missing remote-tracking branch, specify --ref and --to")
+				}
+				select {
+				case <-wait.Done():
+					return zero, wait.Err()
+				case <-time.After(300 * time.Millisecond):
+				}
+			}
+		}
+		if !u.Valid() {
+			return zero, errors.New("invalid remote-tracking commit")
+		}
+		updates = []pushhint.Update{u}
 	}
 	for _, ref := range remoteCandidates(dest, "") {
 		info, e := client.repo(ctx, ref)
@@ -125,7 +188,7 @@ func NotifyPush(ctx context.Context, o PushOptions) (pushhint.Response, error) {
 			return zero, e
 		}
 		if bound, e := parseRemote(info.HTMLURL); e == nil && bound == dest {
-			return client.sendHint(ctx, info, dest, pushhint.Request{Source: "cli", Updates: []pushhint.Update{u}})
+			return client.sendHint(ctx, info, dest, pushhint.Request{Source: source, Updates: updates})
 		}
 	}
 	return zero, errors.New("no matching accessible Hibou repository for this remote")

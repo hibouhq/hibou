@@ -65,7 +65,7 @@ func TestGateReportDisclosure(t *testing.T) {
 	live := true
 	line := int32(1)
 	name := "config.env"
-	g := &delta.GateResult{Configured: true, Reasons: []string{"rejected by policy"}, LicenseSummary: &delta.LicenseSummary{Evaluated: true, Violations: 27}, Dependencies: &delta.DependencyDelta{Evaluated: true, Added: 1, Changes: []delta.DependencyChange{{Change: "added", Name: "@scope/tool", Exempt: "private rationale", Warnings: []string{"deprecated: private vendor prose"}}}}}
+	g := &delta.GateResult{Configured: true, Reasons: []string{"rejected by policy"}, LicenseSummary: &delta.LicenseSummary{Evaluated: true, Issues: 27}, Dependencies: &delta.DependencyDelta{Evaluated: true, Added: 1, Changes: []delta.DependencyChange{{Change: "added", Name: "@scope/tool", Exempt: "private rationale", Warnings: []string{"deprecated: private vendor prose"}}}}}
 	d := &delta.DeltaResult{New: []store.Vulnerability{
 		{Type: "secret", Verified: &live, Title: "private value", FilePath: &name, StartLine: &line},
 		{Type: "sast"}, {Type: "dependency"},
@@ -369,5 +369,60 @@ func TestGateReportCommitEvidence(t *testing.T) {
 		if got := provenanceLine(a); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
 		}
+	}
+}
+
+func TestGateReportLicenseProfileRelicensingAndPreExistingContamination(t *testing.T) {
+	summary := &delta.LicenseSummary{
+		Evaluated:   true,
+		DeltaScoped: true,
+		Issues:      1,
+		Profile:     "proprietary-distributed",
+		PreExistingContaminations: []delta.ProductContaminationNotice{
+			{ProductID: "core-api", Distribution: "proprietary-distributed", Count: 2},
+			{ProductID: "cli", Distribution: "oss-permissive", Count: 1},
+		},
+	}
+	summary.RecordRelicense("pkg:npm/widget@2.0.0", "2.0.0", "Apache-2.0", "BUSL-1.1")
+
+	g := &delta.GateResult{
+		Configured: true,
+		Breaches:   delta.GateBreaches{Licenses: true},
+		Reasons:    []string{"widget@2.0.0 introduces denied license BUSL-1.1"},
+		Dependencies: &delta.DependencyDelta{
+			Evaluated: true,
+			Updated:   1,
+			Changes: []delta.DependencyChange{{
+				Change:          delta.DependencyUpdated,
+				Name:            "widget",
+				Purl:            "pkg:npm/widget@2.0.0",
+				Version:         "2.0.0",
+				PreviousVersion: "1.0.0",
+			}},
+		},
+		LicenseSummary: summary,
+	}
+
+	body := gateForgeStatus(g, &delta.DeltaResult{}, enforcementBlocking, reportScope{}).summary
+	for _, want := range []string{
+		"**Licenses (proprietary-distributed)**",
+		"Pre-existing license contamination on default branch",
+		"`core-api` (proprietary-distributed · 2 contaminated), `cli` (oss-permissive · 1 contaminated).",
+		"license changed `Apache-2.0 → BUSL-1.1`",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in:\n%s", want, body)
+		}
+	}
+
+	// Default rendering without Profile or PreExistingContaminations preserves **Licenses**.
+	plain := &delta.GateResult{
+		Configured:     true,
+		Breaches:       delta.GateBreaches{Licenses: true},
+		LicenseSummary: &delta.LicenseSummary{Evaluated: true, DeltaScoped: true, Issues: 1},
+	}
+	plainBody := gateForgeStatus(plain, &delta.DeltaResult{}, enforcementBlocking, reportScope{}).summary
+	if !strings.Contains(plainBody, "| **Licenses** |") || strings.Contains(plainBody, "Pre-existing license contamination") {
+		t.Fatalf("unexpected plain license rendering:\n%s", plainBody)
 	}
 }

@@ -355,6 +355,46 @@
         </div>
       </section>
 
+      <section class="rounded-lg border border-surface-border bg-surface-raised p-4">
+        <h2 class="text-sm font-semibold text-gray-100">
+          Compliance incidents
+        </h2>
+        <p class="mt-1 text-xs text-gray-400">
+          Automatically open <code class="text-gray-300">Policy breach</code> compliance incidents when unwaived incompatible licenses appear under a repository's distribution profile. Off by default so onboarding existing repositories never creates ticket noise.
+        </p>
+
+        <div class="mt-3 grid gap-2 sm:grid-cols-3">
+          <button
+            v-for="option in INCIDENT_MODE_OPTIONS"
+            :key="option.value"
+            type="button"
+            :disabled="!isOrgAdmin || savingIncidentMode"
+            class="flex flex-col rounded-md border p-3 text-left transition disabled:cursor-default disabled:opacity-75"
+            :class="incidentMode === option.value
+              ? 'border-accent bg-accent/10 text-white'
+              : 'border-surface-border bg-surface-overlay text-gray-300 hover:border-accent/40'"
+            @click="setIncidentMode(option.value)"
+          >
+            <span class="flex items-center justify-between gap-2 text-xs font-semibold">
+              <span>{{ option.label }}</span>
+              <span
+                v-if="option.badge"
+                class="rounded-full border border-surface-border px-1.5 py-0.5 text-[10px] font-normal text-gray-400"
+              >{{ option.badge }}</span>
+            </span>
+            <span class="mt-1 text-[11px] leading-snug text-gray-400">{{ option.description }}</span>
+          </button>
+        </div>
+
+        <p
+          v-if="incidentModeError"
+          class="mt-2 text-xs text-danger"
+          role="alert"
+        >
+          {{ incidentModeError }}
+        </p>
+      </section>
+
       <section v-if="isOrgAdmin && configured">
         <h2 class="border-b border-danger/30 pb-2 text-base font-semibold text-danger">
           Danger zone
@@ -548,13 +588,66 @@ async function checkOverrides() {
   }
 }
 
+const savingIncidentMode = ref(false)
+const incidentModeError = ref('')
+type IncidentMode = 'off' | 'released' | 'default_and_released'
+const incidentMode = ref<IncidentMode>('off')
+
+const INCIDENT_MODE_OPTIONS: { value: IncidentMode; label: string; badge?: string; description: string }[] = [
+  {
+    value: 'off',
+    label: 'Off',
+    badge: 'Default',
+    description: 'Visible in dashboards, Releases, and PR checks without opening incident tickets.',
+  },
+  {
+    value: 'released',
+    label: 'On Shipped Releases',
+    badge: 'Recommended',
+    description: 'Opens a Policy breach incident when a derived release ships an unwaived incompatible dependency.',
+  },
+  {
+    value: 'default_and_released',
+    label: 'Default Branch & Releases',
+    description: 'Opens a Policy breach incident as soon as contamination lands on the default branch or any release.',
+  },
+]
+
+function normalizeIncidentMode(value?: string): IncidentMode {
+  if (value === 'released' || value === 'default_and_released') {
+    return value
+  }
+  return 'off'
+}
+
+async function setIncidentMode(next: IncidentMode) {
+  if (!isOrgAdmin.value || savingIncidentMode.value || incidentMode.value === next) {
+    return
+  }
+  savingIncidentMode.value = true
+  incidentModeError.value = ''
+  try {
+    const res = await api.updateOrgSettings(provider, slug, { license_contamination_incidents: next })
+    incidentMode.value = normalizeIncidentMode(res.data.license_contamination_incidents)
+    pushToast({ title: 'Compliance incident setting saved', tone: 'success' })
+  } catch (error) {
+    incidentModeError.value = error instanceof Error ? error.message : 'Failed to update compliance incident setting'
+  } finally {
+    savingIncidentMode.value = false
+  }
+}
+
 async function load() {
   loading.value = true
   loadError.value = ''
   try {
     // Policy only — the repository fan-out is a separate, explicit action.
-    const res = await api.getOrgLicensePolicy(provider, slug)
-    applyPolicy(res.data)
+    const [policyRes, settingsRes] = await Promise.all([
+      api.getOrgLicensePolicy(provider, slug),
+      api.getOrgSettings(provider, slug).catch(() => null),
+    ])
+    applyPolicy(policyRes.data)
+    incidentMode.value = normalizeIncidentMode(settingsRes?.data?.license_contamination_incidents)
     loaded.value = true
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : 'Failed to load the license policy'

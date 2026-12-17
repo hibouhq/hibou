@@ -214,6 +214,19 @@ func (w *workspace) reportPushes(ctx context.Context, root *os.Root, before, aft
 			batch[remoteName] = append(batch[remoteName], u)
 		}
 	}
+	for name, oldSHA := range before {
+		if _, exists := after[name]; exists || oldSHA == "" {
+			continue
+		}
+		remoteName, branchName, ok := strings.Cut(name, "/")
+		if !ok || strings.ContainsAny(name, "\\:") || !fs.ValidPath(name) {
+			continue
+		}
+		u := pushhint.Update{Ref: "refs/heads/" + branchName, From: oldSHA, To: ""}
+		if u.Valid() {
+			batch[remoteName] = append(batch[remoteName], u)
+		}
+	}
 	// The wake is repository-wide. One bounded notification covers the
 	// whole batch, even when a push updates more than eight branches.
 	for name, updates := range batch {
@@ -252,7 +265,7 @@ func (w *workspace) awaitPushedSnapshot(ctx context.Context, u pushhint.Update) 
 		case <-time.After(delay + time.Duration(rand.IntN(500))*time.Millisecond):
 		}
 		w.mu.Lock()
-		ref, snap := w.repo, w.snapshot
+		ref, info, snap := w.repo, w.repoInfo, w.snapshot
 		w.mu.Unlock()
 		if ref == nil || snap != nil && snap.Commit == u.To {
 			return
@@ -264,6 +277,28 @@ func (w *workspace) awaitPushedSnapshot(ctx context.Context, u pushhint.Update) 
 		client, err := w.s.api()
 		if err != nil || client.token == "" {
 			return
+		}
+		if info.ID != "" {
+			var comp struct {
+				Superseded bool `json:"superseded"`
+				Complete   bool `json:"complete"`
+			}
+			compErr := client.get(ctx, "/repos/"+url.PathEscape(info.ID)+"/commits/"+url.PathEscape(head)+"/completion", url.Values{"ref": {branch}}, &comp)
+			if compErr == nil {
+				if comp.Superseded {
+					return
+				}
+				if comp.Complete {
+					if ctx.Err() == nil {
+						w.s.refreshWorkspace(ctx, w, true)
+					}
+					return
+				}
+				continue
+			}
+			if !isStatus(compErr, 404) {
+				return
+			}
 		}
 		var rows []apiSnapshot
 		err = client.get(ctx, repoPath(*ref)+"/snapshots", url.Values{"ref": {branch}, "per_page": {"1"}}, &rows)

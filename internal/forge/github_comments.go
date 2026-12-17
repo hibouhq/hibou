@@ -11,9 +11,9 @@ import (
 )
 
 // SupportsPRComments reports whether this provider can maintain a sticky PR
-// comment. Requires an App installation token, same as check runs.
+// comment via an App installation token or explicit server token.
 func (g *GitHub) SupportsPRComments() bool {
-	return g.isAppMode()
+	return g.isAppMode() || g.serverToken != ""
 }
 
 // UpsertPRComment creates or edits Hibou's sticky comment on the PR. GitHub's
@@ -50,9 +50,38 @@ func (g *GitHub) UpsertPRComment(ctx context.Context, owner, repo string, prNumb
 }
 
 func (g *GitHub) findMarkedComment(ctx context.Context, owner, repo string, prNumber int, marker string) (*markedComment, error) {
-	token, err := g.scopedInstallationToken(ctx, owner, TokenScope{Repo: repo, Permissions: map[string]string{"pull_requests": "read"}})
-	if err != nil {
-		return nil, err
+	var (
+		token    string
+		authorID int64
+		authorFn func(markedComment) int64
+		err      error
+	)
+	if g.isAppMode() {
+		token, err = g.scopedInstallationToken(ctx, owner, TokenScope{Repo: repo, Permissions: map[string]string{"pull_requests": "read"}})
+		if err != nil {
+			return nil, err
+		}
+		authorID = g.appID
+		authorFn = func(c markedComment) int64 { return c.App.ID }
+	} else {
+		if g.serverToken == "" {
+			return nil, errors.New("PR comments require GitHub App credentials or an explicit server token")
+		}
+		token = g.serverToken
+		selfReq, err := g.newRequest(ctx, http.MethodGet, "/user", nil)
+		if err != nil {
+			return nil, err
+		}
+		selfReq.Header.Set("Authorization", githubBearerPrefix+token)
+		var self commentIdentity
+		if err := g.do(selfReq, &self); err != nil {
+			return nil, err
+		}
+		if self.ID <= 0 {
+			return nil, errors.New("missing comment author identity")
+		}
+		authorID = self.ID
+		authorFn = func(c markedComment) int64 { return c.User.ID }
 	}
 	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=100", url.PathEscape(owner), url.PathEscape(repo), prNumber)
 	for page := 0; path != ""; page++ {
@@ -69,7 +98,7 @@ func (g *GitHub) findMarkedComment(ctx context.Context, owner, repo string, prNu
 		if err != nil {
 			return nil, err
 		}
-		found := commentWithMarker(comments, marker, g.appID, func(c markedComment) int64 { return c.App.ID })
+		found := commentWithMarker(comments, marker, authorID, authorFn)
 		path = nextPagePath(resp)
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -13,6 +15,8 @@ import (
 	"github.com/hibouhq/hibou/internal/auth"
 	"github.com/hibouhq/hibou/internal/pushhint"
 )
+
+var pushHintCommitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$`)
 
 func decodePushHint(r io.Reader) bool {
 	// Distinguish an explicit deletion ("") from a missing or null target.
@@ -42,6 +46,54 @@ func decodePushHint(r io.Reader) bool {
 	return true
 }
 
+func (s *Server) authorizePushRepoByID(w http.ResponseWriter, r *http.Request) (uuid.UUID, string, bool) {
+	ctx := r.Context()
+	if !s.hasPrincipal(r) {
+		api.JSONError(w, http.StatusUnauthorized, "authentication required")
+		return uuid.Nil, "", false
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "repoID"))
+	if err != nil {
+		api.JSONError(w, http.StatusBadRequest, "invalid repository id")
+		return uuid.Nil, "", false
+	}
+	repo, err := s.queries.GetRepositoryByID(ctx, id)
+	if err != nil {
+		api.JSONError(w, http.StatusInternalServerError, "failed to load repository")
+		return uuid.Nil, "", false
+	}
+	if repo == nil {
+		api.JSONError(w, http.StatusNotFound, "repository not found")
+		return uuid.Nil, "", false
+	}
+	role, err := s.principalOrgRole(r, repo.OrgID)
+	if err != nil || role == "" {
+		api.JSONError(w, http.StatusNotFound, "repository not found")
+		return uuid.Nil, "", false
+	}
+	// This route only resolves repo access and forge state. It grants no write to the repo.
+	access, err := s.principalRepoAccess(r, repo.OrgID, role)
+	if err != nil {
+		api.JSONError(w, http.StatusInternalServerError, "failed to load repository access")
+		return uuid.Nil, "", false
+	}
+	if !access.allows(id) {
+		api.JSONError(w, http.StatusNotFound, "repository not found")
+		return uuid.Nil, "", false
+	}
+	org, err := s.queries.GetOrganizationByID(ctx, repo.OrgID)
+	if err != nil || org == nil {
+		api.JSONError(w, http.StatusInternalServerError, "failed to load organization")
+		return uuid.Nil, "", false
+	}
+	if auth.RequireCapability(ctx, apitoken.CapCoverage, apitoken.AccessRead, org.Slug, repo.Slug) != nil &&
+		auth.RequireCapability(ctx, apitoken.CapSecrets, apitoken.AccessRead, org.Slug, repo.Slug) != nil {
+		api.JSONError(w, http.StatusForbidden, "repository coverage or secrets read access required")
+		return uuid.Nil, "", false
+	}
+	return id, repo.Provider, true
+}
+
 func (s *Server) handlePushHints(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if !s.hasPrincipal(r) {
@@ -53,41 +105,11 @@ func (s *Server) handlePushHints(w http.ResponseWriter, r *http.Request) {
 		api.JSONError(w, http.StatusBadRequest, "invalid push hint")
 		return
 	}
-	repo, err := s.queries.GetRepositoryByID(ctx, id)
-	if err != nil {
-		api.JSONError(w, http.StatusInternalServerError, "failed to load repository")
+	_, provider, ok := s.authorizePushRepoByID(w, r)
+	if !ok {
 		return
 	}
-	if repo == nil {
-		api.JSONError(w, http.StatusNotFound, "repository not found")
-		return
-	}
-	role, err := s.principalOrgRole(r, repo.OrgID)
-	if err != nil || role == "" {
-		api.JSONError(w, http.StatusNotFound, "repository not found")
-		return
-	}
-	// This POST requests a read of forge state. It grants no write to the repo.
-	access, err := s.principalRepoAccess(r, repo.OrgID, role)
-	if err != nil {
-		api.JSONError(w, http.StatusInternalServerError, "failed to load repository access")
-		return
-	}
-	if !access.allows(id) {
-		api.JSONError(w, http.StatusNotFound, "repository not found")
-		return
-	}
-	org, err := s.queries.GetOrganizationByID(ctx, repo.OrgID)
-	if err != nil || org == nil {
-		api.JSONError(w, http.StatusInternalServerError, "failed to load organization")
-		return
-	}
-	if auth.RequireCapability(ctx, apitoken.CapCoverage, apitoken.AccessRead, org.Slug, repo.Slug) != nil &&
-		auth.RequireCapability(ctx, apitoken.CapSecrets, apitoken.AccessRead, org.Slug, repo.Slug) != nil {
-		api.JSONError(w, http.StatusForbidden, "repository coverage or secrets read access required")
-		return
-	}
-	cfg := s.forgeEventConfig(repo.Provider)
+	cfg := s.forgeEventConfig(provider)
 	result := pushhint.Response{DeliveryMode: cfg.DeliveryMode(), CooldownSeconds: 10}
 	if cfg.PollingEnabled() {
 		result.Woken, err = s.queries.RequestPushWake(ctx, id)
@@ -98,4 +120,23 @@ func (s *Server) handlePushHints(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	api.JSON(w, http.StatusAccepted, result)
+}
+
+func (s *Server) handleCommitCompletionStatus(w http.ResponseWriter, r *http.Request) {
+	repoID, _, ok := s.authorizePushRepoByID(w, r)
+	if !ok {
+		return
+	}
+	sha := strings.TrimSpace(chi.URLParam(r, "commitSHA"))
+	if !pushHintCommitPattern.MatchString(sha) {
+		api.JSONError(w, http.StatusBadRequest, "invalid commit sha")
+		return
+	}
+	status, err := s.queries.GetCommitCompletionStatus(r.Context(), repoID, sha, r.URL.Query().Get("ref"))
+	if err != nil {
+		s.log.Error().Err(err).Msg("load commit completion status")
+		api.JSONError(w, http.StatusInternalServerError, "failed to load commit completion status")
+		return
+	}
+	api.JSON(w, http.StatusOK, status)
 }

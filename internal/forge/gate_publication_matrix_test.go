@@ -27,9 +27,9 @@ type publicationRecorder struct {
 func publicationProvider(kind string, client *http.Client) Provider {
 	switch kind {
 	case "github":
-		return NewGitHub("fixture", "", "", WithHTTPClient(client))
+		return NewGitHub("fixture", "", "", WithHTTPClient(client), WithServerToken("fixture-token"))
 	case "gitlab":
-		p := NewGitLab("https://gitlab.example.org", "fixture", "", "")
+		p := NewGitLab("https://gitlab.example.org", "fixture", "", "", WithGitLabToken("fixture-token"))
 		p.httpClient = client
 		return p
 	default:
@@ -37,7 +37,7 @@ func publicationProvider(kind string, client *http.Client) Provider {
 		if kind == "codeberg" {
 			host = "https://codeberg.org"
 		}
-		p := NewForgejo(host, "fixture", "", "", "")
+		p := NewForgejo(host, "fixture", "", "", "fixture-token")
 		p.httpClient = client
 		return p
 	}
@@ -56,6 +56,9 @@ func (rec *publicationRecorder) RoundTrip(r *http.Request) (*http.Response, erro
 	switch kind {
 	case "github":
 		path = "/repos/acme/" + g.name
+		self = "/user"
+		comments = path + "/issues/42/comments"
+		update = path + "/issues/comments/71"
 	case "gitlab":
 		path = "/api/v4/projects/acme%2F" + g.name
 		self = "/api/v4/user"
@@ -90,18 +93,23 @@ func (rec *publicationRecorder) RoundTrip(r *http.Request) (*http.Response, erro
 		rec.writes++
 		return response(201, "{}")
 	}
-	if kind == "github" {
-		t.Fatalf("unexpected GitHub OAuth request %s", r.URL)
-	}
 	switch {
 	case uri == self && r.Method == http.MethodGet:
 		return response(200, `{"id":7}`)
 	case uri == comments && r.Method == http.MethodGet:
-		switch r.URL.Query().Get("page") {
+		page := r.URL.Query().Get("page")
+		if kind == "github" && page == "" {
+			page = "1"
+		}
+		switch page {
 		case "1":
 			// A different author copied the marker. Only the next page can
 			// establish ownership, even if the body on page one matches.
-			return response(200, fmt.Sprintf(`[{"id":51,"%s":{"id":9},"body":%q}]`, author, gateCommentMarker+"\nready"))
+			resp, err := response(200, fmt.Sprintf(`[{"id":51,"%s":{"id":9},"body":%q}]`, author, gateCommentMarker+"\nready"))
+			if kind == "github" {
+				resp.Header.Set("Link", fmt.Sprintf(`<https://api.github.com%s?page=2>; rel="next"`, comments))
+			}
+			return resp, err
 		case "2":
 			if rec.owned == "" {
 				return response(200, "[]")
@@ -159,36 +167,34 @@ func TestGatePublicationMatrix(t *testing.T) {
 			if rec.calls != before || rec.writes != 1 {
 				t.Fatalf("repeat contacted forge %d -> %d, statuses %d", before, rec.calls, rec.writes)
 			}
-			if kind != "github" {
-				assertReceipt := func(want string) {
-					t.Helper()
-					var id string
-					if err := f.db.QueryRow("SELECT external_id FROM forge_gate_publications WHERE repo_id=$1 AND surface='comment' AND destination='42' AND acknowledged_at IS NOT NULL", g.repo.ID).Scan(&id); err != nil || id != want {
-						t.Fatalf("receipt id=%q err=%v", id, err)
-					}
+			assertReceipt := func(want string) {
+				t.Helper()
+				var id string
+				if err := f.db.QueryRow("SELECT external_id FROM forge_gate_publications WHERE repo_id=$1 AND surface='comment' AND destination='42' AND acknowledged_at IS NOT NULL", g.repo.ID).Scan(&id); err != nil || id != want {
+					t.Fatalf("receipt id=%q err=%v", id, err)
 				}
-				assertReceipt("71")
-				if rec.creates != 1 || rec.owned != gateCommentMarker+"\nready" {
-					t.Fatalf("initial comment %q creates=%d", rec.owned, rec.creates)
-				}
-				status.summary = "updated"
-				mustPublish()
-				if rec.edits != 1 || rec.owned != gateCommentMarker+"\nupdated" || rec.writes != 1 {
-					t.Fatalf("comment-only edit %q edits=%d statuses=%d", rec.owned, rec.edits, rec.writes)
-				}
-				f.exec("UPDATE forge_gate_publications SET acknowledged_at=now()-interval '7 hours' WHERE repo_id=$1 AND surface='comment'", g.repo.ID)
-				rec.owned = ""
-				rec.dropResponse = true
-				if err := publish(); err == nil {
-					t.Fatal("lost create response was acknowledged")
-				}
-				rec.dropResponse = false
-				mustPublish()
-				if rec.creates != 2 || rec.edits != 1 || rec.writes != 1 {
-					t.Fatalf("recovery created=%d edited=%d statuses=%d", rec.creates, rec.edits, rec.writes)
-				}
-				assertReceipt("72")
 			}
+			assertReceipt("71")
+			if rec.creates != 1 || rec.owned != gateCommentMarker+"\nready" {
+				t.Fatalf("initial comment %q creates=%d", rec.owned, rec.creates)
+			}
+			status.summary = "updated"
+			mustPublish()
+			if rec.edits != 1 || rec.owned != gateCommentMarker+"\nupdated" || rec.writes != 1 {
+				t.Fatalf("comment-only edit %q edits=%d statuses=%d", rec.owned, rec.edits, rec.writes)
+			}
+			f.exec("UPDATE forge_gate_publications SET acknowledged_at=now()-interval '7 hours' WHERE repo_id=$1 AND surface='comment'", g.repo.ID)
+			rec.owned = ""
+			rec.dropResponse = true
+			if err := publish(); err == nil {
+				t.Fatal("lost create response was acknowledged")
+			}
+			rec.dropResponse = false
+			mustPublish()
+			if rec.creates != 2 || rec.edits != 1 || rec.writes != 1 {
+				t.Fatalf("recovery created=%d edited=%d statuses=%d", rec.creates, rec.edits, rec.writes)
+			}
+			assertReceipt("72")
 			// The first throttled surface must pause the other one and all replicas.
 			rec.throttle = true
 			before = rec.calls

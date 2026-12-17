@@ -7,9 +7,9 @@ import (
 )
 
 // SupportsPRComments reports whether this provider can maintain a sticky MR
-// comment. GitLab exposes merge-request notes on the same API as commit status.
+// comment. Requires an explicit GitLab server write token, same as commit status.
 func (g *GitLab) SupportsPRComments() bool {
-	return true
+	return g.token != ""
 }
 
 // UpsertPRComment creates or edits Hibou's sticky note on the merge request.

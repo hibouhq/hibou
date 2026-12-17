@@ -8,9 +8,9 @@ import (
 )
 
 // SupportsPRComments reports whether this provider can maintain a sticky PR
-// comment. Forgejo/Gitea expose issue comments on the same API as commit status.
+// comment. Requires an explicit Forgejo server token, same as commit status.
 func (f *Forgejo) SupportsPRComments() bool {
-	return true
+	return f.token != ""
 }
 
 // UpsertPRComment creates or edits Hibou's sticky comment on the PR.

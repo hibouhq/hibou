@@ -611,6 +611,7 @@ func (s *Server) reuseExtractedInventory(ctx context.Context, repo *store.Reposi
 	s.reconcileLicenseFindingsForSnapshot(ctx, snapshot.ID)
 	s.reconcileReleasesForSnapshot(ctx, snapshot.ID)
 	s.refreshScanCoverageForSnapshot(ctx, snapshot.ID)
+	s.queueIncidentSweep(repo.ID)
 	s.log.Info().Str("repo", repo.Slug).Str("commit", shortSHA(commit)).Str("reused_from", prior.SnapshotID.String()).Int("components", copied).Msg("dependency inventory reused by digest")
 	return nil
 }
@@ -1077,6 +1078,7 @@ func (s *Server) ingestExtractedInventory(ctx context.Context, snapshot *store.S
 	s.reconcileLicenseFindingsForSnapshot(ctx, snapshot.ID)
 	s.reconcileReleasesForSnapshot(ctx, snapshot.ID)
 	s.refreshScanCoverageForSnapshot(ctx, snapshot.ID)
+	s.queueIncidentSweepForSnapshot(ctx, snapshot)
 	return nil
 }
 
@@ -1120,7 +1122,17 @@ func (s *Server) ingestInventoryNow(ctx context.Context, snapshot *store.Snapsho
 	s.reconcileLicenseFindingsForSnapshot(ctx, snapshot.ID)
 	s.reconcileReleasesForSnapshot(ctx, snapshot.ID)
 	s.refreshScanCoverageForSnapshot(ctx, snapshot.ID)
+	s.queueIncidentSweepForSnapshot(ctx, snapshot)
 	return nil
+}
+
+func (s *Server) queueIncidentSweepForSnapshot(ctx context.Context, snapshot *store.Snapshot) {
+	if s == nil || s.queries == nil || snapshot == nil {
+		return
+	}
+	if ref, err := s.queries.GetRefByID(ctx, snapshot.RefID); err == nil && ref != nil {
+		s.queueIncidentSweep(ref.RepoID)
+	}
 }
 
 // maybeEnqueuePRDepExtraction inventories every observed PR head. Even when

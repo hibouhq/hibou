@@ -699,7 +699,7 @@ func (a *GatePublisher) evaluateAndPublish(ctx context.Context, annotation *gate
 	if !ok {
 		return
 	}
-	if l := gateResult.LicenseSummary; a.licensePending != nil && l != nil && len(l.Missing) > 0 && len(l.Missing) == l.Violations && len(gateResult.Reasons) == l.ReasonCount && a.licensePending(ctx, annotation.snapshot.ID, l.Missing) {
+	if l := gateResult.LicenseSummary; a.licensePending != nil && l != nil && len(l.Missing) > 0 && len(l.Missing) == l.Issues && len(gateResult.Reasons) == l.ReasonCount && a.licensePending(ctx, annotation.snapshot.ID, l.Missing) {
 		status := gatePendingStatus()
 		status.title = "Quality gate in progress · license evidence"
 		status.description = "Waiting for package license evidence"
@@ -1388,6 +1388,11 @@ func (a *GatePublisher) pushGateToForge(ctx context.Context, annotation *gateCon
 			externalID = id
 		}
 	} else {
+		if cap, ok := annotation.provider.(CommitStatusCapability); ok && !cap.SupportsCommitStatuses() {
+			syncErr = errors.New("forge provider has no server write identity for commit status publication")
+			a.log.Warn().Err(syncErr).Str("repo_id", annotation.repo.ID.String()).Str("provider", annotation.repo.Provider).Msg("skipping commit status without server write identity")
+			return targetURL, externalID, syncErr
+		}
 		payload := CommitStatus{
 			State:       status.state,
 			Context:     securityStatusContext,

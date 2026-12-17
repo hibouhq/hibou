@@ -203,7 +203,13 @@ func (g *GitHub) CloneToken(ctx context.Context, owner, repo string) (string, er
 // reads its answer ("file not found", "not a member") would act on what it
 // was never allowed to see. Outside App mode the request stays as it is.
 func (g *GitHub) authorizeForOwner(ctx context.Context, request *http.Request, owner string) error {
-	if !g.isAppMode() || request == nil {
+	if request == nil {
+		return nil
+	}
+	if !g.isAppMode() {
+		if g.serverToken != "" {
+			request.Header.Set("Authorization", githubBearerPrefix+g.serverToken)
+		}
 		return nil
 	}
 	token, err := g.scopedInstallationToken(ctx, owner, scopeForRequest(request))

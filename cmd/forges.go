@@ -22,6 +22,9 @@ func configuredForges(cfg config.Config, log zerolog.Logger) (map[string]forge.P
 			if fc.AppID > 0 && fc.PrivateKey != "" {
 				opts = append(opts, forge.WithAppCredentials(fc.AppID, []byte(fc.PrivateKey)))
 			}
+			if fc.Token != "" {
+				opts = append(opts, forge.WithServerToken(fc.Token))
+			}
 			tier, err := forge.ParseTier(fc.Tier)
 			if err != nil {
 				return nil, fmt.Errorf("forge %q: %w", fc.ID, err)
@@ -34,7 +37,11 @@ func configuredForges(cfg config.Config, log zerolog.Logger) (map[string]forge.P
 		case "forgejo", "gitea":
 			providers[fc.ID] = forge.NewForgejo(fc.URL, fc.ClientID, fc.ClientSecret, fc.WebhookSecret, fc.Token)
 		case "gitlab":
-			providers[fc.ID] = forge.NewGitLab(fc.URL, fc.ClientID, fc.ClientSecret, fc.WebhookSecret)
+			var opts []forge.GitLabOption
+			if fc.Token != "" {
+				opts = append(opts, forge.WithGitLabToken(fc.Token))
+			}
+			providers[fc.ID] = forge.NewGitLab(fc.URL, fc.ClientID, fc.ClientSecret, fc.WebhookSecret, opts...)
 		default:
 			log.Warn().Str("type", fc.Type).Str("id", fc.ID).Msg("unknown forge type, skipping")
 		}

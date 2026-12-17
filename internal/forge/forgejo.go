@@ -40,6 +40,19 @@ func (f *Forgejo) CloneToken(context.Context, string, string) (string, error) {
 	return f.token, nil
 }
 
+// WriteIdentity reports the server write credential mode ("server_token" or "none").
+func (f *Forgejo) WriteIdentity() string {
+	if f.token != "" {
+		return "server_token"
+	}
+	return "none"
+}
+
+// SupportsCommitStatuses reports whether Forgejo has an explicit server token.
+func (f *Forgejo) SupportsCommitStatuses() bool {
+	return f.token != ""
+}
+
 // CloneURL implements CloneURLProvider: Forgejo's apiURL is the web base
 // (request paths append /api/v1), so the clone URL derives directly from it.
 func (f *Forgejo) CloneURL(owner, name string) string {

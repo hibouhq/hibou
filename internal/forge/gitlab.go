@@ -23,21 +23,57 @@ type GitLab struct {
 	clientID      string
 	clientSecret  string
 	webhookSecret string
+	token         string
 	httpClient    *http.Client
 }
 
-func NewGitLab(apiURL, clientID, clientSecret, webhookSecret string) *GitLab {
+type GitLabOption func(*GitLab)
+
+// WithGitLabToken configures the server's explicit API token (PAT / project
+// / group token) for publishing MR commit statuses and notes independently of
+// user OAuth login credentials.
+func WithGitLabToken(token string) GitLabOption {
+	return func(g *GitLab) {
+		g.token = strings.TrimSpace(token)
+	}
+}
+
+func NewGitLab(apiURL, clientID, clientSecret, webhookSecret string, opts ...GitLabOption) *GitLab {
 	if apiURL == "" {
 		apiURL = "https://gitlab.com"
 	}
 
-	return &GitLab{
+	gl := &GitLab{
 		apiURL:        strings.TrimRight(apiURL, "/"),
 		clientID:      clientID,
 		clientSecret:  clientSecret,
 		webhookSecret: webhookSecret,
 		httpClient:    NewHTTPClient(),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(gl)
+		}
+	}
+	return gl
+}
+
+// WriteIdentity reports the server write credential mode ("server_token" or "none").
+func (g *GitLab) WriteIdentity() string {
+	if g.token != "" {
+		return "server_token"
+	}
+	return "none"
+}
+
+// SupportsCommitStatuses reports whether GitLab has an explicit server write token.
+func (g *GitLab) SupportsCommitStatuses() bool {
+	return g.token != ""
+}
+
+// CloneToken implements CloneAuthProvider using the configured server token.
+func (g *GitLab) CloneToken(context.Context, string, string) (string, error) {
+	return g.token, nil
 }
 
 func (g *GitLab) ID() string {
@@ -256,6 +292,9 @@ func (g *GitLab) CreatePullRequest(ctx context.Context, owner, repo string, opts
 }
 
 func (g *GitLab) CreateCommitStatus(ctx context.Context, owner, repo, sha string, status CommitStatus) error {
+	if g.token == "" {
+		return errors.New("commit statuses require an explicit GitLab server token (HIBOU_FORGE_N_TOKEN)")
+	}
 	payload := map[string]string{
 		"state":       gitlabStatusState(status.State),
 		"name":        status.Context,
@@ -516,6 +555,9 @@ func (g *GitLab) newRequest(ctx context.Context, method, path string, body any) 
 		return nil, fmt.Errorf("create gitlab request: %w", err)
 	}
 	request.Header.Set("Accept", "application/json")
+	if g.token != "" {
+		request.Header.Set("PRIVATE-TOKEN", g.token)
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

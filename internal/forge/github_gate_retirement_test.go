@@ -106,7 +106,7 @@ func TestGitHubCommitStatusRetirementOnlyUpdatesPendingContext(t *testing.T) {
 				fmt.Fprint(w, `{}`)
 			}))
 			defer server.Close()
-			g := NewGitHub("", "", "", WithAPIURL(server.URL))
+			g := NewGitHub("", "", "", WithAPIURL(server.URL), WithServerToken("test-token"))
 			if err := g.RetirePendingGate(context.Background(), "acme", "app", "head", securityStatusContext); err != nil {
 				t.Fatal(err)
 			}

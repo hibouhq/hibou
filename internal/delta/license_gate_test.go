@@ -634,9 +634,10 @@ func TestRealStoreAdapterSatisfiesEveryServiceInterface(t *testing.T) {
 		t.Fatal("NewService dropped the gate store for the production adapter")
 	}
 	for name, ok := range map[string]bool{
-		"componentLister":     func() bool { _, ok := interface{}(adapter).(componentLister); return ok }(),
-		"acceptanceLister":    func() bool { _, ok := interface{}(adapter).(acceptanceLister); return ok }(),
-		"licensePolicyReader": func() bool { _, ok := interface{}(adapter).(licensePolicyReader); return ok }(),
+		"componentLister":      func() bool { _, ok := interface{}(adapter).(componentLister); return ok }(),
+		"acceptanceLister":     func() bool { _, ok := interface{}(adapter).(acceptanceLister); return ok }(),
+		"licensePolicyReader":  func() bool { _, ok := interface{}(adapter).(licensePolicyReader); return ok }(),
+		"productPostureLister": func() bool { _, ok := interface{}(adapter).(productPostureLister); return ok }(),
 	} {
 		if !ok {
 			t.Errorf("StoreAdapter no longer satisfies %s; that feature silently degrades", name)
@@ -655,7 +656,7 @@ func TestLicenseReportCountsBeforeReasonLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.LicenseSummary == nil || !g.LicenseSummary.Evaluated || !g.LicenseSummary.DeltaScoped || g.LicenseSummary.Violations != 27 || len(g.Reasons) != 21 {
+	if g.LicenseSummary == nil || !g.LicenseSummary.Evaluated || !g.LicenseSummary.DeltaScoped || g.LicenseSummary.Issues != 27 || len(g.Reasons) != 21 {
 		t.Fatalf("%+v", g)
 	}
 	if !g.Breaches.Licenses || !g.LicenseSummary.Denied("pkg:npm/demo", "26") || g.LicenseSummary.Denied("pkg:npm/demo", "27") {
@@ -667,4 +668,82 @@ func TestLicenseReportCountsBeforeReasonLimit(t *testing.T) {
 		t.Fatalf("unstable reason prefix %v %v", again, err)
 	}
 
+}
+
+type postureLicenseTestStore struct {
+	*licenseTestStore
+	postures []store.RepoProductPosture
+	err      error
+}
+
+func (s *postureLicenseTestStore) ListRepoProductPostures(_ context.Context, _ uuid.UUID) ([]store.RepoProductPosture, error) {
+	return s.postures, s.err
+}
+
+func TestLicenseGateTracksRelicensingProfileAndPosture(t *testing.T) {
+	headID, baseID := uuid.New(), uuid.New()
+	st := &postureLicenseTestStore{
+		licenseTestStore: &licenseTestStore{
+			mockStore: newMockStore(),
+			components: map[uuid.UUID][]dbgen.Component{
+				baseID: {
+					{Purl: "pkg:npm/@acme/widget@1.0.0", Name: "@acme/widget", Version: "1.0.0", Licenses: []string{"Apache-2.0"}},
+					{Purl: "pkg:npm/unchanged@1.0.0", Name: "unchanged", Version: "1.0.0", Licenses: []string{"MIT"}},
+				},
+				headID: {
+					{Purl: "pkg:npm/@acme/widget@2.0.0", Name: "@acme/widget", Version: "2.0.0", Licenses: []string{"BUSL-1.1"}},
+					{Purl: "pkg:npm/unchanged@1.0.0", Name: "unchanged", Version: "1.0.0", Licenses: []string{"MIT"}},
+				},
+			},
+		},
+		postures: []store.RepoProductPosture{
+			{ProductID: "server", Distribution: "proprietary-distributed", ContaminatedCount: 2, ReviewCount: 1},
+			{ProductID: "docs", Distribution: "oss-permissive", ContaminatedCount: 0, ReviewCount: 0},
+		},
+	}
+
+	service := NewService(st, zerolog.Nop())
+	gate, err := service.EvaluateGatesWithConfig(context.Background(), uuid.New(), uuid.New(), &DeltaResult{}, &GateConfig{
+		Licenses:       &LicenseGate{DenyCategories: []string{"source-available"}},
+		HeadSnapshotID: headID,
+		BaseSnapshotID: baseID,
+		LicenseProfile: "proprietary-distributed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.LicenseSummary == nil {
+		t.Fatal("expected non-nil LicenseSummary")
+	}
+	if gate.LicenseSummary.Profile != "proprietary-distributed" {
+		t.Fatalf("Profile = %q, want proprietary-distributed", gate.LicenseSummary.Profile)
+	}
+	tr, ok := gate.LicenseSummary.RelicenseFor("pkg:npm/@acme/widget@2.0.0", "2.0.0")
+	if !ok || tr.From != "Apache-2.0" || tr.To != "BUSL-1.1" {
+		t.Fatalf("RelicenseFor(@acme/widget) = (%+v, %v), want Apache-2.0 -> BUSL-1.1", tr, ok)
+	}
+	if _, ok := gate.LicenseSummary.RelicenseFor("pkg:npm/unchanged@1.0.0", "1.0.0"); ok {
+		t.Fatal("unchanged license should not be marked relicensed")
+	}
+	if len(gate.LicenseSummary.PreExistingContaminations) != 1 ||
+		gate.LicenseSummary.PreExistingContaminations[0].ProductID != "server" ||
+		gate.LicenseSummary.PreExistingContaminations[0].Count != 2 {
+		t.Fatalf("PreExistingContaminations = %+v", gate.LicenseSummary.PreExistingContaminations)
+	}
+}
+
+func TestStripPURLVersionForDelta(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"pkg:npm/@acme/widget@2.0.0?vcs_url=git", "pkg:npm/@acme/widget"},
+		{"pkg:npm/%40acme/widget@2.0.0#sub", "pkg:npm/%40acme/widget"},
+		{"pkg:npm/@acme/widget", "pkg:npm/@acme/widget"},
+		{"pkg:golang/github.com/foo/bar@v1.2.3", "pkg:golang/github.com/foo/bar"},
+	}
+	for _, tc := range cases {
+		if got := stripPURLVersionForDelta(tc.in); got != tc.want {
+			t.Errorf("stripPURLVersionForDelta(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
 }

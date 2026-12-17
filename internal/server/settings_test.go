@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -95,4 +96,47 @@ func mustRawJSON(t *testing.T, value any) json.RawMessage {
 		t.Fatalf("marshal json: %v", err)
 	}
 	return encoded
+}
+
+func TestMergeOrgSettingsPatchLicenseContaminationIncidents(t *testing.T) {
+	parsed, err := parseOrgSettings(json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("parseOrgSettings empty: %v", err)
+	}
+	if parsed.LicenseContaminationIncidents != LicenseContaminationIncidentsOff {
+		t.Fatalf("default LicenseContaminationIncidents = %q, want %q", parsed.LicenseContaminationIncidents, LicenseContaminationIncidentsOff)
+	}
+
+	existing := mustRawJSON(t, map[string]any{"custom_key": "keep"})
+	for _, tc := range []struct {
+		raw, want string
+	}{
+		{"  RELEASED ", LicenseContaminationIncidentsReleased},
+		{"default_and_released", LicenseContaminationIncidentsDefaultAndReleased},
+		{"off", LicenseContaminationIncidentsOff},
+	} {
+		merged, mergedBody, err := mergeOrgSettingsPatch(existing, map[string]json.RawMessage{
+			"license_contamination_incidents": mustRawJSON(t, tc.raw),
+		})
+		if err != nil {
+			t.Fatalf("mergeOrgSettingsPatch(%q): %v", tc.raw, err)
+		}
+		if merged.LicenseContaminationIncidents != tc.want {
+			t.Fatalf("merged.LicenseContaminationIncidents = %q, want %q", merged.LicenseContaminationIncidents, tc.want)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(mergedBody, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded["custom_key"] != "keep" || decoded["license_contamination_incidents"] != tc.want {
+			t.Fatalf("unexpected persisted settings: %#v", decoded)
+		}
+	}
+
+	_, _, badErr := mergeOrgSettingsPatch(existing, map[string]json.RawMessage{
+		"license_contamination_incidents": mustRawJSON(t, "everywhere"),
+	})
+	if !errors.Is(badErr, errInvalidLicenseContaminationIncidents) {
+		t.Fatalf("expected errInvalidLicenseContaminationIncidents, got %v", badErr)
+	}
 }
