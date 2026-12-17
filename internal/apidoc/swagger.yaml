@@ -5393,6 +5393,33 @@ definitions:
       status:
         type: string
     type: object
+  store.RepoProductPosture:
+    properties:
+      contaminated_count:
+        type: integer
+      distribution:
+        type: string
+      product_id:
+        type: string
+      profile_evidence:
+        type: string
+      profile_source:
+        type: string
+      provider:
+        type: string
+      repo_id:
+        type: string
+      repo_name:
+        type: string
+      repo_slug:
+        type: string
+      review_count:
+        type: integer
+      snapshot_id:
+        type: string
+      updated_at:
+        type: string
+    type: object
   store.RepoScopeOverride:
     properties:
       created_at:
@@ -9196,6 +9223,48 @@ paths:
       summary: Set a producer's resolution policy
       tags:
       - findings
+  /orgs/{provider}/{slug}/products/posture:
+    get:
+      description: Returns persisted product license postures across all enrolled
+        repositories with zero forge requests.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Filter to contaminated product streams only
+        in: query
+        name: contaminated
+        type: boolean
+      - description: Filter by ADR-067 distribution profile
+        in: query
+        name: distribution
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/store.RepoProductPosture'
+                  type: array
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Organization product distribution postures
+      tags:
+      - licenses
   /orgs/{provider}/{slug}/quality-gates:
     get:
       description: List quality gates in an organization visible to organization members
@@ -10699,6 +10768,45 @@ paths:
       summary: Queue missing licence texts for shipped dependencies
       tags:
       - dependencies
+  /orgs/{provider}/{slug}/repos/{repoSlug}/products/posture:
+    get:
+      description: Returns persisted default-branch distribution profiles and license
+        contamination counts for each configured product stream.
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/store.RepoProductPosture'
+                  type: array
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Repository product distribution postures
+      tags:
+      - releases
   /orgs/{provider}/{slug}/repos/{repoSlug}/reachability:
     post:
       consumes:

@@ -1087,6 +1087,7 @@ const (
 	VulnerabilityTypeFuzzing    VulnerabilityType = "fuzzing"
 	VulnerabilityTypeManual     VulnerabilityType = "manual"
 	VulnerabilityTypeGeneric    VulnerabilityType = "generic"
+	VulnerabilityTypeLicense    VulnerabilityType = "license"
 )
 
 func (e *VulnerabilityType) Scan(src interface{}) error {
@@ -2608,6 +2609,18 @@ type RepoIncidentConfig struct {
 	RepoID   uuid.UUID       `json:"repo_id"`
 	Config   json.RawMessage `json:"config"`
 	LoadedAt time.Time       `json:"loaded_at"`
+}
+
+type RepoProductPosture struct {
+	RepoID            uuid.UUID     `json:"repo_id"`
+	ProductID         string        `json:"product_id"`
+	SnapshotID        uuid.NullUUID `json:"snapshot_id"`
+	Distribution      string        `json:"distribution"`
+	ProfileSource     string        `json:"profile_source"`
+	ProfileEvidence   string        `json:"profile_evidence"`
+	ContaminatedCount int32         `json:"contaminated_count"`
+	ReviewCount       int32         `json:"review_count"`
+	UpdatedAt         time.Time     `json:"updated_at"`
 }
 
 type RepoScannerSetting struct {

@@ -608,6 +608,7 @@ func (s *Server) reuseExtractedInventory(ctx context.Context, repo *store.Reposi
 	if copied > 0 {
 		s.enqueueAdvisoryScan(snapshot.ID, "system")
 	}
+	s.reconcileLicenseFindingsForSnapshot(ctx, snapshot.ID)
 	s.reconcileReleasesForSnapshot(ctx, snapshot.ID)
 	s.refreshScanCoverageForSnapshot(ctx, snapshot.ID)
 	s.log.Info().Str("repo", repo.Slug).Str("commit", shortSHA(commit)).Str("reused_from", prior.SnapshotID.String()).Int("components", copied).Msg("dependency inventory reused by digest")
@@ -1073,6 +1074,7 @@ func (s *Server) ingestExtractedInventory(ctx context.Context, snapshot *store.S
 	if ingested > 0 {
 		s.enqueueAdvisoryScan(snapshot.ID, "system")
 	}
+	s.reconcileLicenseFindingsForSnapshot(ctx, snapshot.ID)
 	s.reconcileReleasesForSnapshot(ctx, snapshot.ID)
 	s.refreshScanCoverageForSnapshot(ctx, snapshot.ID)
 	return nil
@@ -1115,6 +1117,7 @@ func (s *Server) ingestInventoryNow(ctx context.Context, snapshot *store.Snapsho
 	if ingested > 0 {
 		s.enqueueAdvisoryScan(snapshot.ID, "system")
 	}
+	s.reconcileLicenseFindingsForSnapshot(ctx, snapshot.ID)
 	s.reconcileReleasesForSnapshot(ctx, snapshot.ID)
 	s.refreshScanCoverageForSnapshot(ctx, snapshot.ID)
 	return nil

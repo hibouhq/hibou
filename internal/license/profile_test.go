@@ -132,3 +132,28 @@ func TestEvaluateProfileBehaviors(t *testing.T) {
 		t.Fatalf("org policy denial = %+v, want deny", d)
 	}
 }
+
+func TestProductFingerprint(t *testing.T) {
+	// Version bumps keep the same fingerprint; scoped npm @org/name stays intact.
+	fp1 := ProductFingerprint("default", "pkg:npm/@acme/lib@1.2.3", "GPL-3.0-only")
+	fp2 := ProductFingerprint("", "pkg:npm/@acme/lib@1.2.4?vcs_url=git", "GPL-3.0-only")
+	if fp1 != fp2 {
+		t.Fatalf("version bump changed fingerprint: %s != %s", fp1, fp2)
+	}
+	if fp1 != Fingerprint("pkg:npm/@acme/lib", "GPL-3.0-only") {
+		t.Fatalf("default product fingerprint did not match base Fingerprint")
+	}
+
+	// Relicensing produces a new fingerprint.
+	fpRelicensed := ProductFingerprint("default", "pkg:npm/@acme/lib@2.0.0", "BUSL-1.1")
+	if fpRelicensed == fp1 {
+		t.Fatal("relicensing must change fingerprint")
+	}
+
+	// Named products are isolated from default and from each other.
+	fpAgent := ProductFingerprint("agent", "pkg:npm/@acme/lib@1.2.3", "GPL-3.0-only")
+	fpCloud := ProductFingerprint("cloud", "pkg:npm/@acme/lib@1.2.3", "GPL-3.0-only")
+	if fpAgent == fp1 || fpCloud == fp1 || fpAgent == fpCloud {
+		t.Fatalf("product fingerprints collided: default=%s agent=%s cloud=%s", fp1, fpAgent, fpCloud)
+	}
+}

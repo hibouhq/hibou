@@ -15,7 +15,10 @@ const (
 
 type VulnerabilityType = dbgen.VulnerabilityType
 
-const VulnerabilityTypeManual = dbgen.VulnerabilityTypeManual
+const (
+	VulnerabilityTypeManual  = dbgen.VulnerabilityTypeManual
+	VulnerabilityTypeLicense = dbgen.VulnerabilityTypeLicense
+)
 
 type VulnerabilityStatus = dbgen.VulnerabilityStatus
 

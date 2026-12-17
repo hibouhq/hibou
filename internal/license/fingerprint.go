@@ -21,6 +21,33 @@ func Fingerprint(purl, licenseID string) string {
 	return fingerprintID(purl, NormalizeID(licenseID))
 }
 
+// ProductFingerprint returns a version-independent fingerprint scoped to a
+// product stream. For the implicit "default" product (or empty productID), it
+// preserves Fingerprint(basePURL, licenseID) for compatibility with existing
+// ADR-029 waivers.
+func ProductFingerprint(productID, purl, licenseID string) string {
+	base := stripPURLVersion(purl)
+	pid := strings.ToLower(strings.TrimSpace(productID))
+	if pid == "" || pid == "default" {
+		return Fingerprint(base, licenseID)
+	}
+	id := NormalizeID(licenseID)
+	sum := sha256.Sum256([]byte("license:" + pid + ":" + strings.ToLower(base) + ":" + strings.ToLower(id)))
+	return hex.EncodeToString(sum[:])
+}
+
+func stripPURLVersion(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	slash := strings.LastIndex(trimmed, "/")
+	if at := strings.LastIndex(trimmed, "@"); at > slash {
+		return trimmed[:at]
+	}
+	return trimmed
+}
+
 func fingerprintID(purl, id string) string {
 	sum := sha256.Sum256([]byte("license:" + strings.ToLower(strings.TrimSpace(purl)) + ":" + strings.ToLower(id)))
 	return hex.EncodeToString(sum[:])

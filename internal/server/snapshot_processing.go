@@ -260,6 +260,7 @@ func (s *Server) completeArtifactProcessingSnapshot(ctx context.Context, run *ar
 	if componentsIngested > 0 {
 		s.enqueueAdvisoryScan(snapshotID, "system")
 	}
+	s.reconcileLicenseFindingsForSnapshot(ctx, snapshotID)
 	s.reconcileReleasesForSnapshot(ctx, snapshotID)
 	s.refreshScanCoverageForSnapshot(ctx, snapshotID)
 	// Incident rules and scopes (ADR-053): new findings may open incidents, a
