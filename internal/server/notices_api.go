@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -165,17 +166,18 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 		return notices.Input{}, nil, err
 	}
 
+	productPolicy := policyForProduct(policy, product, components, labels)
 	if pin != nil {
 		pin.ProductID = product.ID
 		pin.Profile = string(profileRes.Profile)
 		pin.Exclusions = excludePatterns
-		pin.Shipped = policy.Overrides.Patterns()
-		for _, src := range policy.Sources {
+		pin.Shipped = productPolicy.Overrides.Patterns()
+		for _, src := range productPolicy.Sources {
 			pin.Lists = append(pin.Lists, noticeList{src.Name, src.List.Patterns()})
 		}
-		pin.TrustedScopes = policy.TrustedScopes
-		pin.Covers = policy.Covers
-		pin.UploadedSBOM = policy.UploadedSBOM
+		pin.TrustedScopes = productPolicy.TrustedScopes
+		pin.Covers = productPolicy.Covers
+		pin.UploadedSBOM = productPolicy.UploadedSBOM
 	}
 	var ids []uuid.UUID
 	for _, c := range components {
@@ -186,14 +188,15 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 			}
 			continue
 		}
-		decision := policy.Decide(shippedCandidate(c.Purl, c.Ecosystem, prov))
+		scopedProv := scopeProvenanceToProduct(prov, product.Paths)
+		decision := productPolicy.Decide(shippedCandidate(c.Purl, c.Ecosystem, scopedProv))
 		if pin != nil {
 			pin.Scope[c.Purl] = decision
 		}
 		if !decision.Shipped {
 			continue
 		}
-		if pattern, skip := excluded.Match(c.Purl, c.Ecosystem, append(append([]string{}, prov.Modules...), prov.Paths...)); skip {
+		if pattern, skip := excluded.Match(c.Purl, c.Ecosystem, append(append([]string{}, scopedProv.Modules...), scopedProv.Paths...)); skip {
 			if pin != nil {
 				pin.Scope[c.Purl] = shipped.Decision{Reason: "notices.exclude: " + pattern}
 			}
@@ -201,8 +204,8 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 		}
 		ids = append(ids, c.ID)
 		var mod string
-		if len(prov.Modules) > 0 {
-			mod = prov.Modules[0]
+		if len(scopedProv.Modules) > 0 {
+			mod = scopedProv.Modules[0]
 		}
 		in.Components = append(in.Components, notices.Component{
 			Purl:          c.Purl,
@@ -210,7 +213,7 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 			Version:       c.Version,
 			Ecosystem:     c.Ecosystem,
 			Module:        mod,
-			BrowserBundle: isBrowserNPMModule(c.Ecosystem, prov.Modules, prov.Paths),
+			BrowserBundle: isBrowserNPMModule(c.Ecosystem, scopedProv.Modules, scopedProv.Paths),
 		})
 	}
 	return in, ids, nil
@@ -233,6 +236,58 @@ func resolveNoticeProduct(cfg *repoconfig.RepoConfig, productID string) (*repoco
 		return &cfg.Products[0], nil
 	}
 	return &repoconfig.ProductConfig{ID: repoconfig.DefaultProductID}, nil
+}
+
+func policyForProduct(base *shipped.Policy, product *repoconfig.ProductConfig, components []store.NoticeComponent, labels map[uuid.UUID]json.RawMessage) *shipped.Policy {
+	if base == nil || product == nil || (len(product.SBOMCovers) == 0 && len(product.Paths) == 0) {
+		return base
+	}
+	copied := *base
+	if len(product.SBOMCovers) > 0 {
+		copied.Covers = product.SBOMCovers
+	}
+	if len(product.Paths) > 0 && copied.UploadedSBOM {
+		copied.UploadedSBOM = hasUploadedSBOMForProduct(components, labels, product.Paths, copied.ExtractorSource)
+	}
+	return &copied
+}
+
+func hasUploadedSBOMForProduct(components []store.NoticeComponent, labels map[uuid.UUID]json.RawMessage, productPaths []string, extractorSource string) bool {
+	for _, c := range components {
+		prov := provenance.FromLabels(labels[c.ID])
+		if !matchesAnyProductPath(productPaths, prov.Modules, prov.Paths) {
+			continue
+		}
+		for _, source := range prov.InventorySources {
+			if source != extractorSource {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func scopeProvenanceToProduct(prov provenance.Provenance, productPaths []string) provenance.Provenance {
+	if len(productPaths) == 0 {
+		return prov
+	}
+	scoped := prov
+	scoped.Modules = filterProductPaths(prov.Modules, productPaths)
+	scoped.Paths = filterProductPaths(prov.Paths, productPaths)
+	return scoped
+}
+
+func filterProductPaths(values, productPaths []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	var kept []string
+	for _, value := range values {
+		if repoconfig.MatchProductPath(productPaths, value) {
+			kept = append(kept, value)
+		}
+	}
+	return kept
 }
 
 func matchesAnyProductPath(patterns, modules, paths []string) bool {

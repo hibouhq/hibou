@@ -153,6 +153,11 @@
           "items": { "type": "string", "minLength": 1 },
           "description": "Repository-relative globs scoping manifests and files belonging to this product."
         },
+        "sbom_covers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Paths an uploaded build SBOM describes for this product (e.g. site/**); omissions apply only when all matching modules are covered."
+        },
         "notices": {
           "type": "object",
           "additionalProperties": false,

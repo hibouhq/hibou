@@ -118,3 +118,96 @@ func TestBudgetOverflow(t *testing.T) {
 		t.Fatalf("overflow accepted: %v", err)
 	}
 }
+
+func TestThreeEnginesSharedLimitsContention(t *testing.T) {
+	const (
+		cpuLimit  int64 = 1000
+		memLimit  int64 = 1024
+		diskLimit int64 = 1000
+	)
+	var externalDisk atomic.Int64
+	externalDisk.Store(200)
+	b := New(Limits{MilliCPU: cpuLimit, MemBytes: memLimit, DiskBytes: diskLimit}, externalDisk.Load)
+
+	jobs := []struct {
+		req   Request
+		count int
+	}{
+		{req: Request{Engine: "secret_scan", MilliCPU: 350, MemBytes: 256, DiskBytes: 200}, count: 12},
+		{req: Request{Engine: "dep_extraction", MilliCPU: 300, MemBytes: 256, DiskBytes: 200}, count: 12},
+		{req: Request{Engine: "fouine", MilliCPU: 500, MemBytes: 512, DiskBytes: 300}, count: 10},
+	}
+
+	var (
+		completed  atomic.Int64
+		contended  atomic.Int64
+		peakCPU    atomic.Int64
+		peakMem    atomic.Int64
+		peakDisk   atomic.Int64
+		recordPeak = func(target *atomic.Int64, val int64) {
+			for {
+				cur := target.Load()
+				if val <= cur || target.CompareAndSwap(cur, val) {
+					return
+				}
+			}
+		}
+	)
+
+	var wg sync.WaitGroup
+	for _, spec := range jobs {
+		for i := 0; i < spec.count; i++ {
+			wg.Add(1)
+			go func(req Request) {
+				defer wg.Done()
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					rel, totalDisk, err := b.ReserveWithUsage(req)
+					if errors.Is(err, ErrNoCapacity) {
+						contended.Add(1)
+						if time.Now().After(deadline) {
+							t.Errorf("engine %s starved waiting for capacity", req.Engine)
+							return
+						}
+						time.Sleep(time.Millisecond)
+						continue
+					}
+					if err != nil {
+						t.Errorf("engine %s unexpected error: %v", req.Engine, err)
+						return
+					}
+					used, _ := b.Snapshot()
+					recordPeak(&peakCPU, used.MilliCPU)
+					recordPeak(&peakMem, used.MemBytes)
+					recordPeak(&peakDisk, totalDisk)
+					if used.MilliCPU > cpuLimit || used.MemBytes > memLimit || totalDisk > diskLimit {
+						t.Errorf("limit exceeded: used=%+v totalDisk=%d", used, totalDisk)
+					}
+					time.Sleep(2 * time.Millisecond)
+					rel()
+					completed.Add(1)
+					return
+				}
+			}(spec.req)
+		}
+	}
+	wg.Wait()
+
+	if got, want := completed.Load(), int64(12+12+10); got != want {
+		t.Fatalf("completed = %d, want %d", got, want)
+	}
+	if contended.Load() == 0 {
+		t.Log("warning: no ErrNoCapacity contention observed")
+	}
+	used, active := b.Snapshot()
+	if used.MilliCPU != 0 || used.MemBytes != 0 || used.DiskBytes != 0 {
+		t.Fatalf("leaked reservation after wait: %+v", used)
+	}
+	for engine, count := range active {
+		if count != 0 {
+			t.Fatalf("active[%s] = %d, want 0", engine, count)
+		}
+	}
+	t.Logf("3-engine contention peak cpu=%dm/%dm mem=%d/%d disk=%d/%d contended=%d",
+		peakCPU.Load(), cpuLimit, peakMem.Load(), memLimit, peakDisk.Load(), diskLimit, contended.Load())
+}

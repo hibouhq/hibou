@@ -139,11 +139,31 @@ products:
     notices:
       path: ".git/hooks/x"
 `,
+		"unsafe sbom_covers": `version: 1
+products:
+  - id: a
+    tags: "v*"
+    sbom_covers: ["/abs/**"]
+`,
 	}
 	for name, raw := range cases {
 		if _, err := Parse([]byte(raw)); err == nil {
 			t.Errorf("%s: expected validation error", name)
 		}
+	}
+
+	validSBOM, err := Parse([]byte(`version: 1
+products:
+  - id: cloud
+    tags: "cloud-v*"
+    paths: ["cmd/cloud/**", "site/**"]
+    sbom_covers: ["site/**"]
+`))
+	if err != nil {
+		t.Fatalf("valid sbom_covers rejected: %v", err)
+	}
+	if len(validSBOM.Products) != 1 || len(validSBOM.Products[0].SBOMCovers) != 1 || validSBOM.Products[0].SBOMCovers[0] != "site/**" {
+		t.Fatalf("unexpected parsed sbom_covers: %+v", validSBOM.Products)
 	}
 }
 

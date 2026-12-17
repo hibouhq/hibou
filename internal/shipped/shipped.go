@@ -284,29 +284,40 @@ func (p *Policy) matchLists(c Candidate, paths []string) (string, string) {
 	return "", ""
 }
 
-// covers reports whether the uploaded SBOM is declared to cover the
-// component's modules: every module when nothing is declared, else any
-// module under a declared path.
+// covers reports whether the uploaded SBOM is declared to cover all of the
+// component's modules: every module when Covers is empty, otherwise every
+// module must match a declared pattern so UI-only SBOM absence never hides a
+// dependency still declared in an uncovered module.
 func (p *Policy) covers(modules []string) bool {
 	if len(p.Covers) == 0 {
 		return true
 	}
+	if len(modules) == 0 {
+		return false
+	}
 	for _, module := range modules {
-		module = strings.TrimPrefix(strings.TrimSpace(module), "./")
-		for _, pattern := range p.Covers {
-			pattern = strings.TrimPrefix(strings.TrimSpace(pattern), "./")
-			if module == "." || module == "" {
-				if pattern == "." || pattern == "**" {
-					return true
-				}
-				continue
-			}
-			if ok, _ := doublestar.Match(pattern, module); ok {
+		if !moduleMatchesAnyPattern(module, p.Covers) {
+			return false
+		}
+	}
+	return true
+}
+
+func moduleMatchesAnyPattern(module string, patterns []string) bool {
+	module = strings.TrimPrefix(strings.TrimSpace(module), "./")
+	for _, pattern := range patterns {
+		pattern = strings.TrimPrefix(strings.TrimSpace(pattern), "./")
+		if module == "." || module == "" {
+			if pattern == "." || pattern == "**" {
 				return true
 			}
-			if ok, _ := doublestar.Match(pattern, module+"/"); ok {
-				return true
-			}
+			continue
+		}
+		if ok, _ := doublestar.Match(pattern, module); ok {
+			return true
+		}
+		if ok, _ := doublestar.Match(pattern, module+"/"); ok {
+			return true
 		}
 	}
 	return false

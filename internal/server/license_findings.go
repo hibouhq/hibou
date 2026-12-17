@@ -131,13 +131,15 @@ func (s *Server) syncLicenseFindingsForSnapshot(ctx context.Context, snapshotID 
 		if cfg.Licenses != nil {
 			overrides = cfg.Licenses.Overrides
 		}
+		productPolicy := policyForProduct(policy, &product, components, labels)
 
 		for _, c := range components {
 			prov := provenance.FromLabels(labels[c.ID])
 			if len(product.Paths) > 0 && !matchesAnyProductPath(product.Paths, prov.Modules, prov.Paths) {
 				continue
 			}
-			decision := policy.Decide(shippedCandidate(c.Purl, c.Ecosystem, prov))
+			scopedProv := scopeProvenanceToProduct(prov, product.Paths)
+			decision := productPolicy.Decide(shippedCandidate(c.Purl, c.Ecosystem, scopedProv))
 			if !decision.Shipped {
 				continue
 			}
@@ -162,7 +164,7 @@ func (s *Server) syncLicenseFindingsForSnapshot(ctx context.Context, snapshotID 
 			}, license.ComponentLicenseInput{
 				Purl:          c.Purl,
 				Licenses:      effectiveLicenses,
-				BrowserBundle: isBrowserNPMModule(c.Ecosystem, prov.Modules, prov.Paths),
+				BrowserBundle: isBrowserNPMModule(c.Ecosystem, scopedProv.Modules, scopedProv.Paths),
 			})
 			if eval.Outcome == license.OutcomeAllow {
 				continue

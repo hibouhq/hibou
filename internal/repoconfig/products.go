@@ -77,6 +77,7 @@ type ProductConfig struct {
 	Distribution string                `yaml:"distribution,omitempty" json:"distribution,omitempty"`
 	License      string                `yaml:"license,omitempty" json:"license,omitempty"`
 	Paths        []string              `yaml:"paths,omitempty" json:"paths,omitempty"`
+	SBOMCovers   []string              `yaml:"sbom_covers,omitempty" json:"sbom_covers,omitempty"`
 	Notices      *ProductNoticesConfig `yaml:"notices,omitempty" json:"notices,omitempty"`
 }
 
@@ -137,6 +138,12 @@ func validateProductsConfig(products []ProductConfig) error {
 			cleaned := strings.TrimSpace(rawPath)
 			if cleaned == "" || strings.HasPrefix(cleaned, "/") || containsDotDotSegment(cleaned) || strings.ContainsRune(cleaned, 0) || !doublestar.ValidatePattern(cleaned) {
 				return fmt.Errorf("products[%d].paths[%d] must be a valid relative glob, got %q", i, pi, rawPath)
+			}
+		}
+		for ci, rawCover := range p.SBOMCovers {
+			cleaned := strings.TrimSpace(rawCover)
+			if cleaned == "" || strings.HasPrefix(cleaned, "/") || containsDotDotSegment(cleaned) || strings.ContainsRune(cleaned, 0) || !doublestar.ValidatePattern(cleaned) {
+				return fmt.Errorf("products[%d].sbom_covers[%d] must be a valid relative glob, got %q", i, ci, rawCover)
 			}
 		}
 		if p.Notices != nil && strings.TrimSpace(p.Notices.Path) != "" {

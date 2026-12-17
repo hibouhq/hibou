@@ -75,6 +75,12 @@ func TestPolicyDecide(t *testing.T) {
 	check(Candidate{Purl: "pkg:npm/lodash@4.17.21", Ecosystem: "npm", Sources: []string{"hibou-depinventory.cdx.json"}, Modules: []string{"web"}}, true, "")
 	check(Candidate{Purl: "pkg:maven/x/y@1", Ecosystem: "maven", Sources: []string{"hibou-depinventory.cdx.json"}, Modules: []string{"backend/api"}}, false, "not in uploaded SBOM")
 
+	// Partial SBOM coverage (e.g. UI bundle) must not hide components also declared in an uncovered module.
+	policy.Covers = []string{"site/**"}
+	check(Candidate{Purl: "pkg:npm/tree-shaken-ui@1.0.0", Ecosystem: "npm", Sources: []string{"hibou-depinventory.cdx.json"}, Modules: []string{"site"}}, false, "not in uploaded SBOM")
+	check(Candidate{Purl: "pkg:npm/shared-server-ui@1.0.0", Ecosystem: "npm", Sources: []string{"hibou-depinventory.cdx.json"}, Modules: []string{"site", "cmd/server"}}, true, "")
+	check(Candidate{Purl: "pkg:npm/%40types/in-sbom@1.0.0", Ecosystem: "npm", Sources: upload, Modules: []string{"site"}}, false, "organization: pkg:npm/@types/*")
+
 	policy.Covers = nil
 	undeclared := UndeclaredModules(policy, map[string]bool{"backend": true}, []string{"backend", "web"})
 	if len(undeclared) != 1 || undeclared[0] != "web" {
