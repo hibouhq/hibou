@@ -161,10 +161,15 @@ func (seed incidentSeeder) signals(ctx context.Context, acme *store.Organization
 		return err
 	}
 	for _, repo := range repos {
-		product := persistedRepoConfig{Product: &repoconfig.ProductConfig{
-			Name: "Acme " + repo.Name, PURL: "pkg:generic/acme/" + repo.Slug,
-			CPE: fmt.Sprintf("cpe:2.3:a:acme:%s:*:*:*:*:*:*:*:*", repo.Slug),
-		}}
+		product := persistedRepoConfig{
+			ProductsSet: true,
+			Products: []repoconfig.ProductConfig{{
+				ID:   repoconfig.DefaultProductID,
+				Name: "Acme " + repo.Name,
+				PURL: "pkg:generic/acme/" + repo.Slug,
+				CPE:  fmt.Sprintf("cpe:2.3:a:acme:%s:*:*:*:*:*:*:*:*", repo.Slug),
+			}},
+		}
 		raw, _ := json.Marshal(product)
 		if err := s.queries.Incidents().UpsertRepoIncidentConfig(ctx, dbgen.UpsertRepoIncidentConfigParams{RepoID: repo.ID, Config: raw}); err != nil {
 			return fmt.Errorf("product identity %s: %w", repo.Slug, err)

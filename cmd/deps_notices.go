@@ -167,8 +167,12 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 	if err != nil {
 		return exitError{2, err}
 	}
-	overrides := make([]notices.Override, 0, len(noticesCfg.Overrides))
-	for _, o := range noticesCfg.Overrides {
+	var rawOverrides []repoconfig.LicenseOverride
+	if cfg.Licenses != nil {
+		rawOverrides = cfg.Licenses.Overrides
+	}
+	overrides := make([]notices.Override, 0, len(rawOverrides))
+	for _, o := range rawOverrides {
 		overrides = append(overrides, notices.Override{Purl: o.Purl, License: o.License, Copyright: o.Copyright, Choose: o.Choose, Reason: o.Reason})
 	}
 	// Collection reads the local package caches; Build is the path the

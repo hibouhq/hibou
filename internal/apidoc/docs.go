@@ -8009,6 +8009,12 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
+                        "description": "Filter releases by product stream ID",
+                        "name": "product_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "Only releases an org client (by slug) has an active deployment of",
                         "name": "client",
                         "in": "query"
@@ -20487,6 +20493,9 @@ const docTemplate = `{
                     "description": "Re-tag divergence (ADR-024 §5): the tag now points at a different commit\nthan the analyzed build clients run. Nil = aligned.",
                     "type": "string"
                 },
+                "product_id": {
+                    "type": "string"
+                },
                 "provenance": {
                     "type": "array",
                     "items": {
@@ -20662,6 +20671,9 @@ const docTemplate = `{
                 },
                 "pending_snapshot_id": {
                     "description": "Re-tag divergence (ADR-024 §5): the tag now points at a different commit\nthan the analyzed build clients run. Nil = aligned.",
+                    "type": "string"
+                },
+                "product_id": {
                     "type": "string"
                 },
                 "provenance": {

@@ -234,33 +234,15 @@ func TestMatchGateNoMatchReturnsNil(t *testing.T) {
 	}
 }
 
-func TestParseReleasesTagPattern(t *testing.T) {
-	cfg, err := Parse([]byte("version: 1\nreleases:\n  tag_pattern: \"^payments-v\\\\d+\\\\.\\\\d+$\"\n"))
-	if err != nil {
-		t.Fatalf("Parse returned error: %v", err)
-	}
-	pattern := cfg.Releases.CompiledTagPattern()
-	if pattern == nil {
-		t.Fatal("expected a compiled tag pattern")
-	}
-	if !pattern.MatchString("payments-v7.5") {
-		t.Error("configured pattern should match payments-v7.5")
-	}
-	if pattern.MatchString("v7.5.0") {
-		t.Error("configured pattern replaces the default; v7.5.0 must not match")
-	}
-}
-
-func TestParseRejectsInvalidReleasesTagPattern(t *testing.T) {
-	if _, err := Parse([]byte("version: 1\nreleases:\n  tag_pattern: \"([\"\n")); err == nil {
-		t.Fatal("expected an error for an invalid tag_pattern regex")
-	}
-}
-
-func TestCompiledTagPatternNilReceiver(t *testing.T) {
-	var releases *ReleasesConfig
-	if releases.CompiledTagPattern() != nil {
-		t.Error("nil ReleasesConfig must yield no pattern (platform default applies)")
+func TestParseRejectsLegacyKeys(t *testing.T) {
+	for want, doc := range map[string]string{
+		"products[]":         "version: 1\nproduct:\n  name: App\n",
+		"products[].tags":    "version: 1\nreleases:\n  tag_pattern: \"^payments-v\\\\d+\\\\.\\\\d+$\"\n",
+		"licenses.overrides": "version: 1\nnotices:\n  overrides:\n    - purl: \"pkg:npm/a@1.0.0\"\n      license: MIT\n      reason: r\n",
+	} {
+		if _, err := Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse(%q) = %v, want error mentioning %q", doc, err, want)
+		}
 	}
 }
 
@@ -357,19 +339,28 @@ func TestParseRejectsInvalidScanners(t *testing.T) {
 	}
 }
 
-func TestParseNoticesConfig(t *testing.T) {
+func TestParseNoticesAndLicensesConfig(t *testing.T) {
 	cfg, err := Parse([]byte(`version: 1
-notices:
-  dev_scopes: keep
-  include: ["NOTICES.manual.md"]
+dependencies:
+  private_namespaces: ["pkg:npm/@internal/*"]
+licenses:
   overrides:
     - purl: "pkg:golang/github.com/acme/legacy@v0.3.1"
       license: MIT
       copyright: "Copyright (c) 2019 Acme Corp"
       reason: "upstream has no LICENSE file"
+    - purl: "pkg:golang/github.com/acme/dual@v2.*"
+      license: LicenseRef-Commercial
+      reason: "commercial v2 agreement"
+    - purl: "pkg:npm/@internal/widget"
+      license: MIT
+      reason: "first-party private package"
     - purl: "pkg:cargo/serde"
       choose: "Apache-2.0"
       reason: "prefer Apache-2.0"
+notices:
+  dev_scopes: keep
+  include: ["NOTICES.manual.md"]
   exclude:
     - purl: "pkg:npm/@internal/*"
       reason: "our own code"
@@ -377,8 +368,8 @@ notices:
 	if err != nil {
 		t.Fatalf("Parse returned error: %v", err)
 	}
-	if cfg.Notices == nil || cfg.Notices.DevScopesValue() != "keep" || len(cfg.Notices.Overrides) != 2 || len(cfg.Notices.Exclude) != 1 {
-		t.Fatalf("unexpected notices config: %#v", cfg.Notices)
+	if cfg.Notices == nil || cfg.Notices.DevScopesValue() != "keep" || cfg.Licenses == nil || len(cfg.Licenses.Overrides) != 4 || len(cfg.Notices.Exclude) != 1 {
+		t.Fatalf("unexpected notices/licenses config: %#v %#v", cfg.Notices, cfg.Licenses)
 	}
 	var none *NoticesConfig
 	if none.DevScopesValue() != "skip" {
@@ -386,9 +377,10 @@ notices:
 	}
 
 	invalid := map[string]string{
-		"reason is required":         "version: 1\nnotices:\n  overrides:\n    - purl: \"pkg:npm/a\"\n      license: MIT\n",
-		"set license, copyright":     "version: 1\nnotices:\n  overrides:\n    - purl: \"pkg:npm/a\"\n      reason: r\n",
-		"must be a package URL":      "version: 1\nnotices:\n  overrides:\n    - purl: \"left-pad\"\n      license: MIT\n      reason: r\n",
+		"reason is required":         "version: 1\nlicenses:\n  overrides:\n    - purl: \"pkg:npm/a@1.0.0\"\n      license: MIT\n",
+		"set license, copyright":     "version: 1\nlicenses:\n  overrides:\n    - purl: \"pkg:npm/a\"\n      reason: r\n",
+		"must pin @version":          "version: 1\nlicenses:\n  overrides:\n    - purl: \"pkg:npm/a\"\n      license: MIT\n      reason: r\n",
+		"without wildcards":          "version: 1\nlicenses:\n  overrides:\n    - purl: \"pkg:npm/*\"\n      choose: MIT\n      reason: r\n",
 		"dev_scopes must be skip":    "version: 1\nnotices:\n  dev_scopes: maybe\n",
 		"inside the repository":      "version: 1\nnotices:\n  include: [\"../secrets.md\"]\n",
 		"notices.exclude[0]: reason": "version: 1\nnotices:\n  exclude:\n    - purl: \"pkg:npm/@a/*\"\n",

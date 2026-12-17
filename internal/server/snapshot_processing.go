@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/hibouhq/hibou/internal/events"
 	"github.com/hibouhq/hibou/internal/findings"
+	"github.com/hibouhq/hibou/internal/repoconfig"
 	"github.com/hibouhq/hibou/internal/sarif"
 	"github.com/hibouhq/hibou/internal/sbom"
 	"github.com/hibouhq/hibou/internal/store"
@@ -284,17 +284,11 @@ func (s *Server) completeArtifactProcessingSnapshot(ctx context.Context, run *ar
 	return nil
 }
 
-// defaultReleaseTagPattern decides which tags are releases (ADR-024 §5) when
-// the repo does not configure its own: semver-ish versions with an optional v
-// prefix (v1.2.3, 1.2, v2.0.0-rc.1). Repos override it as code via
-// `releases.tag_pattern` in .hibou.yaml.
-var defaultReleaseTagPattern = regexp.MustCompile(`^v?\d+\.\d+(\.\d+)?([-+][0-9A-Za-z.-]+)?$`)
-
 var errReleaseTagPolicy = errors.New("release tag policy could not be loaded")
 
 // Only cache successful reads. An absent configuration selects the default,
-// but an unreadable configuration leaves the repository's intent unknown.
-func (s *Server) releaseTagPatternForRepo(ctx context.Context, repoID uuid.UUID) (*regexp.Regexp, error) {
+// but an unreadable or invalid configuration leaves the repository's intent unknown.
+func (s *Server) releaseProductMatcherForRepo(ctx context.Context, repoID uuid.UUID) (*repoconfig.ProductMatcher, error) {
 	memo, _ := ctx.Value(releaseTagPolicyMemoKey{}).(*releaseTagPolicyMemo)
 	if memo != nil {
 		memo.mu.Lock()
@@ -304,11 +298,11 @@ func (s *Server) releaseTagPatternForRepo(ctx context.Context, repoID uuid.UUID)
 		return nil, err
 	}
 	if memo != nil {
-		if pattern, hit := memo.patterns[repoID]; hit {
-			return pattern, nil
+		if matcher, hit := memo.matchers[repoID]; hit {
+			return matcher, nil
 		}
 	}
-	pattern, err := s.loadReleaseTagPattern(ctx, repoID)
+	matcher, err := s.loadReleaseProductMatcher(ctx, repoID)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -316,16 +310,16 @@ func (s *Server) releaseTagPatternForRepo(ctx context.Context, repoID uuid.UUID)
 		return nil, err
 	}
 	if memo != nil {
-		memo.patterns[repoID] = pattern
+		memo.matchers[repoID] = matcher
 	}
-	return pattern, nil
+	return matcher, nil
 }
 
 type releaseTagPolicyMemoKey struct{}
 
 type releaseTagPolicyMemo struct {
 	mu       sync.Mutex
-	patterns map[uuid.UUID]*regexp.Regexp
+	matchers map[uuid.UUID]*repoconfig.ProductMatcher
 }
 
 func hasReleaseTagPolicyMemo(ctx context.Context) bool {
@@ -333,18 +327,19 @@ func hasReleaseTagPolicyMemo(ctx context.Context) bool {
 	return memo != nil
 }
 
-// withReleaseTagPolicyMemo makes releaseTagPatternForRepo resolve each
-// repository's pattern once for the lifetime of ctx. Resolving it reads
+// withReleaseTagPolicyMemo makes releaseProductMatcherForRepo resolve each
+// repository's matcher once for the lifetime of ctx. Resolving it reads
 // .hibou.yaml from the forge, so a caller that handles many tags of one
 // repository in a row must not pay one forge request per tag. A failed read
 // is not remembered: the next tag asks again, as it did before.
 func withReleaseTagPolicyMemo(ctx context.Context) context.Context {
-	return context.WithValue(ctx, releaseTagPolicyMemoKey{}, &releaseTagPolicyMemo{patterns: map[uuid.UUID]*regexp.Regexp{}})
+	return context.WithValue(ctx, releaseTagPolicyMemoKey{}, &releaseTagPolicyMemo{matchers: map[uuid.UUID]*repoconfig.ProductMatcher{}})
 }
 
-func (s *Server) loadReleaseTagPattern(ctx context.Context, repoID uuid.UUID) (*regexp.Regexp, error) {
+func (s *Server) loadReleaseProductMatcher(ctx context.Context, repoID uuid.UUID) (*repoconfig.ProductMatcher, error) {
+	defaultMatcher, _ := (*repoconfig.RepoConfig)(nil).CompileProductMatcher()
 	if s.repoConfigLoader == nil {
-		return defaultReleaseTagPattern, nil
+		return defaultMatcher, nil
 	}
 	repo, err := s.queries.GetRepositoryByID(ctx, repoID)
 	if err != nil {
@@ -355,22 +350,18 @@ func (s *Server) loadReleaseTagPattern(ctx context.Context, repoID uuid.UUID) (*
 	}
 	owner, name, ok := s.boundRepoCoordinates(ctx, repo)
 	if !ok {
-		return defaultReleaseTagPattern, nil
+		return defaultMatcher, nil
 	}
-	cfg, err := s.repoConfigLoader.Load(ctx, repo.Provider, owner, name, repo.DefaultBranch)
+	cfg, err := s.repoConfigLoader.LoadForReporting(ctx, repo.Provider, owner, name, repo.DefaultBranch)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errReleaseTagPolicy, err)
 	}
 	s.persistRepoIncidentConfig(ctx, repo.ID, configOrEmpty(cfg))
-	if cfg == nil {
-		// No .hibou.yaml (or an invalid one, which the loader ignores by
-		// contract): the platform default is the repo's configuration.
-		return defaultReleaseTagPattern, nil
+	matcher, err := cfg.CompileProductMatcher()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errReleaseTagPolicy, err)
 	}
-	if custom := cfg.Releases.CompiledTagPattern(); custom != nil {
-		return custom, nil
-	}
-	return defaultReleaseTagPattern, nil
+	return matcher, nil
 }
 
 // reconcileReleasesForSnapshot derives release state from a freshly completed
@@ -411,11 +402,15 @@ func (s *Server) reconcileReleaseSnapshot(ctx context.Context, snapshotID uuid.U
 	if ref.RefType != store.RefTypeTag {
 		return nil
 	}
-	pattern, err := s.releaseTagPatternForRepo(ctx, ref.RepoID)
+	matcher, err := s.releaseProductMatcherForRepo(ctx, ref.RepoID)
 	if err != nil {
 		return err
 	}
-	if !pattern.MatchString(ref.Name) {
+	productID, matched, err := matcher.Match(ref.Name)
+	if err != nil {
+		return err
+	}
+	if !matched {
 		return nil
 	}
 
@@ -431,6 +426,7 @@ func (s *Server) reconcileReleaseSnapshot(ctx context.Context, snapshotID uuid.U
 			RefID:       ref.ID,
 			SnapshotID:  &snapshotID,
 			Version:     ref.Name,
+			ProductID:   productID,
 			Source:      store.ReleaseSourceTag,
 			PublishedAt: &snapshot.CreatedAt,
 		}); err != nil {

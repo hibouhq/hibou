@@ -18,9 +18,12 @@ import (
 // persistedRepoConfig holds default-branch settings used between forge
 // reads by incident sweeps and offline notice rendering.
 type persistedRepoConfig struct {
+	Distribution string                         `json:"distribution,omitempty"`
+	Products     []repoconfig.ProductConfig     `json:"products,omitempty"`
+	ProductsSet  bool                           `json:"products_set,omitempty"`
+	Licenses     *repoconfig.LicensesConfig     `json:"licenses,omitempty"`
 	Notices      *repoconfig.NoticesConfig      `json:"notices,omitempty"`
 	Dependencies *repoconfig.DependenciesConfig `json:"dependencies,omitempty"`
-	Product      *repoconfig.ProductConfig      `json:"product,omitempty"`
 	Incidents    *repoconfig.IncidentsConfig    `json:"incidents,omitempty"`
 }
 
@@ -30,9 +33,15 @@ func (s *Server) persistRepoIncidentConfig(ctx context.Context, repoID uuid.UUID
 	if s == nil || s.queries == nil || cfg == nil {
 		return
 	}
-	saved := persistedRepoConfig{Product: cfg.Product, Incidents: cfg.Incidents}
+	saved := persistedRepoConfig{
+		Distribution: cfg.Distribution,
+		Products:     cfg.Products,
+		ProductsSet:  cfg.ProductsSet,
+		Licenses:     cfg.Licenses,
+		Incidents:    cfg.Incidents,
+	}
 	if n := cfg.Notices; n != nil {
-		saved.Notices = &repoconfig.NoticesConfig{DevScopes: n.DevScopes, Overrides: n.Overrides, Exclude: n.Exclude}
+		saved.Notices = &repoconfig.NoticesConfig{DevScopes: n.DevScopes, Exclude: n.Exclude}
 	}
 	if d := cfg.Dependencies; d != nil {
 		saved.Dependencies = &repoconfig.DependenciesConfig{Shipped: d.Shipped, NotShipped: d.NotShipped, SBOMCovers: d.SBOMCovers}
@@ -75,19 +84,31 @@ type productIdentity struct {
 func (s *Server) repoProduct(ctx context.Context, org *store.Organization, repo *store.Repository) productIdentity {
 	cfg := s.loadPersistedRepoConfig(ctx, repo.ID)
 	out := productIdentity{PURL: "pkg:generic/" + org.Slug + "/" + repo.Slug, Name: repo.Name}
-	if cfg.Product != nil {
-		if purl := strings.TrimSpace(cfg.Product.PURL); purl != "" {
+	if chosen := primaryProductConfig(cfg.Products); chosen != nil {
+		if purl := strings.TrimSpace(chosen.PURL); purl != "" {
 			out.PURL = purl
 		}
-		if name := strings.TrimSpace(cfg.Product.Name); name != "" {
+		if name := strings.TrimSpace(chosen.Name); name != "" {
 			out.Name = name
 		}
-		out.CPE = strings.TrimSpace(cfg.Product.CPE)
+		out.CPE = strings.TrimSpace(chosen.CPE)
 	}
 	if out.Name == "" {
 		out.Name = repo.Slug
 	}
 	return out
+}
+
+func primaryProductConfig(products []repoconfig.ProductConfig) *repoconfig.ProductConfig {
+	for i := range products {
+		if products[i].ID == repoconfig.DefaultProductID {
+			return &products[i]
+		}
+	}
+	if len(products) == 1 {
+		return &products[0]
+	}
+	return nil
 }
 
 // cpeForVersion fills a product CPE's version field for one release.

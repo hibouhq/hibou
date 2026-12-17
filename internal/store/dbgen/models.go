@@ -2517,6 +2517,7 @@ type Release struct {
 	PendingSnapshotID  uuid.NullUUID   `json:"pending_snapshot_id"`
 	DivergedAt         sql.NullTime    `json:"diverged_at"`
 	DismissedCommitSha sql.NullString  `json:"dismissed_commit_sha"`
+	ProductID          string          `json:"product_id"`
 }
 
 type ReleaseNoticeHistory struct {

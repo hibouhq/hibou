@@ -96,7 +96,7 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 	if err != nil {
 		return notices.Input{}, nil, err
 	}
-	cfg := &repoconfig.RepoConfig{Notices: saved.Notices, Dependencies: saved.Dependencies}
+	cfg := &repoconfig.RepoConfig{Notices: saved.Notices, Dependencies: saved.Dependencies, Licenses: saved.Licenses}
 	shipping := s.buildShippingPolicyWithQueries(ctx, q, org, repo, cfg, labels)
 	if shipping.loadErr != nil {
 		return notices.Input{}, nil, shipping.loadErr
@@ -110,10 +110,12 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 	}
 	in := notices.Input{Evidence: map[string]notices.Evidence{}}
 	var excludePatterns []string
-	if cfg.Notices != nil {
-		for _, o := range cfg.Notices.Overrides {
+	if cfg.Licenses != nil {
+		for _, o := range cfg.Licenses.Overrides {
 			in.Overrides = append(in.Overrides, notices.Override{Purl: o.Purl, License: o.License, Copyright: o.Copyright, Choose: o.Choose, Reason: o.Reason})
 		}
+	}
+	if cfg.Notices != nil {
 		for _, e := range cfg.Notices.Exclude {
 			excludePatterns = append(excludePatterns, e.Purl)
 		}

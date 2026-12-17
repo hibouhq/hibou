@@ -793,13 +793,17 @@ func (s *Server) repairTagReleases(ctx context.Context, repoID uuid.UUID, applie
 		if heads[c.Name] != c.CommitSHA {
 			continue
 		}
-		pattern, err := s.releaseTagPatternForRepo(ctx, repoID)
+		matcher, err := s.releaseProductMatcherForRepo(ctx, repoID)
+		if err != nil {
+			return 0, err
+		}
+		_, matched, err := matcher.Match(c.Name)
 		if err != nil {
 			return 0, err
 		}
 		// Forge releases can adopt a snapshot even outside the tag pattern.
 		// Filter other excluded tags before counting against the batch.
-		if !c.NeedsAttachment && !pattern.MatchString(c.Name) {
+		if !c.NeedsAttachment && !matched {
 			continue
 		}
 		work++

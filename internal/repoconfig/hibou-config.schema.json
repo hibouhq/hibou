@@ -29,9 +29,23 @@
       "$ref": "#/$defs/uploadConfig",
       "description": "Optional upload behavior configuration for snapshot grouping."
     },
-    "releases": {
-      "$ref": "#/$defs/releasesConfig",
-      "description": "Optional release derivation settings (ADR-024): which tags count as releases when their analysis snapshot is uploaded."
+    "distribution": {
+      "type": "string",
+      "enum": [
+        "proprietary-distributed",
+        "proprietary-network",
+        "internal",
+        "oss-permissive",
+        "oss-copyleft"
+      ],
+      "description": "Repository-wide ADR-067 license distribution profile when products[] does not override it."
+    },
+    "products": {
+      "type": "array",
+      "description": "Independent product streams and tag globs (ADR-067). Omit for a single implicit default product; set [] to disable tag release derivation.",
+      "items": {
+        "$ref": "#/$defs/productConfig"
+      }
     },
     "scanners": {
       "type": "object",
@@ -41,12 +55,13 @@
       }
     },
     "dependencies": {
+      "type": "object",
       "$ref": "#/$defs/dependenciesConfig",
       "description": "Built-in dependency inventory (ADR-045) and package signals policy (ADR-048)."
     },
-    "product": {
-      "$ref": "#/$defs/productConfig",
-      "description": "What this repository ships (ADR-053): the product identity VEX statements, advisories and client notices use for its releases."
+    "licenses": {
+      "$ref": "#/$defs/licensesConfig",
+      "description": "Repository-wide license overrides shared across policy gates and third-party notices (ADR-064, ADR-067)."
     },
     "incidents": {
       "$ref": "#/$defs/incidentsConfig",
@@ -54,7 +69,7 @@
     },
     "notices": {
       "$ref": "#/$defs/noticesConfig",
-      "description": "Generated third-party notices (ADR-051): overrides for packages whose licence evidence is wrong or missing, exclusions and hand-maintained additions."
+      "description": "Generated third-party notices (ADR-051): exclusions and hand-maintained additions."
     }
   },
   "$defs": {
@@ -63,22 +78,6 @@
       "additionalProperties": false,
       "properties": {
         "dev_scopes": { "type": "string", "enum": ["skip", "keep"], "description": "Components declared in a dev or test scope: skip (default) leaves them out; keep follows the not-shipped lists only. Use keep when a bundler ships devDependencies." },
-        "overrides": {
-          "type": "array",
-          "description": "Corrections to the licence evidence of a package. Each needs a reason.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["purl", "reason"],
-            "properties": {
-              "purl": { "type": "string", "pattern": "^pkg:", "description": "Package URL, with a version or without one for every version." },
-              "license": { "type": "string", "description": "SPDX identifier or expression to use." },
-              "copyright": { "type": "string", "description": "Copyright line to reproduce." },
-              "choose": { "type": "string", "description": "Alternative to use from an OR licence expression." },
-              "reason": { "type": "string", "minLength": 1, "description": "Why the override is right; shown in the document." }
-            }
-          }
-        },
         "exclude": {
           "type": "array",
           "description": "Packages left out of the notices, typically first-party ones.",
@@ -99,13 +98,68 @@
         }
       }
     },
-    "productConfig": {
+    "licensesConfig": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "overrides": {
+          "type": "array",
+          "description": "Corrections to the licence evidence of a package across gates and notices. Each needs a reason.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["purl", "reason"],
+            "properties": {
+              "purl": { "type": "string", "pattern": "^pkg:", "description": "Package URL. Entries setting `license` must pin @version or @vMajor.* unless matched by dependencies.private_namespaces." },
+              "license": { "type": "string", "description": "SPDX identifier or expression to use." },
+              "copyright": { "type": "string", "description": "Copyright line to reproduce." },
+              "choose": { "type": "string", "description": "Alternative to use from an OR licence expression." },
+              "reason": { "type": "string", "minLength": 1, "description": "Why the override is right; shown in the document and audit trail." }
+            }
+          }
+        }
+      }
+    },
+    "productConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "tags"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$", "description": "Stable identifier for this product stream." },
         "name": { "type": "string", "minLength": 1, "description": "Display name of the product." },
         "purl": { "type": "string", "pattern": "^pkg:[^@]+/[^@]+$", "description": "Version-less package URL, e.g. pkg:generic/<vendor>/<product>. Release versions are appended." },
-        "cpe": { "type": "string", "pattern": "^cpe:2\\.3:", "description": "Optional CPE 2.3 alias for NVD and CPE-based consumers." }
+        "cpe": { "type": "string", "pattern": "^cpe:2\\.3:", "description": "Optional CPE 2.3 alias for NVD and CPE-based consumers." },
+        "tags": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+          ],
+          "description": "Glob or list of globs matching tag names (without refs/tags/)."
+        },
+        "distribution": {
+          "type": "string",
+          "enum": [
+            "proprietary-distributed",
+            "proprietary-network",
+            "internal",
+            "oss-permissive",
+            "oss-copyleft"
+          ],
+          "description": "ADR-067 distribution profile for this product stream."
+        },
+        "license": { "type": "string", "minLength": 1, "description": "SPDX license of the product itself (used to infer OSS profile or copyleft compatibility)." },
+        "paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Repository-relative globs scoping manifests and files belonging to this product."
+        },
+        "notices": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": { "type": "string", "minLength": 1, "description": "Repository-relative path for this product's THIRD_PARTY_NOTICES.md." }
+          }
+        }
       }
     },
     "incidentsConfig": {
@@ -414,17 +468,6 @@
         }
       },
       "description": "Cap on NEW secret findings introduced by a PR."
-    },
-    "releasesConfig": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "tag_pattern": {
-          "type": "string",
-          "format": "regex",
-          "description": "Go regular expression a tag name must match to derive a release. Empty uses the platform default (v-prefixed semver-ish tags: v1.2.3, 1.2, v2.0.0-rc.1)."
-        }
-      }
     },
     "codeThresholds": {
       "type": "object",

@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 	"time"
-
-	"github.com/package-url/packageurl-go"
 
 	"github.com/hibouhq/hibou/internal/cooldown"
 	"github.com/hibouhq/hibou/internal/license"
@@ -27,7 +24,14 @@ type RepoConfig struct {
 	QualityGates []QualityGate   `yaml:"quality_gates,omitempty" json:"quality_gates,omitempty"`
 	Coverage     *CoverageConfig `yaml:"coverage,omitempty" json:"coverage,omitempty"`
 	Upload       *UploadConfig   `yaml:"upload,omitempty" json:"upload,omitempty"`
-	Releases     *ReleasesConfig `yaml:"releases,omitempty" json:"releases,omitempty"`
+	// Distribution sets the repository-wide ADR-067 license profile when
+	// products[] does not override it.
+	Distribution string `yaml:"distribution,omitempty" json:"distribution,omitempty"`
+	// Products configures one or more independent release streams and their
+	// distribution profiles (ADR-067 §2). Absent keeps the implicit default
+	// product; an explicit empty list disables tag release derivation.
+	Products    []ProductConfig `yaml:"products,omitempty" json:"products,omitempty"`
+	ProductsSet bool            `yaml:"-" json:"products_set,omitempty"`
 	// Scanners says how CI runs each tool (ADR-034 §2), keyed by SARIF tool
 	// name. It describes coverage only: which scanners are enabled or
 	// required stays hibou state (ADR-035 D10/D11).
@@ -35,8 +39,9 @@ type RepoConfig struct {
 	// Dependencies configures the built-in inventory (ADR-045 §8) and the
 	// package signals policy (ADR-048 §3–4).
 	Dependencies *DependenciesConfig `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
-	// Product names what the repository ships (ADR-053 §4a).
-	Product *ProductConfig `yaml:"product,omitempty" json:"product,omitempty"`
+	// Licenses configures repository-wide license overrides shared across
+	// policy gates and third-party notices (ADR-064, ADR-067).
+	Licenses *LicensesConfig `yaml:"licenses,omitempty" json:"licenses,omitempty"`
 	// Incidents configures when findings open incidents (ADR-053 §1).
 	Incidents *IncidentsConfig `yaml:"incidents,omitempty" json:"incidents,omitempty"`
 	// Notices configures the generated third-party notices (ADR-051 §5).
@@ -50,24 +55,11 @@ type NoticesConfig struct {
 	// "skip" (default) leaves them out, "keep" follows the not-shipped
 	// lists only. Set "keep" when a bundler ships devDependencies.
 	DevScopes string `yaml:"dev_scopes,omitempty" json:"dev_scopes,omitempty"`
-	// Overrides correct or complete the licence evidence of a package.
-	Overrides []NoticesOverride `yaml:"overrides,omitempty" json:"overrides,omitempty"`
 	// Exclude leaves packages out of the notices: first-party packages.
 	Exclude []NoticesExclude `yaml:"exclude,omitempty" json:"exclude,omitempty"`
 	// Include appends hand-maintained files verbatim, for vendored or
 	// ported code that no inventory lists. Paths relative to .hibou.yaml.
 	Include []string `yaml:"include,omitempty" json:"include,omitempty"`
-}
-
-// NoticesOverride is one `notices.overrides` entry.
-type NoticesOverride struct {
-	// Purl names the package, with a version or without one for all.
-	Purl      string `yaml:"purl" json:"purl"`
-	License   string `yaml:"license,omitempty" json:"license,omitempty"`
-	Copyright string `yaml:"copyright,omitempty" json:"copyright,omitempty"`
-	// Choose picks one alternative of an OR licence expression.
-	Choose string `yaml:"choose,omitempty" json:"choose,omitempty"`
-	Reason string `yaml:"reason" json:"reason"`
 }
 
 // NoticesExclude is one `notices.exclude` entry.
@@ -94,25 +86,6 @@ func validateNoticesConfig(cfg *NoticesConfig) error {
 	case "skip", "keep":
 	default:
 		return fmt.Errorf("notices.dev_scopes must be skip or keep, got %q", cfg.DevScopes)
-	}
-	for i, override := range cfg.Overrides {
-		purl, err := packageurl.FromString(strings.TrimSpace(override.Purl))
-		if err != nil || purl.Name == "" || strings.ContainsAny(override.Purl, "*\r\n") {
-			return fmt.Errorf("notices.overrides[%d].purl must be a package URL (pkg:...), got %q", i, override.Purl)
-		}
-		if strings.TrimSpace(override.Reason) == "" {
-			return fmt.Errorf("notices.overrides[%d]: reason is required", i)
-		}
-		if strings.TrimSpace(override.License) == "" && strings.TrimSpace(override.Copyright) == "" && strings.TrimSpace(override.Choose) == "" {
-			return fmt.Errorf("notices.overrides[%d]: set license, copyright or choose", i)
-		}
-		for _, expression := range []string{override.License, override.Choose} {
-			if expression != "" {
-				if _, err := license.Alternatives(expression); err != nil {
-					return fmt.Errorf("notices.overrides[%d]: %w", i, err)
-				}
-			}
-		}
 	}
 	patterns := make([]string, 0, len(cfg.Exclude))
 	for i, exclude := range cfg.Exclude {
@@ -418,39 +391,26 @@ type UploadConfig struct {
 	Window string `yaml:"window,omitempty" json:"window,omitempty"`
 }
 
-// ReleasesConfig tunes release derivation (ADR-024 §5): which tags count as
-// releases when they carry an analysis snapshot.
-type ReleasesConfig struct {
-	// TagPattern is a Go regular expression a tag name must match to derive a
-	// release. Empty means the platform default (v-prefixed semver-ish tags).
-	TagPattern string `yaml:"tag_pattern,omitempty" json:"tag_pattern,omitempty"`
-}
-
-// CompiledTagPattern returns the configured tag pattern, nil when unset.
-// Parse validated it, so a compile failure here cannot happen for configs
-// that came through Parse.
-func (r *ReleasesConfig) CompiledTagPattern() *regexp.Regexp {
-	if r == nil || strings.TrimSpace(r.TagPattern) == "" {
-		return nil
-	}
-	compiled, err := regexp.Compile(r.TagPattern)
-	if err != nil {
-		return nil
-	}
-	return compiled
-}
-
 func Parse(data []byte) (*RepoConfig, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 
 	var cfg RepoConfig
 	if err := decoder.Decode(&cfg); err != nil {
-		if strings.Contains(err.Error(), "field weaknesses not found") {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "field weaknesses not found"):
 			return nil, fmt.Errorf("decode repo config: quality_gates[].weaknesses was renamed to code, which counts code findings only (ADR-037): %w", err)
+		case strings.Contains(msg, "field product not found"):
+			return nil, fmt.Errorf("decode repo config: top-level product was replaced by products[] (ADR-067): %w", err)
+		case strings.Contains(msg, "field releases not found"):
+			return nil, fmt.Errorf("decode repo config: releases.tag_pattern was replaced by products[].tags globs (ADR-067): %w", err)
+		case strings.Contains(msg, "field overrides not found"):
+			return nil, fmt.Errorf("decode repo config: notices.overrides moved to top-level licenses.overrides (ADR-067): %w", err)
 		}
 		return nil, fmt.Errorf("decode repo config: %w", err)
 	}
+	cfg.ProductsSet = hasTopLevelYAMLKey(data, "products")
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -526,10 +486,14 @@ func DefaultYAML() []byte {
 		"# upload:",
 		"#   window: 10m",
 		"",
-		"# Which tags derive releases when their analysis is uploaded (ADR-024).",
-		"# Default matches v-prefixed semver-ish tags (v1.2.3, 1.2, v2.0.0-rc.1):",
-		"# releases:",
-		"#   tag_pattern: \"^payments-v\\\\d+\\\\.\\\\d+\\\\.\\\\d+$\"",
+		"# Product streams and tag globs (ADR-067). Omit `products:` for a single",
+		"# default product (v1.2.3, 1.2, v2.0.0-rc.1), or set `products: []` for",
+		"# internal repos without tag-derived releases:",
+		"# products:",
+		"#   - id: payments",
+		"#     name: \"Payments Service\"",
+		"#     tags: [\"payments-v*\"]",
+		"#     distribution: proprietary-network",
 		"",
 		"# How CI runs each scanner, keyed by SARIF tool name (ADR-034). Unlisted",
 		"# tools are assumed to scan the whole repository; a scan that covers less",
@@ -587,10 +551,15 @@ func (c *RepoConfig) validate() error {
 	if err := validateDependenciesConfig(c.Dependencies); err != nil {
 		return err
 	}
-	if err := validateReleasesConfig(c.Releases); err != nil {
-		return err
+	if dist := strings.TrimSpace(c.Distribution); dist != "" && !license.ValidDistributionProfile(dist) {
+		return fmt.Errorf("distribution %q is not a valid distribution profile", c.Distribution)
 	}
-	if err := validateProductConfig(c.Product); err != nil {
+	if c.ProductsSet {
+		if err := validateProductsConfig(c.Products); err != nil {
+			return err
+		}
+	}
+	if err := validateLicensesConfig(c.Licenses, c.Dependencies); err != nil {
 		return err
 	}
 	if err := validateIncidentsConfig(c.Incidents); err != nil {
@@ -643,16 +612,6 @@ func (c *RepoConfig) normalizeScanners() error {
 		normalized[key] = run
 	}
 	c.Scanners = normalized
-	return nil
-}
-
-func validateReleasesConfig(releases *ReleasesConfig) error {
-	if releases == nil || strings.TrimSpace(releases.TagPattern) == "" {
-		return nil
-	}
-	if _, err := regexp.Compile(releases.TagPattern); err != nil {
-		return fmt.Errorf("releases.tag_pattern is not a valid regular expression: %w", err)
-	}
 	return nil
 }
 

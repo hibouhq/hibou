@@ -3,8 +3,8 @@
 -- webhooks converge on the same row (ADR-024 §5). Later writers fill what the
 -- earlier one couldn't know without clobbering it — empty JSON payloads and
 -- NULLs keep the stored value, and the row keeps the source that created it.
-INSERT INTO releases (repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, published_at, html_url, source)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO releases (repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, published_at, html_url, source, product_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (repo_id, version) DO UPDATE SET
     ref_id = EXCLUDED.ref_id,
     snapshot_id = COALESCE(EXCLUDED.snapshot_id, releases.snapshot_id),
@@ -98,6 +98,7 @@ LEFT JOIN LATERAL (
     WHERE d.release_id = rel.id AND d.status = 'active'
 ) dep ON true
 WHERE rel.repo_id = sqlc.arg(repo_id)
+  AND (sqlc.arg(product_id)::text = '' OR rel.product_id = sqlc.arg(product_id))
   AND (sqlc.arg(version_query)::text = '' OR position(lower(sqlc.arg(version_query)) IN lower(rel.version)) > 0)
   AND (sqlc.arg(client_slug)::text = '' OR EXISTS (
     SELECT 1 FROM deployments d2
@@ -125,6 +126,7 @@ LEFT JOIN LATERAL (
       AND COALESCE(fa.reason_kind::text, '') != 'false_positive'
 ) risk ON true
 WHERE rel.repo_id = sqlc.arg(repo_id)
+  AND (sqlc.arg(product_id)::text = '' OR rel.product_id = sqlc.arg(product_id))
   AND (sqlc.arg(version_query)::text = '' OR position(lower(sqlc.arg(version_query)) IN lower(rel.version)) > 0)
   AND (sqlc.arg(client_slug)::text = '' OR EXISTS (
     SELECT 1 FROM deployments d2
@@ -188,6 +190,13 @@ UPDATE releases
 SET pending_snapshot_id = NULL,
     diverged_at = NULL,
     dismissed_commit_sha = $2,
+    updated_at = NOW()
+WHERE id = $1
+RETURNING *;
+
+-- name: RemapReleaseProduct :one
+UPDATE releases
+SET product_id = $2,
     updated_at = NOW()
 WHERE id = $1
 RETURNING *;

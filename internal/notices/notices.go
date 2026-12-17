@@ -414,10 +414,10 @@ func buildEntry(c Component, opts Options, classified map[string]classification)
 
 	entry.Gaps = gapsFor(entry, evidence, declared, detected, overridden && override.License != "")
 	if _, err := license.Alternatives(entry.License); err != nil {
-		entry.Gaps = append(entry.Gaps, Gap{GapUnknown, "invalid licence expression", "correct the package metadata or record a valid notices.overrides licence expression"})
+		entry.Gaps = append(entry.Gaps, Gap{GapUnknown, "invalid licence expression", "correct the package metadata or record a valid licenses.overrides licence expression"})
 	}
 	if override.Choose != "" && !strings.EqualFold(strings.TrimSpace(override.Choose), entry.Chosen) {
-		entry.Gaps = append(entry.Gaps, Gap{GapDisagreement, "requested licence choice is not an available alternative", "correct notices.overrides[].choose"})
+		entry.Gaps = append(entry.Gaps, Gap{GapDisagreement, "requested licence choice is not an available alternative", "correct licenses.overrides[].choose"})
 	}
 	return entry, files
 }
@@ -467,7 +467,7 @@ func gapsFor(entry Entry, evidence Evidence, declared string, detected []string,
 	for _, issue := range evidence.Issues {
 		gaps = append(gaps, Gap{GapEvidence, issue, "repair or install the package's complete licence evidence"})
 	}
-	overrideFix := "add a notices.overrides entry in .hibou.yaml with the licence, the copyright line and a reason"
+	overrideFix := "add a licenses.overrides entry in .hibou.yaml with the licence, the copyright line and a reason"
 	switch {
 	case !evidence.Found:
 		gaps = append(gaps, Gap{GapNotFound,
@@ -499,14 +499,14 @@ func gapsFor(entry Entry, evidence Evidence, declared string, detected []string,
 		if len(extra) > 0 {
 			gaps = append(gaps, Gap{GapDisagreement,
 				"declared " + declared + ", licence file is " + strings.Join(extra, ", "),
-				"check which is right and record it in a notices.overrides entry"})
+				"check which is right and record it in a licenses.overrides entry"})
 		}
 	}
 	if len(entry.Copyrights) == 0 && needsCopyrightLine(entry.Chosen) && entry.License != "NOASSERTION" &&
 		(evidence.Found || overridden) && (len(evidence.Files) > 0 || overridden) {
 		gaps = append(gaps, Gap{GapNoCopyright,
 			"licence text has no copyright line",
-			"add a notices.overrides entry with the copyright line"})
+			"add a licenses.overrides entry with the copyright line"})
 	}
 	return gaps
 }
@@ -515,15 +515,24 @@ func gapsFor(entry Entry, evidence Evidence, declared string, detected []string,
 // version wins over one naming every version.
 func matchOverride(overrides []Override, purl string) (Override, bool) {
 	base := PurlBase(purl)
+	clean := stripQualifiers(purl)
+	var prefixMatch *Override
 	var any *Override
 	for i := range overrides {
 		pattern := strings.TrimSpace(overrides[i].Purl)
 		switch {
-		case pattern == purl || pattern == stripQualifiers(purl):
+		case pattern == purl || pattern == clean:
 			return overrides[i], true
+		case strings.HasSuffix(pattern, ".*") && strings.Contains(pattern, "@") && prefixMatch == nil:
+			if strings.HasPrefix(clean, strings.TrimSuffix(pattern, "*")) {
+				prefixMatch = &overrides[i]
+			}
 		case pattern == base && any == nil:
 			any = &overrides[i]
 		}
+	}
+	if prefixMatch != nil {
+		return *prefixMatch, true
 	}
 	if any != nil {
 		return *any, true

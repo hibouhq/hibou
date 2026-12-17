@@ -60,6 +60,12 @@ dependencies:
 # Third-party notices (ADR-051): `make notices` regenerates
 # THIRD_PARTY_NOTICES.md from the Go binary and production UI build.
 # `make check-notices` fails on missing evidence or drift.
+licenses:
+  overrides:
+    - purl: "pkg:npm/lucide-vue-next@1.0.0"
+      license: "ISC AND MIT"
+      reason: "The installed LICENSE includes ISC for Lucide and MIT for portions derived from Feather"
+
 notices:
   # Code ported into the repository, which no lockfile lists.
   include:
@@ -67,7 +73,3 @@ notices:
   exclude:
     - purl: "pkg:golang/github.com/hibouhq/hibou*"
       reason: "Hibou's own main module, not a third-party dependency"
-  overrides:
-    - purl: "pkg:npm/lucide-vue-next@1.0.0"
-      license: "ISC AND MIT"
-      reason: "The installed LICENSE includes ISC for Lucide and MIT for portions derived from Feather"

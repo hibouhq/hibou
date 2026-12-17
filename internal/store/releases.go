@@ -25,6 +25,7 @@ type Release struct {
 	RefID         uuid.UUID       `json:"ref_id"`
 	SnapshotID    *uuid.UUID      `json:"snapshot_id,omitempty"`
 	Version       string          `json:"version"`
+	ProductID     string          `json:"product_id"`
 	BuildMetadata json.RawMessage `json:"build_metadata,omitempty"`
 	ArtifactIDs   json.RawMessage `json:"artifact_ids,omitempty"`
 	Provenance    json.RawMessage `json:"provenance,omitempty"`
@@ -74,6 +75,7 @@ type ReleaseWithRisk struct {
 // ReleaseListFilters narrows the enriched release listing. Zero values mean
 // "no filter".
 type ReleaseListFilters struct {
+	ProductID      string
 	VersionQuery   string
 	ClientSlug     string
 	VulnerableOnly bool
@@ -84,6 +86,7 @@ type UpsertReleaseParams struct {
 	RefID         uuid.UUID
 	SnapshotID    *uuid.UUID
 	Version       string
+	ProductID     string
 	BuildMetadata json.RawMessage
 	ArtifactIDs   json.RawMessage
 	Provenance    json.RawMessage
@@ -99,6 +102,10 @@ func (q *Queries) UpsertRelease(ctx context.Context, params UpsertReleaseParams)
 	if source == "" {
 		source = ReleaseSourceTag
 	}
+	productID := params.ProductID
+	if productID == "" {
+		productID = "default"
+	}
 	row, err := q.db.UpsertRelease(ctx, dbgen.UpsertReleaseParams{
 		RepoID:        params.RepoID,
 		RefID:         params.RefID,
@@ -110,6 +117,7 @@ func (q *Queries) UpsertRelease(ctx context.Context, params UpsertReleaseParams)
 		PublishedAt:   nullTimeFromPtr(params.PublishedAt),
 		HtmlUrl:       nullStringFromPtr(params.HTMLURL),
 		Source:        source,
+		ProductID:     productID,
 	})
 	if err != nil {
 		return nil, err
@@ -166,6 +174,7 @@ func (q *Queries) ListReleasesByRepo(ctx context.Context, repoID uuid.UUID, limi
 func (q *Queries) ListReleasesWithRiskByRepo(ctx context.Context, repoID uuid.UUID, filters ReleaseListFilters, limit, offset int) ([]ReleaseWithRisk, int, error) {
 	rows, err := q.db.ListReleasesWithRiskByRepo(ctx, dbgen.ListReleasesWithRiskByRepoParams{
 		RepoID:         repoID,
+		ProductID:      filters.ProductID,
 		VersionQuery:   filters.VersionQuery,
 		ClientSlug:     filters.ClientSlug,
 		VulnerableOnly: filters.VulnerableOnly,
@@ -186,6 +195,7 @@ func (q *Queries) ListReleasesWithRiskByRepo(ctx context.Context, repoID uuid.UU
 				RefID:             row.RefID,
 				SnapshotID:        uuidPtrFromNull(row.SnapshotID),
 				Version:           row.Version,
+				ProductID:         row.ProductID,
 				BuildMetadata:     row.BuildMetadata,
 				ArtifactIDs:       row.ArtifactIds,
 				Provenance:        row.Provenance,
@@ -224,6 +234,7 @@ func (q *Queries) ListReleasesWithRiskByRepo(ctx context.Context, repoID uuid.UU
 
 	total, err := q.db.CountReleasesWithRiskByRepo(ctx, dbgen.CountReleasesWithRiskByRepoParams{
 		RepoID:         repoID,
+		ProductID:      filters.ProductID,
 		VersionQuery:   filters.VersionQuery,
 		ClientSlug:     filters.ClientSlug,
 		VulnerableOnly: filters.VulnerableOnly,
@@ -330,6 +341,23 @@ func (q *Queries) DismissReleaseDivergence(ctx context.Context, id uuid.UUID, di
 	return releaseFromRow(row), nil
 }
 
+func (q *Queries) RemapReleaseProduct(ctx context.Context, id uuid.UUID, productID string) (*Release, error) {
+	if productID == "" {
+		productID = "default"
+	}
+	row, err := q.db.RemapReleaseProduct(ctx, dbgen.RemapReleaseProductParams{
+		ID:        id,
+		ProductID: productID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return releaseFromRow(row), nil
+}
+
 func (q *Queries) DeleteRelease(ctx context.Context, id uuid.UUID) error {
 	return q.db.DeleteRelease(ctx, id)
 }
@@ -341,6 +369,7 @@ func releaseFromRow(row dbgen.Release) *Release {
 		RefID:              row.RefID,
 		SnapshotID:         uuidPtrFromNull(row.SnapshotID),
 		Version:            row.Version,
+		ProductID:          row.ProductID,
 		BuildMetadata:      row.BuildMetadata,
 		ArtifactIDs:        row.ArtifactIds,
 		Provenance:         row.Provenance,

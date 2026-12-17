@@ -735,7 +735,7 @@ func (s *Server) maybeEnqueueDepExtraction(ctx context.Context, repo *store.Repo
 			reason = store.DepExtractionReasonPush
 		}
 	case store.RefTypeTag:
-		pattern, err := s.releaseTagPatternForRepo(ctx, repo.ID)
+		matcher, err := s.releaseProductMatcherForRepo(ctx, repo.ID)
 		if err != nil {
 			// Inbound push webhooks must still succeed on a transient forge config
 			// outage, whereas poll reconciliation must roll back rather than
@@ -746,8 +746,10 @@ func (s *Server) maybeEnqueueDepExtraction(ctx context.Context, repo *store.Repo
 			}
 			return err
 		}
-		if pattern.MatchString(refName) {
+		if _, matched, err := matcher.Match(refName); err == nil && matched {
 			reason = store.DepExtractionReasonRelease
+		} else if err != nil {
+			return err
 		}
 	}
 	if reason == "" {

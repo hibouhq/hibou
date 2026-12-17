@@ -94,17 +94,19 @@ LEFT JOIN LATERAL (
       AND COALESCE(fa.reason_kind::text, '') != 'false_positive'
 ) risk ON true
 WHERE rel.repo_id = $1
-  AND ($2::text = '' OR position(lower($2) IN lower(rel.version)) > 0)
-  AND ($3::text = '' OR EXISTS (
+  AND ($2::text = '' OR rel.product_id = $2)
+  AND ($3::text = '' OR position(lower($3) IN lower(rel.version)) > 0)
+  AND ($4::text = '' OR EXISTS (
     SELECT 1 FROM deployments d2
     JOIN clients c2 ON c2.id = d2.client_id
-    WHERE d2.release_id = rel.id AND d2.status = 'active' AND c2.slug = $3
+    WHERE d2.release_id = rel.id AND d2.status = 'active' AND c2.slug = $4
   ))
-  AND (NOT $4::boolean OR COALESCE(risk.total_count, 0) > 0)
+  AND (NOT $5::boolean OR COALESCE(risk.total_count, 0) > 0)
 `
 
 type CountReleasesWithRiskByRepoParams struct {
 	RepoID         uuid.UUID `json:"repo_id"`
+	ProductID      string    `json:"product_id"`
 	VersionQuery   string    `json:"version_query"`
 	ClientSlug     string    `json:"client_slug"`
 	VulnerableOnly bool      `json:"vulnerable_only"`
@@ -113,6 +115,7 @@ type CountReleasesWithRiskByRepoParams struct {
 func (q *Queries) CountReleasesWithRiskByRepo(ctx context.Context, arg CountReleasesWithRiskByRepoParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countReleasesWithRiskByRepo,
 		arg.RepoID,
+		arg.ProductID,
 		arg.VersionQuery,
 		arg.ClientSlug,
 		arg.VulnerableOnly,
@@ -138,7 +141,7 @@ SET pending_snapshot_id = NULL,
     dismissed_commit_sha = $2,
     updated_at = NOW()
 WHERE id = $1
-RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha
+RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id
 `
 
 type DismissReleaseDivergenceParams struct {
@@ -169,12 +172,13 @@ func (q *Queries) DismissReleaseDivergence(ctx context.Context, arg DismissRelea
 		&i.PendingSnapshotID,
 		&i.DivergedAt,
 		&i.DismissedCommitSha,
+		&i.ProductID,
 	)
 	return i, err
 }
 
 const getReleaseByID = `-- name: GetReleaseByID :one
-SELECT id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha FROM releases WHERE id = $1
+SELECT id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id FROM releases WHERE id = $1
 `
 
 func (q *Queries) GetReleaseByID(ctx context.Context, id uuid.UUID) (Release, error) {
@@ -198,12 +202,13 @@ func (q *Queries) GetReleaseByID(ctx context.Context, id uuid.UUID) (Release, er
 		&i.PendingSnapshotID,
 		&i.DivergedAt,
 		&i.DismissedCommitSha,
+		&i.ProductID,
 	)
 	return i, err
 }
 
 const getReleaseByRepoAndID = `-- name: GetReleaseByRepoAndID :one
-SELECT id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha FROM releases WHERE repo_id = $1 AND id = $2
+SELECT id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id FROM releases WHERE repo_id = $1 AND id = $2
 `
 
 type GetReleaseByRepoAndIDParams struct {
@@ -232,12 +237,13 @@ func (q *Queries) GetReleaseByRepoAndID(ctx context.Context, arg GetReleaseByRep
 		&i.PendingSnapshotID,
 		&i.DivergedAt,
 		&i.DismissedCommitSha,
+		&i.ProductID,
 	)
 	return i, err
 }
 
 const getReleaseByRepoVersion = `-- name: GetReleaseByRepoVersion :one
-SELECT id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha FROM releases WHERE repo_id = $1 AND version = $2
+SELECT id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id FROM releases WHERE repo_id = $1 AND version = $2
 `
 
 type GetReleaseByRepoVersionParams struct {
@@ -266,6 +272,7 @@ func (q *Queries) GetReleaseByRepoVersion(ctx context.Context, arg GetReleaseByR
 		&i.PendingSnapshotID,
 		&i.DivergedAt,
 		&i.DismissedCommitSha,
+		&i.ProductID,
 	)
 	return i, err
 }
@@ -302,7 +309,7 @@ func (q *Queries) ListReleasePinnedSnapshotIDs(ctx context.Context) ([]uuid.Null
 }
 
 const listReleasesByOrg = `-- name: ListReleasesByOrg :many
-SELECT r.id, r.repo_id, r.ref_id, r.snapshot_id, r.version, r.build_metadata, r.artifact_ids, r.provenance, r.image_digests, r.published_at, r.created_at, r.updated_at, r.html_url, r.source, r.pending_snapshot_id, r.diverged_at, r.dismissed_commit_sha FROM releases r
+SELECT r.id, r.repo_id, r.ref_id, r.snapshot_id, r.version, r.build_metadata, r.artifact_ids, r.provenance, r.image_digests, r.published_at, r.created_at, r.updated_at, r.html_url, r.source, r.pending_snapshot_id, r.diverged_at, r.dismissed_commit_sha, r.product_id FROM releases r
 JOIN repositories repo ON repo.id = r.repo_id
 WHERE repo.org_id = $1
 ORDER BY r.created_at DESC
@@ -342,6 +349,7 @@ func (q *Queries) ListReleasesByOrg(ctx context.Context, arg ListReleasesByOrgPa
 			&i.PendingSnapshotID,
 			&i.DivergedAt,
 			&i.DismissedCommitSha,
+			&i.ProductID,
 		); err != nil {
 			return nil, err
 		}
@@ -357,7 +365,7 @@ func (q *Queries) ListReleasesByOrg(ctx context.Context, arg ListReleasesByOrgPa
 }
 
 const listReleasesByRepo = `-- name: ListReleasesByRepo :many
-SELECT id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha FROM releases WHERE repo_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3
+SELECT id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id FROM releases WHERE repo_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3
 `
 
 type ListReleasesByRepoParams struct {
@@ -393,6 +401,7 @@ func (q *Queries) ListReleasesByRepo(ctx context.Context, arg ListReleasesByRepo
 			&i.PendingSnapshotID,
 			&i.DivergedAt,
 			&i.DismissedCommitSha,
+			&i.ProductID,
 		); err != nil {
 			return nil, err
 		}
@@ -409,7 +418,7 @@ func (q *Queries) ListReleasesByRepo(ctx context.Context, arg ListReleasesByRepo
 
 const listReleasesWithRiskByRepo = `-- name: ListReleasesWithRiskByRepo :many
 SELECT
-    rel.id, rel.repo_id, rel.ref_id, rel.snapshot_id, rel.version, rel.build_metadata, rel.artifact_ids, rel.provenance, rel.image_digests, rel.published_at, rel.created_at, rel.updated_at, rel.html_url, rel.source, rel.pending_snapshot_id, rel.diverged_at, rel.dismissed_commit_sha,
+    rel.id, rel.repo_id, rel.ref_id, rel.snapshot_id, rel.version, rel.build_metadata, rel.artifact_ids, rel.provenance, rel.image_digests, rel.published_at, rel.created_at, rel.updated_at, rel.html_url, rel.source, rel.pending_snapshot_id, rel.diverged_at, rel.dismissed_commit_sha, rel.product_id,
     ref.name AS ref_name,
     COALESCE(risk.critical_count, 0)::bigint AS critical_count,
     COALESCE(risk.high_count, 0)::bigint AS high_count,
@@ -473,19 +482,21 @@ LEFT JOIN LATERAL (
     WHERE d.release_id = rel.id AND d.status = 'active'
 ) dep ON true
 WHERE rel.repo_id = $1
-  AND ($2::text = '' OR position(lower($2) IN lower(rel.version)) > 0)
-  AND ($3::text = '' OR EXISTS (
+  AND ($2::text = '' OR rel.product_id = $2)
+  AND ($3::text = '' OR position(lower($3) IN lower(rel.version)) > 0)
+  AND ($4::text = '' OR EXISTS (
     SELECT 1 FROM deployments d2
     JOIN clients c2 ON c2.id = d2.client_id
-    WHERE d2.release_id = rel.id AND d2.status = 'active' AND c2.slug = $3
+    WHERE d2.release_id = rel.id AND d2.status = 'active' AND c2.slug = $4
   ))
-  AND (NOT $4::boolean OR COALESCE(risk.total_count, 0) > 0)
+  AND (NOT $5::boolean OR COALESCE(risk.total_count, 0) > 0)
 ORDER BY rel.created_at DESC
-LIMIT $6 OFFSET $5
+LIMIT $7 OFFSET $6
 `
 
 type ListReleasesWithRiskByRepoParams struct {
 	RepoID         uuid.UUID `json:"repo_id"`
+	ProductID      string    `json:"product_id"`
 	VersionQuery   string    `json:"version_query"`
 	ClientSlug     string    `json:"client_slug"`
 	VulnerableOnly bool      `json:"vulnerable_only"`
@@ -511,6 +522,7 @@ type ListReleasesWithRiskByRepoRow struct {
 	PendingSnapshotID  uuid.NullUUID   `json:"pending_snapshot_id"`
 	DivergedAt         sql.NullTime    `json:"diverged_at"`
 	DismissedCommitSha sql.NullString  `json:"dismissed_commit_sha"`
+	ProductID          string          `json:"product_id"`
 	RefName            string          `json:"ref_name"`
 	CriticalCount      int64           `json:"critical_count"`
 	HighCount          int64           `json:"high_count"`
@@ -532,6 +544,7 @@ type ListReleasesWithRiskByRepoRow struct {
 func (q *Queries) ListReleasesWithRiskByRepo(ctx context.Context, arg ListReleasesWithRiskByRepoParams) ([]ListReleasesWithRiskByRepoRow, error) {
 	rows, err := q.db.QueryContext(ctx, listReleasesWithRiskByRepo,
 		arg.RepoID,
+		arg.ProductID,
 		arg.VersionQuery,
 		arg.ClientSlug,
 		arg.VulnerableOnly,
@@ -563,6 +576,7 @@ func (q *Queries) ListReleasesWithRiskByRepo(ctx context.Context, arg ListReleas
 			&i.PendingSnapshotID,
 			&i.DivergedAt,
 			&i.DismissedCommitSha,
+			&i.ProductID,
 			&i.RefName,
 			&i.CriticalCount,
 			&i.HighCount,
@@ -589,13 +603,52 @@ func (q *Queries) ListReleasesWithRiskByRepo(ctx context.Context, arg ListReleas
 	return items, nil
 }
 
+const remapReleaseProduct = `-- name: RemapReleaseProduct :one
+UPDATE releases
+SET product_id = $2,
+    updated_at = NOW()
+WHERE id = $1
+RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id
+`
+
+type RemapReleaseProductParams struct {
+	ID        uuid.UUID `json:"id"`
+	ProductID string    `json:"product_id"`
+}
+
+func (q *Queries) RemapReleaseProduct(ctx context.Context, arg RemapReleaseProductParams) (Release, error) {
+	row := q.db.QueryRowContext(ctx, remapReleaseProduct, arg.ID, arg.ProductID)
+	var i Release
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.RefID,
+		&i.SnapshotID,
+		&i.Version,
+		&i.BuildMetadata,
+		&i.ArtifactIds,
+		&i.Provenance,
+		pq.Array(&i.ImageDigests),
+		&i.PublishedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.HtmlUrl,
+		&i.Source,
+		&i.PendingSnapshotID,
+		&i.DivergedAt,
+		&i.DismissedCommitSha,
+		&i.ProductID,
+	)
+	return i, err
+}
+
 const setReleaseDivergence = `-- name: SetReleaseDivergence :one
 UPDATE releases
 SET pending_snapshot_id = $2,
     diverged_at = NOW(),
     updated_at = NOW()
 WHERE id = $1
-RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha
+RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id
 `
 
 type SetReleaseDivergenceParams struct {
@@ -626,6 +679,7 @@ func (q *Queries) SetReleaseDivergence(ctx context.Context, arg SetReleaseDiverg
 		&i.PendingSnapshotID,
 		&i.DivergedAt,
 		&i.DismissedCommitSha,
+		&i.ProductID,
 	)
 	return i, err
 }
@@ -638,7 +692,7 @@ SET snapshot_id = $2,
     dismissed_commit_sha = NULL,
     updated_at = NOW()
 WHERE id = $1
-RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha
+RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id
 `
 
 type SetReleaseSnapshotParams struct {
@@ -669,13 +723,14 @@ func (q *Queries) SetReleaseSnapshot(ctx context.Context, arg SetReleaseSnapshot
 		&i.PendingSnapshotID,
 		&i.DivergedAt,
 		&i.DismissedCommitSha,
+		&i.ProductID,
 	)
 	return i, err
 }
 
 const upsertRelease = `-- name: UpsertRelease :one
-INSERT INTO releases (repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, published_at, html_url, source)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO releases (repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, published_at, html_url, source, product_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (repo_id, version) DO UPDATE SET
     ref_id = EXCLUDED.ref_id,
     snapshot_id = COALESCE(EXCLUDED.snapshot_id, releases.snapshot_id),
@@ -685,7 +740,7 @@ ON CONFLICT (repo_id, version) DO UPDATE SET
     published_at = COALESCE(EXCLUDED.published_at, releases.published_at),
     html_url = COALESCE(EXCLUDED.html_url, releases.html_url),
     updated_at = NOW()
-RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha
+RETURNING id, repo_id, ref_id, snapshot_id, version, build_metadata, artifact_ids, provenance, image_digests, published_at, created_at, updated_at, html_url, source, pending_snapshot_id, diverged_at, dismissed_commit_sha, product_id
 `
 
 type UpsertReleaseParams struct {
@@ -699,6 +754,7 @@ type UpsertReleaseParams struct {
 	PublishedAt   sql.NullTime    `json:"published_at"`
 	HtmlUrl       sql.NullString  `json:"html_url"`
 	Source        string          `json:"source"`
+	ProductID     string          `json:"product_id"`
 }
 
 // Release identity is (repo_id, version): API/CLI creates and forge release
@@ -717,6 +773,7 @@ func (q *Queries) UpsertRelease(ctx context.Context, arg UpsertReleaseParams) (R
 		arg.PublishedAt,
 		arg.HtmlUrl,
 		arg.Source,
+		arg.ProductID,
 	)
 	var i Release
 	err := row.Scan(
@@ -737,6 +794,7 @@ func (q *Queries) UpsertRelease(ctx context.Context, arg UpsertReleaseParams) (R
 		&i.PendingSnapshotID,
 		&i.DivergedAt,
 		&i.DismissedCommitSha,
+		&i.ProductID,
 	)
 	return i, err
 }

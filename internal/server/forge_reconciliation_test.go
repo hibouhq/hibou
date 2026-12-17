@@ -603,7 +603,7 @@ func TestReleaseTagPolicyContextError(t *testing.T) {
 	srv := &Server{}
 	ctx := withReleaseTagPolicyMemo(context.Background())
 	id := uuid.New()
-	if _, err := srv.releaseTagPatternForRepo(ctx, id); err != nil {
+	if _, err := srv.releaseProductMatcherForRepo(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
@@ -612,7 +612,7 @@ func TestReleaseTagPolicyContextError(t *testing.T) {
 	defer stop()
 	for _, done := range []context.Context{canceled, expired} {
 		for _, repoID := range []uuid.UUID{id, uuid.New()} {
-			if _, err := srv.releaseTagPatternForRepo(done, repoID); !errors.Is(err, done.Err()) {
+			if _, err := srv.releaseProductMatcherForRepo(done, repoID); !errors.Is(err, done.Err()) {
 				t.Fatalf("got %v, want %v", err, done.Err())
 			}
 		}

@@ -13,18 +13,6 @@ import (
 	"github.com/hibouhq/hibou/internal/filterquery"
 )
 
-// ProductConfig names the product a repository ships (ADR-053 §4a): the
-// identity VEX statements and advisories use for its releases. The purl is
-// version-less; release versions are appended. Without it hibou uses
-// pkg:generic/<org>/<repo>.
-type ProductConfig struct {
-	Name string `yaml:"name,omitempty" json:"name,omitempty"`
-	PURL string `yaml:"purl,omitempty" json:"purl,omitempty"`
-	// CPE is an optional alias, for NVD and CPE-based consumers, with the
-	// version field left as "*" or "-" (filled per release).
-	CPE string `yaml:"cpe,omitempty" json:"cpe,omitempty"`
-}
-
 // IncidentsConfig is the `incidents` section (ADR-053 §1).
 type IncidentsConfig struct {
 	// Owner receives signals and countdowns: "user:<login>" or "team:<slug>".
@@ -210,24 +198,6 @@ func validateIncidentsConfig(cfg *IncidentsConfig) error {
 		if err := ValidateIncidentRule(rule, index); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func validateProductConfig(cfg *ProductConfig) error {
-	if cfg == nil {
-		return nil
-	}
-	if purl := strings.TrimSpace(cfg.PURL); purl != "" {
-		if !strings.HasPrefix(purl, "pkg:") || !strings.Contains(purl, "/") {
-			return fmt.Errorf("product.purl must be a package URL such as pkg:generic/<vendor>/<product> (got %q)", purl)
-		}
-		if strings.Contains(purl[strings.LastIndex(purl, "/"):], "@") {
-			return fmt.Errorf("product.purl must not carry a version; release versions are appended (got %q)", purl)
-		}
-	}
-	if cpe := strings.TrimSpace(cfg.CPE); cpe != "" && !strings.HasPrefix(cpe, "cpe:2.3:") {
-		return fmt.Errorf("product.cpe must be a CPE 2.3 name (got %q)", cpe)
 	}
 	return nil
 }

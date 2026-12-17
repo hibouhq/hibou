@@ -61,6 +61,7 @@ func (s *Server) pinReleaseSnapshot(ctx context.Context, snapshotID uuid.UUID) e
 // @Param        slug        path      string  true   "Organization slug"
 // @Param        repoSlug    path      string  true   "Repository slug"
 // @Param        q           query     string  false  "Version substring filter"
+// @Param        product_id  query     string  false  "Filter releases by product stream ID"
 // @Param        client      query     string  false  "Only releases an org client (by slug) has an active deployment of"
 // @Param        vulnerable  query     bool    false  "Only releases with at least one open finding"
 // @Param        page        query     int     false  "Page number"
@@ -78,6 +79,7 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filters := store.ReleaseListFilters{
+		ProductID:      strings.TrimSpace(r.URL.Query().Get("product_id")),
 		VersionQuery:   strings.TrimSpace(r.URL.Query().Get("q")),
 		ClientSlug:     strings.TrimSpace(r.URL.Query().Get("client")),
 		VulnerableOnly: r.URL.Query().Get("vulnerable") == "true",

@@ -96,11 +96,23 @@ var categoryByPrefix = map[string]Category{
 	"cal-":  CategoryNetworkCopyleft,
 
 	// source-available (not open source)
-	"busl-":          CategorySourceAvailable,
-	"elastic-2.0":    CategorySourceAvailable,
-	"commons-clause": CategorySourceAvailable,
-	"cc-by-nc":       CategorySourceAvailable,
-	"cc-by-nd":       CategorySourceAvailable,
+	"busl-":                   CategorySourceAvailable,
+	"elastic-2.0":             CategorySourceAvailable,
+	"commons-clause":          CategorySourceAvailable,
+	"cc-by-nc":                CategorySourceAvailable,
+	"cc-by-nd":                CategorySourceAvailable,
+	"polyform-noncommercial":  CategorySourceAvailable,
+	"polyform-small-business": CategorySourceAvailable,
+}
+
+// IsNonCommercial reports whether a license identifier carries a non-commercial
+// restriction (such as CC-BY-NC-* or PolyForm-Noncommercial-*).
+func IsNonCommercial(id string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(id))
+	normalized = strings.TrimSuffix(normalized, " license")
+	base, _, _ := strings.Cut(normalized, " with ")
+	base = strings.ToLower(canonicalAtom(strings.TrimSpace(base)))
+	return strings.HasPrefix(base, "cc-by-nc") || strings.HasPrefix(base, "polyform-noncommercial")
 }
 
 func proprietaryMarker(id string) bool {

@@ -533,11 +533,25 @@ func (s *Server) handleReleaseWebhookEvent(r *http.Request, providerID string, e
 	// release must not silently repoint it (the reconcile pass on snapshot
 	// completion owns re-tag divergence, ADR-024 §5).
 	var snapshotID *uuid.UUID
+	productID := "default"
 	existing, err := s.queries.GetReleaseByRepoVersion(r.Context(), repo.ID, tagName)
 	if err != nil {
 		return err
 	}
-	if existing == nil {
+	if existing != nil {
+		productID = existing.ProductID
+	} else {
+		matcher, err := s.releaseProductMatcherForRepo(r.Context(), repo.ID)
+		if err != nil {
+			return err
+		}
+		matchedID, matched, err := matcher.Match(tagName)
+		if err != nil {
+			return err
+		}
+		if matched {
+			productID = matchedID
+		}
 		var snapshot *store.Snapshot
 		if ref.LatestCommitSHA != nil {
 			snapshot, err = s.queries.GetSnapshotByRefCommit(r.Context(), ref.ID, *ref.LatestCommitSHA)
@@ -571,6 +585,7 @@ func (s *Server) handleReleaseWebhookEvent(r *http.Request, providerID string, e
 		RefID:         ref.ID,
 		SnapshotID:    snapshotID,
 		Version:       tagName,
+		ProductID:     productID,
 		BuildMetadata: buildMetadata,
 		HTMLURL:       htmlURL,
 		Source:        store.ReleaseSourceForge,

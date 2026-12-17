@@ -5155,6 +5155,8 @@ definitions:
           Re-tag divergence (ADR-024 §5): the tag now points at a different commit
           than the analyzed build clients run. Nil = aligned.
         type: string
+      product_id:
+        type: string
       provenance:
         items:
           type: integer
@@ -5273,6 +5275,8 @@ definitions:
         description: |-
           Re-tag divergence (ADR-024 §5): the tag now points at a different commit
           than the analyzed build clients run. Nil = aligned.
+        type: string
+      product_id:
         type: string
       provenance:
         items:
@@ -10757,6 +10761,10 @@ paths:
       - description: Version substring filter
         in: query
         name: q
+        type: string
+      - description: Filter releases by product stream ID
+        in: query
+        name: product_id
         type: string
       - description: Only releases an org client (by slug) has an active deployment
           of
