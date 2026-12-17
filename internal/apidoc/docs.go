@@ -7673,6 +7673,12 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
+                        "description": "Product stream ID",
+                        "name": "product",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "markdown (default) or text",
                         "name": "format",
                         "in": "query"
@@ -14068,6 +14074,89 @@ const docTemplate = `{
                 }
             }
         },
+        "license.Category": {
+            "type": "string",
+            "enum": [
+                "permissive",
+                "weak-copyleft",
+                "copyleft",
+                "network-copyleft",
+                "source-available",
+                "public-domain",
+                "unknown"
+            ],
+            "x-enum-varnames": [
+                "CategoryPermissive",
+                "CategoryWeakCopyleft",
+                "CategoryCopyleft",
+                "CategoryNetworkCopyleft",
+                "CategorySourceAvailable",
+                "CategoryPublicDomain",
+                "CategoryUnknown"
+            ]
+        },
+        "license.DistributionProfile": {
+            "type": "string",
+            "enum": [
+                "proprietary-distributed",
+                "proprietary-network",
+                "internal",
+                "oss-permissive",
+                "oss-copyleft"
+            ],
+            "x-enum-varnames": [
+                "ProfileProprietaryDistributed",
+                "ProfileProprietaryNetwork",
+                "ProfileInternal",
+                "ProfileOSSPermissive",
+                "ProfileOSSCopyleft"
+            ]
+        },
+        "license.ProfileOutcome": {
+            "type": "string",
+            "enum": [
+                "allow",
+                "review",
+                "deny"
+            ],
+            "x-enum-varnames": [
+                "OutcomeAllow",
+                "OutcomeReview",
+                "OutcomeDeny"
+            ]
+        },
+        "notices.Contamination": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "$ref": "#/definitions/license.Category"
+                },
+                "license": {
+                    "type": "string"
+                },
+                "module": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "outcome": {
+                    "$ref": "#/definitions/license.ProfileOutcome"
+                },
+                "profile": {
+                    "$ref": "#/definitions/license.DistributionProfile"
+                },
+                "purl": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
         "orgprovision.OnboardableAccount": {
             "type": "object",
             "properties": {
@@ -17680,6 +17769,18 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "contaminations": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/notices.Contamination"
+                    }
+                },
+                "product_id": {
+                    "type": "string"
+                },
+                "profile": {
+                    "type": "string"
                 }
             }
         },

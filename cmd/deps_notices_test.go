@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/licenseclassifier/v2/assets"
+
 	"github.com/hibouhq/hibou/internal/depinventory"
 	"github.com/hibouhq/hibou/internal/repoconfig"
 )
@@ -89,11 +91,14 @@ func TestNoticesIncludeCannotEscapeRepository(t *testing.T) {
 func resetNoticesFlags(t *testing.T) {
 	t.Helper()
 	write, check, format, config, cache, draft := noticesWrite, noticesCheck, noticesFormat, noticesConfigPath, noticesGoModCache, noticesDraft
+	product, dist, force, preview := noticesProduct, noticesDistribution, noticesForce, noticesAllowContaminatedPreview
 	t.Cleanup(func() {
 		noticesWrite, noticesCheck, noticesFormat, noticesConfigPath, noticesGoModCache, noticesDraft = write, check, format, config, cache, draft
+		noticesProduct, noticesDistribution, noticesForce, noticesAllowContaminatedPreview = product, dist, force, preview
 	})
 	noticesWrite, noticesCheck, noticesFormat, noticesConfigPath, noticesGoModCache = "", "", "", "", ""
-	noticesDraft = false
+	noticesProduct, noticesDistribution = "", ""
+	noticesDraft, noticesForce, noticesAllowContaminatedPreview = false, false, false
 }
 
 func TestNoticesCLIWriteCheckAndDraft(t *testing.T) {
@@ -229,5 +234,133 @@ func TestNoticesCLIExplicitSBOMAndTextOutput(t *testing.T) {
 	noticesCheck, noticesWrite = noticesWrite, ""
 	if err := runDepsNotices(context.Background(), []string{target}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNoticesCLIFailClosedAntiContaminationAndProducts(t *testing.T) {
+	resetNoticesFlags(t)
+	root := t.TempDir()
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Refuse writing inside .git.
+	noticesWrite = filepath.Join(root, ".git", "THIRD_PARTY_NOTICES.md")
+	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 2)
+	noticesWrite = ""
+
+	mitBytes, err := assets.ReadLicenseFile("License/MIT/pristine.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gplBytes, err := assets.ReadLicenseFile("License/GPL-2.0/a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Multi-product repo: agent has GPL-2.0 dep in cmd/agent, cloud has MIT dep in cmd/server.
+	writeFile("cmd/agent/package.json", `{"name":"agent","version":"1.0.0","dependencies":{"gpl-dep":"1.0.0"}}`)
+	writeFile("cmd/agent/package-lock.json", `{"name":"agent","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"agent","version":"1.0.0"},"node_modules/gpl-dep":{"version":"1.0.0","license":"GPL-2.0"}}}`)
+	writeFile("cmd/agent/node_modules/gpl-dep/package.json", `{"name":"gpl-dep","version":"1.0.0","license":"GPL-2.0"}`)
+	writeFile("cmd/agent/node_modules/gpl-dep/LICENSE", "Copyright (c) 2025 GPL Author\n\n"+string(gplBytes))
+
+	writeFile("cmd/server/package.json", `{"name":"server","version":"1.0.0","dependencies":{"mit-dep":"1.0.0"}}`)
+	writeFile("cmd/server/package-lock.json", `{"name":"server","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"server","version":"1.0.0"},"node_modules/mit-dep":{"version":"1.0.0","license":"MIT"}}}`)
+	writeFile("cmd/server/node_modules/mit-dep/package.json", `{"name":"mit-dep","version":"1.0.0","license":"MIT"}`)
+	writeFile("cmd/server/node_modules/mit-dep/LICENSE", "Copyright (c) 2025 MIT Author\n\n"+string(mitBytes))
+
+	writeFile(".hibou.yaml", `version: 1
+products:
+  - id: agent
+    tags: "agent/v*"
+    distribution: proprietary-distributed
+    paths: ["cmd/agent/**"]
+  - id: cloud
+    tags: "cloud/v*"
+    distribution: proprietary-network
+    paths: ["cmd/server/**"]
+  - id: tools
+    tags: "tools/v*"
+    distribution: internal
+    paths: ["tools/**"]
+`)
+
+	// Multiple products without --product exits 2.
+	outAgent := filepath.Join(root, "cmd/agent/THIRD_PARTY_NOTICES.md")
+	noticesWrite = outAgent
+	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 2)
+
+	// Contaminated agent fails closed even with --draft and writes zero bytes.
+	noticesProduct = "agent"
+	noticesDraft = true
+	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 1)
+	if _, err := os.Stat(outAgent); !os.IsNotExist(err) {
+		t.Fatalf("contaminated write created %s", outAgent)
+	}
+	noticesDraft = false
+
+	// --allow-contaminated-preview refuses --write and still fails --check.
+	noticesAllowContaminatedPreview = true
+	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 1)
+	noticesWrite, noticesCheck = "", outAgent
+	assertExitCode(t, runDepsNotices(context.Background(), []string{root}), 1)
+	noticesCheck = ""
+	if err := runDepsNotices(context.Background(), []string{root}); err != nil {
+		t.Fatalf("stdout --allow-contaminated-preview failed: %v", err)
+	}
+	noticesAllowContaminatedPreview = false
+
+	// Cloud product scopes to cmd/server/** only and writes cleanly.
+	outCloud := filepath.Join(root, "cmd/server/THIRD_PARTY_NOTICES.md")
+	noticesProduct = "cloud"
+	noticesWrite = outCloud
+	if err := runDepsNotices(context.Background(), []string{root}); err != nil {
+		t.Fatalf("cloud product write failed: %v", err)
+	}
+	cloudBytes, err := os.ReadFile(outCloud)
+	if err != nil || !strings.Contains(string(cloudBytes), "mit-dep") || strings.Contains(string(cloudBytes), "gpl-dep") {
+		t.Fatalf("cloud product notices scoping error: %v\n%s", err, cloudBytes)
+	}
+
+	// Internal product exits 0 and writes nothing without --force.
+	outTools := filepath.Join(root, "tools/THIRD_PARTY_NOTICES.md")
+	noticesProduct = "tools"
+	noticesWrite = outTools
+	if err := runDepsNotices(context.Background(), []string{root}); err != nil {
+		t.Fatalf("internal product failed: %v", err)
+	}
+	if _, err := os.Stat(outTools); !os.IsNotExist(err) {
+		t.Fatalf("internal product wrote file without --force: %v", err)
+	}
+
+	// LicenseRef-Commercial clears agent contamination.
+	writeFile(".hibou.yaml", `version: 1
+products:
+  - id: agent
+    tags: "agent/v*"
+    distribution: proprietary-distributed
+    paths: ["cmd/agent/**"]
+licenses:
+  overrides:
+    - purl: "pkg:npm/gpl-dep@1.0.0"
+      license: "LicenseRef-Commercial"
+      copyright: "Copyright (c) 2026 Commercial Vendor"
+      reason: "Signed commercial agreement #99"
+`)
+	noticesProduct = "agent"
+	noticesWrite = outAgent
+	if err := runDepsNotices(context.Background(), []string{root}); err != nil {
+		t.Fatalf("commercial override failed: %v", err)
+	}
+	agentBytes, err := os.ReadFile(outAgent)
+	if err != nil || !strings.Contains(string(agentBytes), "LicenseRef-Commercial") || strings.Contains(string(agentBytes), "GNU GENERAL PUBLIC LICENSE") {
+		t.Fatalf("commercial override output unexpected: %v\n%s", err, agentBytes)
 	}
 }

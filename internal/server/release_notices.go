@@ -33,6 +33,8 @@ type noticePin struct {
 	previous                    int64
 	ReleaseID                   uuid.UUID
 	SnapshotID                  uuid.UUID
+	ProductID                   string
+	Profile                     string
 	FileClassifiers             map[string][]string
 	at                          time.Time
 	InventoryID                 int64
@@ -137,8 +139,10 @@ func (s *Server) evaluateReleaseNotices(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	v := store.ReleaseNoticeRevision{ReleaseID: rel.ID, Revision: *req.Previous + 1, SnapshotID: req.SnapshotID, Reason: strings.TrimSpace(req.Reason), ActorID: user.ID}
-	err := s.pinNoticeEvaluation(r, org, repo, rel.Version, user.DisplayName, &v)
+	err := s.pinNoticeEvaluation(r, org, repo, rel.Version, rel.ProductID, user.DisplayName, &v)
 	switch {
+	case errors.Is(err, errNoticeProductNotFound):
+		api.JSONError(w, http.StatusConflict, "release product stream is missing from repository configuration")
 	case errors.Is(err, store.ErrNoticeConflict), errors.Is(err, sql.ErrNoRows):
 		api.JSONError(w, 409, "check release inventory and previous revision")
 	case err != nil:
@@ -150,10 +154,10 @@ func (s *Server) evaluateReleaseNotices(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-func (s *Server) pinNoticeEvaluation(r *http.Request, org *store.Organization, repo *store.Repository, version, actor string, v *store.ReleaseNoticeRevision) error {
+func (s *Server) pinNoticeEvaluation(r *http.Request, org *store.Organization, repo *store.Repository, version, productID, actor string, v *store.ReleaseNoticeRevision) error {
 	ctx := r.Context()
-	pin := noticePin{previous: v.Revision - 1, ReleaseID: v.ReleaseID, SnapshotID: v.SnapshotID, Version: version, Scope: map[string]shipped.Decision{}}
-	in, err := s.readNoticeInput(ctx, org, repo, v.SnapshotID, &pin)
+	pin := noticePin{previous: v.Revision - 1, ReleaseID: v.ReleaseID, SnapshotID: v.SnapshotID, ProductID: productID, Version: version, Scope: map[string]shipped.Decision{}}
+	in, err := s.readNoticeInput(ctx, org, repo, v.SnapshotID, productID, &pin)
 	if err != nil {
 		return err
 	}

@@ -727,6 +727,69 @@ definitions:
         description: URL is where the filing is made, when the recipient has a portal.
         type: string
     type: object
+  license.Category:
+    enum:
+    - permissive
+    - weak-copyleft
+    - copyleft
+    - network-copyleft
+    - source-available
+    - public-domain
+    - unknown
+    type: string
+    x-enum-varnames:
+    - CategoryPermissive
+    - CategoryWeakCopyleft
+    - CategoryCopyleft
+    - CategoryNetworkCopyleft
+    - CategorySourceAvailable
+    - CategoryPublicDomain
+    - CategoryUnknown
+  license.DistributionProfile:
+    enum:
+    - proprietary-distributed
+    - proprietary-network
+    - internal
+    - oss-permissive
+    - oss-copyleft
+    type: string
+    x-enum-varnames:
+    - ProfileProprietaryDistributed
+    - ProfileProprietaryNetwork
+    - ProfileInternal
+    - ProfileOSSPermissive
+    - ProfileOSSCopyleft
+  license.ProfileOutcome:
+    enum:
+    - allow
+    - review
+    - deny
+    type: string
+    x-enum-varnames:
+    - OutcomeAllow
+    - OutcomeReview
+    - OutcomeDeny
+  notices.Contamination:
+    properties:
+      category:
+        $ref: '#/definitions/license.Category'
+      license:
+        type: string
+      module:
+        type: string
+      name:
+        type: string
+      outcome:
+        $ref: '#/definitions/license.ProfileOutcome'
+      profile:
+        $ref: '#/definitions/license.DistributionProfile'
+      purl:
+        type: string
+      reason:
+        type: string
+      version:
+        type: string
+    type: object
   orgprovision.OnboardableAccount:
     properties:
       account:
@@ -3233,6 +3296,14 @@ definitions:
         items:
           type: string
         type: array
+      contaminations:
+        items:
+          $ref: '#/definitions/notices.Contamination'
+        type: array
+      product_id:
+        type: string
+      profile:
+        type: string
     type: object
   server.offlineBundleStatus:
     properties:
@@ -10544,6 +10615,10 @@ paths:
       - description: 'Ref name (default: default branch)'
         in: query
         name: ref
+        type: string
+      - description: Product stream ID
+        in: query
+        name: product
         type: string
       - description: markdown (default) or text
         in: query

@@ -16,28 +16,33 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hibouhq/hibou/internal/depinventory"
+	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/notices"
 	"github.com/hibouhq/hibou/internal/publicsnapshot"
 	"github.com/hibouhq/hibou/internal/repoconfig"
 	"github.com/hibouhq/hibou/internal/shipped"
 )
 
-// ---- hibou deps notices (ADR-051 §6) ----
+// ---- hibou deps notices (ADR-051 §6, ADR-067 §3) ----
 
 var (
-	noticesSnapshot     string
-	noticesTrustKey     string
-	noticesWrite        string
-	noticesCheck        string
-	noticesFormat       string
-	noticesDraft        bool
-	noticesConfigPath   string
-	noticesGoModCache   string
-	noticesGoRoot       string
-	noticesMavenRepo    string
-	noticesCargoHome    string
-	noticesSitePackages []string
-	noticesExclude      []string
+	noticesSnapshot                 string
+	noticesTrustKey                 string
+	noticesWrite                    string
+	noticesCheck                    string
+	noticesFormat                   string
+	noticesDraft                    bool
+	noticesProduct                  string
+	noticesDistribution             string
+	noticesForce                    bool
+	noticesAllowContaminatedPreview bool
+	noticesConfigPath               string
+	noticesGoModCache               string
+	noticesGoRoot                   string
+	noticesMavenRepo                string
+	noticesCargoHome                string
+	noticesSitePackages             []string
+	noticesExclude                  []string
 )
 
 var depsNoticesCmd = &cobra.Command{
@@ -85,6 +90,10 @@ func init() {
 	depsNoticesCmd.Flags().StringVar(&noticesCheck, "check", "", "Exit 1, with the diff, if this file differs from the generated notices")
 	depsNoticesCmd.Flags().StringVar(&noticesFormat, "format", "", "Output: markdown, text (default: from the file extension, else markdown)")
 	depsNoticesCmd.Flags().BoolVar(&noticesDraft, "draft", false, "Allow a labeled draft when shipped components have gaps")
+	depsNoticesCmd.Flags().StringVar(&noticesProduct, "product", "", "Product stream ID from products[] in .hibou.yaml")
+	depsNoticesCmd.Flags().StringVar(&noticesDistribution, "distribution", "", "Distribution profile override (proprietary-distributed, proprietary-network, internal, oss-permissive, oss-copyleft)")
+	depsNoticesCmd.Flags().BoolVar(&noticesForce, "force", false, "Generate notices even when distribution is internal")
+	depsNoticesCmd.Flags().BoolVar(&noticesAllowContaminatedPreview, "allow-contaminated-preview", false, "Print a DO NOT DISTRIBUTE preview even when dependencies contaminate the profile")
 	depsNoticesCmd.Flags().StringVar(&noticesConfigPath, "config", "", "Path of .hibou.yaml (default: the directory target, or current directory)")
 	depsNoticesCmd.Flags().StringVar(&noticesGoModCache, "gomodcache", "", "Go module cache (default GOMODCACHE, else GOPATH/pkg/mod)")
 	depsNoticesCmd.Flags().StringVar(&noticesGoRoot, "goroot", "", "Matching Go installation for runtime licence evidence (default local GOROOT)")
@@ -128,6 +137,25 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 	if (writeSet && write == "") || (checkSet && check == "") {
 		return exitError{2, errors.New("--write and --check need a file name")}
 	}
+	if writeSet && isInsideGitDir(write) {
+		return exitError{2, fmt.Errorf("refusing to write notices inside .git: %s", write)}
+	}
+	product, err := selectNoticesProduct(cfg, strings.TrimSpace(noticesProduct))
+	if err != nil {
+		return exitError{2, err}
+	}
+	classifier, err := notices.NewClassifier()
+	if err != nil {
+		return exitError{2, err}
+	}
+	profileRes, projectLicense, err := resolveCLINoticesProfile(cfg, product, cfgDir, classifier)
+	if err != nil {
+		return exitError{2, err}
+	}
+	if profileRes.Profile == license.ProfileInternal && !noticesForce {
+		fmt.Fprintln(os.Stderr, "No external distribution (distribution: internal); third-party notices not required")
+		return nil
+	}
 	format := noticesFormat
 	if format == "" {
 		format = notices.FormatMarkdown
@@ -155,11 +183,10 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 	if warned.Load() {
 		return exitError{2, errors.New("inventory reported warnings; resolve them before generating notices")}
 	}
-	components, skipped, err := shippedComponents(all, cfg)
-	if err != nil {
-		return exitError{2, err}
+	if product != nil && len(product.Paths) > 0 {
+		all = filterComponentsByProductPaths(all, product.Paths)
 	}
-	classifier, err := notices.NewClassifier()
+	components, skipped, err := shippedComponents(all, cfg)
 	if err != nil {
 		return exitError{2, err}
 	}
@@ -196,12 +223,22 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 		}
 		m.Fill(all, components, private, evidence)
 	}
+	productID := repoconfig.DefaultProductID
+	if product != nil && product.ID != "" {
+		productID = product.ID
+	}
 	out, err := notices.BuildContext(ctx, notices.Input{
 		Draft:      noticesDraft,
 		Components: components,
 		Evidence:   evidence,
 		Overrides:  overrides,
 		Included:   included,
+		Policy: &notices.PolicyInput{
+			ProductID:                productID,
+			Profile:                  profileRes.Profile,
+			ProjectLicense:           projectLicense,
+			AllowContaminatedPreview: noticesAllowContaminatedPreview,
+		},
 	}, classifier, format)
 	if err != nil {
 		return exitError{2, err}
@@ -209,8 +246,26 @@ func runDepsNotices(ctx context.Context, targets []string) error {
 	doc, rendered := out.Document, out.Rendered
 
 	reportNotices(doc, skipped)
+	if len(out.Contaminations) > 0 {
+		reportContaminations(productID, profileRes.Profile, write, out.Contaminations)
+	}
 	if err := ctx.Err(); err != nil {
 		return exitError{2, err}
+	}
+
+	if len(out.Contaminations) > 0 {
+		if !noticesAllowContaminatedPreview {
+			return exitError{1, fmt.Errorf("%d shipped component(s) contaminate product %s (%s)", len(out.Contaminations), productID, profileRes.Profile)}
+		}
+		if writeSet {
+			return exitError{1, errors.New("refusing --write with contaminated dependencies; omit --write to print the DO NOT DISTRIBUTE preview to stdout")}
+		}
+		if checkSet {
+			fmt.Print(rendered)
+			return exitError{1, fmt.Errorf("%s cannot pass --check while %d contamination(s) remain", check, len(out.Contaminations))}
+		}
+		fmt.Print(rendered)
+		return nil
 	}
 
 	if !noticesDraft && len(out.Blocking) > 0 {
@@ -557,7 +612,124 @@ func reportNotices(doc *notices.Document, skipped noticesSkipped) {
 	fmt.Fprintln(os.Stderr)
 	for _, entry := range doc.Entries {
 		for _, gap := range entry.Gaps {
-			fmt.Fprintf(os.Stderr, "  - %s\n       fix: %s\n", entry.BlockingReason(gap), gap.Fix)
+			fmt.Fprintf(os.Stderr, "  - %s\n       fix: %s\n", notices.SanitizeDiagnostic(entry.BlockingReason(gap)), notices.SanitizeDiagnostic(gap.Fix))
 		}
 	}
+}
+
+func isInsideGitDir(target string) bool {
+	cleaned := filepath.ToSlash(filepath.Clean(target))
+	return cleaned == ".git" || strings.HasPrefix(cleaned, ".git/") || strings.Contains(cleaned, "/.git/") || strings.HasSuffix(cleaned, "/.git")
+}
+
+func selectNoticesProduct(cfg *repoconfig.RepoConfig, requested string) (*repoconfig.ProductConfig, error) {
+	if cfg == nil || !cfg.ProductsSet {
+		if requested == "" || requested == repoconfig.DefaultProductID {
+			return &repoconfig.ProductConfig{ID: repoconfig.DefaultProductID}, nil
+		}
+		return nil, fmt.Errorf("unknown product %q (no products[] configured; implicit product is %q)", requested, repoconfig.DefaultProductID)
+	}
+	if len(cfg.Products) == 0 {
+		if requested == "" || requested == repoconfig.DefaultProductID {
+			return &repoconfig.ProductConfig{ID: repoconfig.DefaultProductID}, nil
+		}
+		return nil, fmt.Errorf("unknown product %q (products: [] defines no product streams)", requested)
+	}
+	if requested != "" {
+		if p, ok := cfg.ProductByID(requested); ok {
+			return p, nil
+		}
+		ids := make([]string, 0, len(cfg.Products))
+		for _, p := range cfg.Products {
+			ids = append(ids, p.ID)
+		}
+		return nil, fmt.Errorf("unknown product %q (available: %s)", requested, strings.Join(ids, ", "))
+	}
+	if len(cfg.Products) == 1 {
+		return &cfg.Products[0], nil
+	}
+	ids := make([]string, 0, len(cfg.Products))
+	for _, p := range cfg.Products {
+		ids = append(ids, p.ID)
+	}
+	return nil, fmt.Errorf("multiple products configured (%s); pass --product <id>", strings.Join(ids, ", "))
+}
+
+func resolveCLINoticesProfile(cfg *repoconfig.RepoConfig, product *repoconfig.ProductConfig, cfgDir string, classifier notices.Classifier) (license.ProfileResolution, string, error) {
+	var in license.ProfileResolutionInput
+	if flagVal := strings.TrimSpace(noticesDistribution); flagVal != "" {
+		parsed, err := license.ParseDistributionProfile(flagVal)
+		if err != nil {
+			return license.ProfileResolution{}, "", err
+		}
+		in.ProductDistribution = parsed
+	} else if product != nil && strings.TrimSpace(product.Distribution) != "" {
+		in.ProductDistribution = license.DistributionProfile(strings.TrimSpace(product.Distribution))
+	}
+	if cfg != nil && strings.TrimSpace(cfg.Distribution) != "" {
+		in.RepoConfigDistribution = license.DistributionProfile(strings.TrimSpace(cfg.Distribution))
+	}
+	if product != nil {
+		in.ProductLicense = strings.TrimSpace(product.License)
+	}
+	in.RepoLicense = detectRepoLicense(cfgDir, classifier)
+	res, err := license.ResolveProfile(in)
+	if err != nil {
+		return license.ProfileResolution{}, "", err
+	}
+	projectLicense := in.ProductLicense
+	if projectLicense == "" {
+		projectLicense = in.RepoLicense
+	}
+	return res, projectLicense, nil
+}
+
+func detectRepoLicense(dir string, classifier notices.Classifier) string {
+	if dir == "" || classifier == nil {
+		return ""
+	}
+	for _, name := range []string{"LICENSE", "LICENSE.txt", "LICENSE.md"} {
+		data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- reading repository root LICENSE file
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		if len(data) > 128*1024 {
+			data = data[:128*1024]
+		}
+		if id, conf := classifier.Classify(data); id != "" && conf >= 0.8 {
+			return id
+		}
+	}
+	return ""
+}
+
+func filterComponentsByProductPaths(all []depinventory.Component, patterns []string) []depinventory.Component {
+	out := make([]depinventory.Component, 0, len(all))
+	for _, c := range all {
+		if repoconfig.MatchProductPath(patterns, c.Module) || repoconfig.MatchProductPath(patterns, c.Path) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func reportContaminations(productID string, profile license.DistributionProfile, target string, items []notices.Contamination) {
+	dest := target
+	if dest == "" {
+		dest = "THIRD_PARTY_NOTICES.md"
+	}
+	fmt.Fprintf(os.Stderr, "\n✖ License contamination blocked %s (product: %s · distribution: %s)\n\n", notices.SanitizeDiagnostic(dest), notices.SanitizeDiagnostic(productID), profile)
+	for i, item := range items {
+		mod := item.Module
+		if mod == "" {
+			mod = "."
+		}
+		fmt.Fprintf(os.Stderr, "  %d. %s — %s (%s)\n", i+1, item.Purl, item.License, item.Category)
+		fmt.Fprintf(os.Stderr, "     module: %s (shipped: yes)\n", mod)
+		fmt.Fprintf(os.Stderr, "     risk:   %s\n", item.Reason)
+	}
+	fmt.Fprintln(os.Stderr, "     how to resolve:")
+	fmt.Fprintln(os.Stderr, "       a) Replace or remove the contaminating dependency, OR")
+	fmt.Fprintln(os.Stderr, "       b) If it is a build/test tool NOT compiled into the shipped artifact, add it to dependencies.not_shipped in .hibou.yaml, OR")
+	fmt.Fprintln(os.Stderr, "       c) If you hold a commercial license from the author, record it under licenses.overrides with license: \"LicenseRef-Commercial\" and reason.")
 }

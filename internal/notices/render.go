@@ -35,7 +35,9 @@ func summaryLine(doc *Document) string {
 	return line + fmt.Sprintf(", %d components with gaps.", gaps)
 }
 
-func entryLabel(e Entry) string { return strings.TrimSpace(e.Name + " " + e.Version) }
+func entryLabel(e Entry) string {
+	return SanitizeDiagnostic(strings.TrimSpace(e.Name + " " + e.Version))
+}
 
 func licenseLabel(e Entry) string {
 	if e.Chosen != e.License && e.Chosen != "" {
@@ -111,10 +113,10 @@ func renderMarkdown(doc *Document) string {
 	b.WriteString("\n## Components\n")
 	for _, e := range doc.Entries {
 		fmt.Fprintf(&b, "\n### %s\n\n", entryLabel(e))
-		fmt.Fprintf(&b, "- Package: `%s`\n", e.Purl)
-		fmt.Fprintf(&b, "- Licence: %s\n", licenseLabel(e))
+		fmt.Fprintf(&b, "- Package: `%s`\n", SanitizeDiagnostic(e.Purl))
+		fmt.Fprintf(&b, "- Licence: %s\n", SanitizeDiagnostic(licenseLabel(e)))
 		for _, line := range e.Copyrights {
-			fmt.Fprintf(&b, "- %s\n", line)
+			fmt.Fprintf(&b, "- %s\n", SanitizeDiagnostic(line))
 		}
 		for _, id := range e.TextIDs {
 			fmt.Fprintf(&b, "- Licence text: %s\n", textTitle(texts[id]))
@@ -123,7 +125,7 @@ func renderMarkdown(doc *Document) string {
 			b.WriteString("- NOTICE: see \"NOTICE files\" below\n")
 		}
 		if e.Source == SourceOverride {
-			fmt.Fprintf(&b, "- Evidence: override in .hibou.yaml (%s)\n", e.OverrideReason)
+			fmt.Fprintf(&b, "- Evidence: override in .hibou.yaml (%s)\n", SanitizeDiagnostic(e.OverrideReason))
 		}
 		for _, gap := range e.Gaps {
 			fmt.Fprintf(&b, "- Gap: %s\n", gap.Message)
@@ -194,10 +196,10 @@ func renderText(doc *Document) string {
 	b.WriteString("\n" + textRule + "\nCOMPONENTS\n" + textRule + "\n")
 	for _, e := range doc.Entries {
 		fmt.Fprintf(&b, "\n%s\n", entryLabel(e))
-		fmt.Fprintf(&b, "  Package: %s\n", e.Purl)
-		fmt.Fprintf(&b, "  Licence: %s\n", licenseLabel(e))
+		fmt.Fprintf(&b, "  Package: %s\n", SanitizeDiagnostic(e.Purl))
+		fmt.Fprintf(&b, "  Licence: %s\n", SanitizeDiagnostic(licenseLabel(e)))
 		for _, line := range e.Copyrights {
-			fmt.Fprintf(&b, "  %s\n", line)
+			fmt.Fprintf(&b, "  %s\n", SanitizeDiagnostic(line))
 		}
 		for _, id := range e.TextIDs {
 			fmt.Fprintf(&b, "  Licence text: %s\n", textTitle(texts[id]))
@@ -206,7 +208,7 @@ func renderText(doc *Document) string {
 			b.WriteString("  NOTICE: see NOTICE FILES below\n")
 		}
 		if e.Source == SourceOverride {
-			fmt.Fprintf(&b, "  Evidence: override in .hibou.yaml (%s)\n", e.OverrideReason)
+			fmt.Fprintf(&b, "  Evidence: override in .hibou.yaml (%s)\n", SanitizeDiagnostic(e.OverrideReason))
 		}
 		for _, gap := range e.Gaps {
 			fmt.Fprintf(&b, "  Gap: %s\n", gap.Message)

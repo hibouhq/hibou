@@ -31,6 +31,11 @@ type Component struct {
 	// Module is the directory of the manifest that declared the component,
 	// relative to Root ("." at the root).
 	Module string
+	// BrowserBundle marks frontend-bundled JS dependencies under
+	// proprietary-network so distributed rules apply (ADR-067 §1).
+	BrowserBundle bool
+	// Linkage hints static vs dynamic linking (e.g. for LGPL review).
+	Linkage license.LinkageKind
 }
 
 // Source says where a component's licence evidence came from, strongest
@@ -399,6 +404,9 @@ func buildEntry(c Component, opts Options, classified map[string]classification)
 	// Metadata may be wrong. Keep every observed licence/copyright text,
 	// including bundled third-party notices, even when choosing an OR branch.
 	files := evidence.Files
+	if overridden && isCommercialOverride(entry.Chosen) {
+		files = nil
+	}
 	for _, f := range files {
 		entry.Copyrights = append(entry.Copyrights, CopyrightLines(f.Text)...)
 	}
@@ -464,6 +472,7 @@ func filesBeforeDeclaration(detected []string, declared string) string {
 
 func gapsFor(entry Entry, evidence Evidence, declared string, detected []string, overridden bool) []Gap {
 	var gaps []Gap
+	commercial := overridden && isCommercialOverride(entry.Chosen)
 	for _, issue := range evidence.Issues {
 		gaps = append(gaps, Gap{GapEvidence, issue, "repair or install the package's complete licence evidence"})
 	}
@@ -473,7 +482,7 @@ func gapsFor(entry Entry, evidence Evidence, declared string, detected []string,
 		gaps = append(gaps, Gap{GapNotFound,
 			"package not found in the local package caches",
 			"install the exact package version before generating notices; an identifier override cannot supply its text"})
-	case len(evidence.Files) == 0:
+	case len(evidence.Files) == 0 && !commercial:
 		message := "no licence file in the package"
 		if declared != "" {
 			message += "; declared " + declared
@@ -483,15 +492,17 @@ func gapsFor(entry Entry, evidence Evidence, declared string, detected []string,
 	if entry.License == "NOASSERTION" {
 		gaps = append(gaps, Gap{GapUnknown, "licence unknown", overrideFix})
 	}
-	for _, id := range expressionIDs(entry.Chosen) {
-		found := false
-		for _, actual := range detected {
-			for _, detectedID := range expressionIDs(actual) {
-				found = found || strings.EqualFold(id, detectedID)
+	if !commercial {
+		for _, id := range expressionIDs(entry.Chosen) {
+			found := false
+			for _, actual := range detected {
+				for _, detectedID := range expressionIDs(actual) {
+					found = found || strings.EqualFold(id, detectedID)
+				}
 			}
-		}
-		if id != "NOASSERTION" && !found && len(evidence.Files) > 0 {
-			gaps = append(gaps, Gap{GapUnknown, "no identified licence text for " + id, "supply the package's actual licence file; an identifier override does not supply its text"})
+			if id != "NOASSERTION" && !found && len(evidence.Files) > 0 {
+				gaps = append(gaps, Gap{GapUnknown, "no identified licence text for " + id, "supply the package's actual licence file; an identifier override does not supply its text"})
+			}
 		}
 	}
 	if declared != "" && len(detected) > 0 && !overridden {

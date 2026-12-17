@@ -20,16 +20,16 @@ type Input struct {
 	Evidence  map[string]Evidence
 	Overrides []Override
 	Included  []Included
+	Policy    *PolicyInput
 }
 
 // Output is the result of Build.
 type Output struct {
-	Document *Document
-	Rendered string
-	// Blocking lists every gap, one line per component and gap, sorted. It is
-	// empty when the document is complete. A caller that refuses incomplete
-	// notices reports these lines; they do not depend on where the evidence
-	// came from.
+	Document       *Document
+	Rendered       string
+	Contaminations []Contamination
+	// Blocking lists every gap and contamination line, sorted. It is
+	// empty when the document is complete and compliant.
 	Blocking []string
 }
 
@@ -52,13 +52,33 @@ func BuildContext(ctx context.Context, in Input, classifier Classifier, format s
 	if err != nil {
 		return Output{}, err
 	}
-	out := Output{Document: doc, Blocking: doc.BlockingReasons()}
-	if !in.Draft && len(out.Blocking) > 0 {
+	gapBlocking := doc.BlockingReasons()
+	out := Output{
+		Document:       doc,
+		Contaminations: evaluateContaminations(doc, in.Policy),
+		Blocking:       append([]string{}, gapBlocking...),
+	}
+	for _, c := range out.Contaminations {
+		out.Blocking = append(out.Blocking, ContaminationBlockingLine(c))
+	}
+	sort.Strings(out.Blocking)
+	allowPreview := in.Policy != nil && in.Policy.AllowContaminatedPreview
+	if len(out.Contaminations) > 0 && !allowPreview {
+		return out, nil
+	}
+	if !in.Draft && len(gapBlocking) > 0 {
 		return out, nil
 	}
 	out.Rendered, err = Render(doc, format)
 	if err != nil {
 		return Output{}, err
+	}
+	if len(out.Contaminations) > 0 {
+		if strings.EqualFold(format, FormatText) || strings.EqualFold(format, "txt") {
+			out.Rendered = "DO NOT DISTRIBUTE: UNRESOLVED LICENSE CONTAMINATION\n\n" + out.Rendered
+		} else {
+			out.Rendered = "<!-- DO NOT DISTRIBUTE: UNRESOLVED LICENSE CONTAMINATION -->\n\n" + out.Rendered
+		}
 	}
 	return out, ctx.Err()
 }

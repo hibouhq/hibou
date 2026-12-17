@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hibouhq/hibou/internal/api"
+	"github.com/hibouhq/hibou/internal/license"
 	"github.com/hibouhq/hibou/internal/notices"
 	"github.com/hibouhq/hibou/internal/provenance"
 	"github.com/hibouhq/hibou/internal/repoconfig"
@@ -21,11 +22,16 @@ import (
 
 var noticesClassifier = sync.OnceValues(notices.NewClassifier)
 
+var errNoticeProductNotFound = errors.New("product not found")
+
 // noticesBlockedResponse is the body of a refused download.
 type noticesBlockedResponse struct {
 	// Blocking holds the same lines `hibou deps notices` reports for
 	// the same evidence.
-	Blocking []string `json:"blocking"`
+	Blocking       []string                `json:"blocking"`
+	Contaminations []notices.Contamination `json:"contaminations,omitempty"`
+	Profile        string                  `json:"profile,omitempty"`
+	ProductID      string                  `json:"product_id,omitempty"`
 }
 
 // noticesInput assembles what a snapshot's notices depend on from what the
@@ -35,11 +41,11 @@ type noticesBlockedResponse struct {
 //
 // `notices.include` names files of the repository; the server does not hold
 // them, so they are appended by the CLI only.
-func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID) (notices.Input, error) {
-	return s.readNoticeInput(ctx, org, repo, snapshotID, nil)
+func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID, productID string) (notices.Input, error) {
+	return s.readNoticeInput(ctx, org, repo, snapshotID, productID, nil)
 }
 
-func (s *Server) readNoticeInput(ctx context.Context, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID, pin *noticePin) (notices.Input, error) {
+func (s *Server) readNoticeInput(ctx context.Context, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID, productID string, pin *noticePin) (notices.Input, error) {
 	// Inventory replacement and recovery can commit while a download is
 	// being prepared. Read policy, bindings and texts at one revision and
 	// release the connection before classification or writing the response.
@@ -58,7 +64,14 @@ func (s *Server) readNoticeInput(ctx context.Context, org *store.Organization, r
 			return notices.Input{}, err
 		}
 	}
-	in, ids, err := s.shippedNoticeInput(ctx, q, org, repo, snapshotID, pin)
+	var orgPolicy *license.Policy
+	if orgSpec, err := q.GetOrgLicensePolicy(ctx, org.ID); err != nil {
+		return notices.Input{}, err
+	} else if orgSpec != nil && !orgSpec.Empty() {
+		p := orgSpec.Policy()
+		orgPolicy = &p
+	}
+	in, ids, err := s.shippedNoticeInput(ctx, q, org, repo, snapshotID, productID, orgPolicy, pin)
 	if err != nil {
 		return notices.Input{}, err
 	}
@@ -87,7 +100,7 @@ func (s *Server) readNoticeInput(ctx context.Context, org *store.Organization, r
 
 // shippedNoticeInput keeps prefetch and rendering on one distribution policy.
 // The prefetch path needs IDs only, so it never loads existing archive texts.
-func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID, pin *noticePin) (notices.Input, []uuid.UUID, error) {
+func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID, productID string, orgPolicy *license.Policy, pin *noticePin) (notices.Input, []uuid.UUID, error) {
 	saved, err := readPersistedRepoConfig(ctx, q, repo.ID)
 	if err != nil {
 		return notices.Input{}, nil, err
@@ -96,7 +109,26 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 	if err != nil {
 		return notices.Input{}, nil, err
 	}
-	cfg := &repoconfig.RepoConfig{Notices: saved.Notices, Dependencies: saved.Dependencies, Licenses: saved.Licenses}
+	cfg := &repoconfig.RepoConfig{
+		Distribution: saved.Distribution,
+		Products:     saved.Products,
+		ProductsSet:  saved.ProductsSet,
+		Notices:      saved.Notices,
+		Dependencies: saved.Dependencies,
+		Licenses:     saved.Licenses,
+	}
+	product, err := resolveNoticeProduct(cfg, strings.TrimSpace(productID))
+	if err != nil {
+		return notices.Input{}, nil, err
+	}
+	profileRes, err := license.ResolveProfile(license.ProfileResolutionInput{
+		ProductDistribution:    license.DistributionProfile(strings.TrimSpace(product.Distribution)),
+		RepoConfigDistribution: license.DistributionProfile(strings.TrimSpace(cfg.Distribution)),
+		ProductLicense:         strings.TrimSpace(product.License),
+	})
+	if err != nil {
+		return notices.Input{}, nil, err
+	}
 	shipping := s.buildShippingPolicyWithQueries(ctx, q, org, repo, cfg, labels)
 	if shipping.loadErr != nil {
 		return notices.Input{}, nil, shipping.loadErr
@@ -108,7 +140,15 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 			policy.TrustedScopes[strings.ToLower(strings.TrimSpace(c.Ecosystem))] = true
 		}
 	}
-	in := notices.Input{Evidence: map[string]notices.Evidence{}}
+	in := notices.Input{
+		Evidence: map[string]notices.Evidence{},
+		Policy: &notices.PolicyInput{
+			ProductID:      product.ID,
+			Profile:        profileRes.Profile,
+			ProjectLicense: strings.TrimSpace(product.License),
+			OrgPolicy:      orgPolicy,
+		},
+	}
 	var excludePatterns []string
 	if cfg.Licenses != nil {
 		for _, o := range cfg.Licenses.Overrides {
@@ -126,6 +166,8 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 	}
 
 	if pin != nil {
+		pin.ProductID = product.ID
+		pin.Profile = string(profileRes.Profile)
 		pin.Exclusions = excludePatterns
 		pin.Shipped = policy.Overrides.Patterns()
 		for _, src := range policy.Sources {
@@ -138,6 +180,12 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 	var ids []uuid.UUID
 	for _, c := range components {
 		prov := provenance.FromLabels(labels[c.ID])
+		if len(product.Paths) > 0 && !matchesAnyProductPath(product.Paths, prov.Modules, prov.Paths) {
+			if pin != nil {
+				pin.Scope[c.Purl] = shipped.Decision{Reason: "product.paths: excluded"}
+			}
+			continue
+		}
 		decision := policy.Decide(shippedCandidate(c.Purl, c.Ecosystem, prov))
 		if pin != nil {
 			pin.Scope[c.Purl] = decision
@@ -152,9 +200,68 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 			continue
 		}
 		ids = append(ids, c.ID)
-		in.Components = append(in.Components, notices.Component{Purl: c.Purl, Name: c.Name, Version: c.Version, Ecosystem: c.Ecosystem})
+		var mod string
+		if len(prov.Modules) > 0 {
+			mod = prov.Modules[0]
+		}
+		in.Components = append(in.Components, notices.Component{
+			Purl:          c.Purl,
+			Name:          c.Name,
+			Version:       c.Version,
+			Ecosystem:     c.Ecosystem,
+			Module:        mod,
+			BrowserBundle: isBrowserNPMModule(c.Ecosystem, prov.Modules, prov.Paths),
+		})
 	}
 	return in, ids, nil
+}
+
+func resolveNoticeProduct(cfg *repoconfig.RepoConfig, productID string) (*repoconfig.ProductConfig, error) {
+	if productID != "" {
+		if cfg != nil && cfg.ProductsSet && len(cfg.Products) > 0 {
+			if p, ok := cfg.ProductByID(productID); ok {
+				return p, nil
+			}
+			return nil, errNoticeProductNotFound
+		}
+		if productID == repoconfig.DefaultProductID {
+			return &repoconfig.ProductConfig{ID: repoconfig.DefaultProductID}, nil
+		}
+		return nil, errNoticeProductNotFound
+	}
+	if cfg != nil && cfg.ProductsSet && len(cfg.Products) == 1 {
+		return &cfg.Products[0], nil
+	}
+	return &repoconfig.ProductConfig{ID: repoconfig.DefaultProductID}, nil
+}
+
+func matchesAnyProductPath(patterns, modules, paths []string) bool {
+	for _, m := range modules {
+		if repoconfig.MatchProductPath(patterns, m) {
+			return true
+		}
+	}
+	for _, p := range paths {
+		if repoconfig.MatchProductPath(patterns, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBrowserNPMModule(ecosystem string, modules, paths []string) bool {
+	if !strings.EqualFold(strings.TrimSpace(ecosystem), "npm") {
+		return false
+	}
+	for _, candidate := range append(append([]string(nil), modules...), paths...) {
+		lower := strings.ToLower(strings.TrimSpace(candidate))
+		for _, hint := range []string{"site", "web", "frontend", "ui", "client", "browser", "app"} {
+			if lower == hint || strings.HasPrefix(lower, hint+"/") || strings.Contains(lower, "/"+hint+"/") || strings.HasSuffix(lower, "/"+hint) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // handleGetRepoNotices renders the third-party notices of a snapshot from
@@ -169,6 +276,7 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 // @Param        repoSlug  path   string  true   "Repository slug"
 // @Param        snapshot  query  string  false  "Snapshot ID (default: latest on the ref)"
 // @Param        ref       query  string  false  "Ref name (default: default branch)"
+// @Param        product   query  string  false  "Product stream ID"
 // @Param        format    query  string  false  "markdown (default) or text"
 // @Param        draft     query  bool    false  "Allow a labeled preview with gaps"
 // @Success      200  {string}  string
@@ -211,7 +319,12 @@ func (s *Server) handleGetRepoNotices(w http.ResponseWriter, r *http.Request) {
 		api.JSONError(w, http.StatusNotFound, "no dependency inventory for this ref")
 		return
 	}
-	in, err := s.noticesInput(r.Context(), org, repo, snapshot.ID)
+	productID := strings.TrimSpace(r.URL.Query().Get("product"))
+	in, err := s.noticesInput(r.Context(), org, repo, snapshot.ID, productID)
+	if errors.Is(err, errNoticeProductNotFound) {
+		api.JSONError(w, http.StatusNotFound, "product not found in repository configuration")
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		api.JSONError(w, http.StatusNotFound, "no dependency inventory for this snapshot")
 		return
@@ -233,8 +346,27 @@ func (s *Server) handleGetRepoNotices(w http.ResponseWriter, r *http.Request) {
 		api.JSONError(w, http.StatusInternalServerError, "failed to render notices")
 		return
 	}
+	var resolvedProfile, resolvedProduct string
+	if in.Policy != nil {
+		resolvedProfile = string(in.Policy.Profile)
+		resolvedProduct = in.Policy.ProductID
+		w.Header().Set("X-Hibou-Notices-Profile", resolvedProfile)
+	}
+	if len(out.Contaminations) > 0 {
+		api.JSON(w, http.StatusConflict, noticesBlockedResponse{
+			Blocking:       out.Blocking,
+			Contaminations: out.Contaminations,
+			Profile:        resolvedProfile,
+			ProductID:      resolvedProduct,
+		})
+		return
+	}
 	if !draft && len(out.Blocking) > 0 {
-		api.JSON(w, http.StatusConflict, noticesBlockedResponse{Blocking: out.Blocking})
+		api.JSON(w, http.StatusConflict, noticesBlockedResponse{
+			Blocking:  out.Blocking,
+			Profile:   resolvedProfile,
+			ProductID: resolvedProduct,
+		})
 		return
 	}
 	w.Header().Set("Content-Type", contentType)

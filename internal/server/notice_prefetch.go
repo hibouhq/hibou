@@ -96,7 +96,7 @@ func (s *Server) noticeCandidates(ctx context.Context, job store.NoticePrefetch,
 	if err != nil || repo == nil || repo.OrgID != job.OrgID {
 		return nil, err
 	}
-	_, ids, err := s.shippedNoticeInput(ctx, q, org, repo, job.SnapshotID, nil)
+	_, ids, err := s.shippedNoticeInput(ctx, q, org, repo, job.SnapshotID, "", nil, nil)
 	if err != nil {
 		return nil, err
 	}
