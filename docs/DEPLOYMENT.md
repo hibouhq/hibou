@@ -343,11 +343,43 @@ the previous full commit ID. For branch automation, `--wait-remote-ref --to
 <full-commit-id>` waits up to 30 seconds for local tracking confirmation.
 Running that wait synchronously in a pre-push hook would stall the push.
 
-Connected editors send branch names and commit IDs to Hibou when the
-remote-tracking reflog records a push. Disable this with `hibou.notifyPush`
+For a detached Git `pre-push` hook that never stalls `git push`, enable
+`--stdin --detach --source=hook` (reading `<local-ref> <local-oid> <remote-ref>
+<remote-oid>` lines from standard input, converting zero OIDs into branch or
+tag deletions automatically, and returning immediately while a background child
+process delivers the hint):
+
+```bash
+hibou notify-push --remote "$1" --stdin --detach --source=hook
+```
+
+Connected editors send branch updates **and** remote-tracking branch deletions
+when the remote-tracking reflog changes, and poll `GET
+/api/v1/repos/{repoID}/commits/{commitSHA}/completion` so the IDE waits for all
+configured engines (`dependencies`, `secrets`, `fouine`) or stops cleanly when a
+pushed commit is superseded by a newer push. Disable this with `hibou.notifyPush`
 in VS Code or **Notify Hibou after pushes** in JetBrains. Local Mode sends
 no hints. If the forge URL differs from the enrolled repository or a push
 has no reflog evidence, normal polling still works.
+
+#### Explicit forge server write identities
+
+Hibou never reuses an OAuth login credential (`client_id`/`client_secret` or a
+signing-in user's session token) to write pull request checks, commit statuses,
+or sticky PR/MR comments:
+
+- **GitHub App:** set `HIBOU_FORGE_N_APP_ID` and `HIBOU_FORGE_N_PRIVATE_KEY` to
+  publish native Check Runs, commit statuses, and sticky PR comments (`write_identity: github_app`).
+- **Non-App GitHub & GitLab:** set `HIBOU_FORGE_N_TOKEN` (a bot/project/group API
+  token) to enable commit statuses and sticky PR/MR comments (`write_identity: server_token`).
+  Without it, login still succeeds while `Hibou / Quality Gate` writes fail
+  closed rather than falling back to anonymous or user OAuth requests.
+- **Forgejo / Gitea:** set `HIBOU_FORGE_N_TOKEN` to publish commit statuses and
+  sticky PR comments.
+
+Inspect `publication` (`commit_statuses`, `check_runs`, `pr_comments`,
+`write_identity`) on `GET /api/v1/instance/forges/events` to verify each
+configured forge's active write surfaces.
 
 In `poll` and `hybrid` modes, Hibou schedules ref and pull request reads.
 One wake per repository is allowed every ten seconds across workers.

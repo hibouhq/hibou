@@ -892,7 +892,12 @@ func (s *Server) handleForgeDeliveryStatus(w http.ResponseWriter, r *http.Reques
 	}
 	result := []forgeDeliveryStatus{}
 	for _, fc := range s.cfg.Forges {
-		row := forgeDeliveryStatus{Provider: fc.ID, Mode: fc.DeliveryMode(), Scopes: []forgeDeliveryScope{}}
+		row := forgeDeliveryStatus{
+			Provider:    fc.ID,
+			Mode:        fc.DeliveryMode(),
+			Publication: forge.ProviderPublicationCapabilities(s.forges[fc.ID]),
+			Scopes:      []forgeDeliveryScope{},
+		}
 		for _, job := range jobs {
 			if job.Provider == fc.ID {
 				var checkpoint forgeCheckpoint
@@ -915,7 +920,8 @@ type forgeDeliveryScope struct {
 	GatePending bool   `json:"gate_pending"`
 }
 type forgeDeliveryStatus struct {
-	Provider string               `json:"provider"`
-	Mode     string               `json:"mode"`
-	Scopes   []forgeDeliveryScope `json:"scopes"`
+	Provider    string                        `json:"provider"`
+	Mode        string                        `json:"mode"`
+	Publication forge.PublicationCapabilities `json:"publication"`
+	Scopes      []forgeDeliveryScope          `json:"scopes"`
 }
