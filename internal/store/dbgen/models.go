@@ -2519,6 +2519,18 @@ type Release struct {
 	DismissedCommitSha sql.NullString  `json:"dismissed_commit_sha"`
 }
 
+type ReleaseNoticeHistory struct {
+	ReleaseID   uuid.UUID `json:"release_id"`
+	Revision    int64     `json:"revision"`
+	SnapshotID  uuid.UUID `json:"snapshot_id"`
+	ActorID     uuid.UUID `json:"actor_id"`
+	Reason      string    `json:"reason"`
+	EvaluatedAt time.Time `json:"evaluated_at"`
+	InputSha256 string    `json:"input_sha256"`
+	Blocked     bool      `json:"blocked"`
+	Payload     []byte    `json:"payload"`
+}
+
 type RemediationArtifactExpiry struct {
 	ArtifactKey string    `json:"artifact_key"`
 	JobID       uuid.UUID `json:"job_id"`

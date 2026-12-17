@@ -1073,7 +1073,9 @@ func (s *Server) routes(siteFS fs.FS) {
 						r.With(limitScans).Post("/{repoSlug}/releases/extract-all", s.handleExtractAllReleases)
 						r.With(limitScans).Post("/{repoSlug}/releases/{releaseID}/extract", s.handleExtractReleaseDependencies)
 						// Release inventory sources (ADR-046 §4): deliverables analysed by the CLI, revocation by admins.
+						r.Get("/{repoSlug}/releases/{releaseID}/notice-evaluations", s.handleReleaseNotices)
 						r.Get("/{repoSlug}/releases/{releaseID}/sources", s.handleListReleaseSources)
+						r.Post("/{repoSlug}/releases/{releaseID}/notice-evaluations", s.handleReleaseNotices)
 						r.Post("/{repoSlug}/releases/{releaseID}/sources", s.handleRecordReleaseSource)
 						r.Post("/{repoSlug}/releases/{releaseID}/sources/{sourceID}/revoke", s.handleRevokeReleaseSource)
 						r.Post("/{repoSlug}/releases/{releaseID}/sources/{sourceID}/restore", s.handleRestoreReleaseSource)

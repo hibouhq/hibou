@@ -97,6 +97,35 @@ overrides. Two other differences can affect the result.
 - The server also applies organization and repository not-shipped lists.
   The CLI uses the lists in `.hibou.yaml`.
 
+### Release notice history
+
+Organization admins and release managers can record a strict evaluation
+using their user session. Automation tokens cannot access this history.
+Use the release ID and its attached snapshot ID. The inventory must be
+complete and any tag divergence resolved. For the first review use zero
+as the previous revision.
+
+```sh
+url="$HIBOU_SERVER/api/v1/orgs/$PROVIDER/$ORG/repos/$REPO/releases/$RELEASE_ID/notice-evaluations"
+curl -fsS -H "Authorization: Bearer $HIBOU_SESSION" "$url"
+curl -fsS -H "Authorization: Bearer $HIBOU_SESSION" \
+  --json "{\"snapshot_id\":\"$SNAPSHOT_ID\",\"previous_revision\":0,\"reason\":\"Initial release review\"}" "$url"
+curl -fsS -H "Authorization: Bearer $HIBOU_SESSION" "$url?revision=1"
+```
+
+HTTP 201 confirms a saved review. Check `data.blocked` before using it.
+The detailed response contains one entry in `data`. Its `payload` includes
+the pinned inputs and either `markdown` or `blocking` reasons. Treat it as
+private repository data. Each review captures what was available when
+the read transaction began. The live snapshot endpoint above continues
+to reflect current evidence.
+
+GET returns up to 50 summaries, newest first. Pass `?before=N` for older
+entries. To reevaluate, submit the latest revision as `previous_revision`
+and explain the change. On HTTP 409, reload the release and its history
+before retrying. Each review and its audit entry are saved together.
+History is removed with the release.
+
 ### Recover missing texts
 
 The license worker checks the latest default-branch inventory automatically

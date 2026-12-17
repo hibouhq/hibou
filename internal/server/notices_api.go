@@ -36,6 +36,10 @@ type noticesBlockedResponse struct {
 // `notices.include` names files of the repository; the server does not hold
 // them, so they are appended by the CLI only.
 func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID) (notices.Input, error) {
+	return s.readNoticeInput(ctx, org, repo, snapshotID, nil)
+}
+
+func (s *Server) readNoticeInput(ctx context.Context, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID, pin *noticePin) (notices.Input, error) {
 	// Inventory replacement and recovery can commit while a download is
 	// being prepared. Read policy, bindings and texts at one revision and
 	// release the connection before classification or writing the response.
@@ -45,13 +49,28 @@ func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
-	in, ids, err := s.shippedNoticeInput(ctx, q, org, repo, snapshotID)
+	if pin != nil {
+		err = tx.QueryRowContext(ctx, `SELECT inventory_set_id,commit_sha,now() FROM snapshots
+			WHERE id=$1 AND repo_id=$2 AND org_id=$3 AND status='complete' AND inventory_set_id IS NOT NULL
+			AND (SELECT coalesce(max(revision),0) FROM release_notice_history WHERE release_id=$4)=$5`,
+			snapshotID, repo.ID, org.ID, pin.ReleaseID, pin.previous).Scan(&pin.InventoryID, &pin.Commit, &pin.at)
+		if err != nil {
+			return notices.Input{}, err
+		}
+	}
+	in, ids, err := s.shippedNoticeInput(ctx, q, org, repo, snapshotID, pin)
 	if err != nil {
 		return notices.Input{}, err
 	}
 	rows, err := q.ListNoticeEvidence(ctx, org.ID, snapshotID, ids)
 	if err != nil {
 		return notices.Input{}, err
+	}
+	if pin != nil {
+		pin.Sources, err = q.NoticeProvenance(ctx, snapshotID, ids)
+		if err != nil {
+			return notices.Input{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return notices.Input{}, err
@@ -68,7 +87,7 @@ func (s *Server) noticesInput(ctx context.Context, org *store.Organization, repo
 
 // shippedNoticeInput keeps prefetch and rendering on one distribution policy.
 // The prefetch path needs IDs only, so it never loads existing archive texts.
-func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID) (notices.Input, []uuid.UUID, error) {
+func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *store.Organization, repo *store.Repository, snapshotID uuid.UUID, pin *noticePin) (notices.Input, []uuid.UUID, error) {
 	saved, err := readPersistedRepoConfig(ctx, q, repo.ID)
 	if err != nil {
 		return notices.Input{}, nil, err
@@ -104,13 +123,30 @@ func (s *Server) shippedNoticeInput(ctx context.Context, q *store.Queries, org *
 		return notices.Input{}, nil, err
 	}
 
+	if pin != nil {
+		pin.Exclusions = excludePatterns
+		pin.Shipped = policy.Overrides.Patterns()
+		for _, src := range policy.Sources {
+			pin.Lists = append(pin.Lists, noticeList{src.Name, src.List.Patterns()})
+		}
+		pin.TrustedScopes = policy.TrustedScopes
+		pin.Covers = policy.Covers
+		pin.UploadedSBOM = policy.UploadedSBOM
+	}
 	var ids []uuid.UUID
 	for _, c := range components {
 		prov := provenance.FromLabels(labels[c.ID])
-		if !policy.Decide(shippedCandidate(c.Purl, c.Ecosystem, prov)).Shipped {
+		decision := policy.Decide(shippedCandidate(c.Purl, c.Ecosystem, prov))
+		if pin != nil {
+			pin.Scope[c.Purl] = decision
+		}
+		if !decision.Shipped {
 			continue
 		}
-		if _, skip := excluded.Match(c.Purl, c.Ecosystem, append(append([]string{}, prov.Modules...), prov.Paths...)); skip {
+		if pattern, skip := excluded.Match(c.Purl, c.Ecosystem, append(append([]string{}, prov.Modules...), prov.Paths...)); skip {
+			if pin != nil {
+				pin.Scope[c.Purl] = shipped.Decision{Reason: "notices.exclude: " + pattern}
+			}
 			continue
 		}
 		ids = append(ids, c.ID)

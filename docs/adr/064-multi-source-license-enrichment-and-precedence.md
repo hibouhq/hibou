@@ -584,8 +584,14 @@ Distinguish `offline_miss`, `private_scope`, `unsupported_system`,
 `artifact_unavailable` and `provider_unavailable`. Report each attempted
 source and the next action. Only real public provider observations enter
 the shared cache.
-Re-evaluate affected active heads and releases on new evidence or revocation.
-Preserve the previous decision and its inputs for historical review.
+Re-evaluate affected active heads on new evidence or revocation.
+Release notice decisions preserve the evidence and shipping scope read at
+evaluation time. Recovery, import, expiry and revocation never rewrite them.
+Only an administrator or release manager in a user session can explicitly
+record a new decision. Require the expected snapshot, previous revision and
+a reason. Append the decision and audit entry atomically, retaining earlier
+inputs and outcomes until release deletion. Historical success does not
+authorize a new distribution. See [release notice history](../third-party-notices.md#release-notice-history).
 
 #### When to fetch again
 
@@ -749,8 +755,8 @@ entries. This avoids mirroring an entire registry.
 4. **Reproducibility.** Pin the chosen evidence revision for the duration
    of an evaluation. The same policy, scope, evidence and evaluation time
    must produce the same result regardless of acquisition mode. Keep
-   historical inputs subject to retention and record a new evaluation when
-   evidence changes.
+   historical inputs subject to retention. Record changed release evidence
+   on explicit reevaluation.
 
 #### Snapshot and migration cost
 

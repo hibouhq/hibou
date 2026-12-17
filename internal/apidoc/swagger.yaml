@@ -2273,6 +2273,15 @@ definitions:
       team_id:
         type: string
     type: object
+  server.evaluateNoticesRequest:
+    properties:
+      previous_revision:
+        type: integer
+      reason:
+        type: string
+      snapshot_id:
+        type: string
+    type: object
   server.findingAcceptanceRequest:
     properties:
       expires_at:
@@ -5191,6 +5200,29 @@ definitions:
       job_id:
         type: string
       state:
+        type: string
+    type: object
+  store.ReleaseNoticeRevision:
+    properties:
+      actor_id:
+        type: string
+      blocked:
+        type: boolean
+      evaluated_at:
+        type: string
+      input_sha256:
+        type: string
+      payload:
+        items:
+          type: integer
+        type: array
+      reason:
+        type: string
+      release_id:
+        type: string
+      revision:
+        type: integer
+      snapshot_id:
         type: string
     type: object
   store.ReleaseWithRisk:
@@ -10986,6 +11018,107 @@ paths:
       security:
       - BearerAuth: []
       summary: Resolve release divergence
+      tags:
+      - releases
+  /orgs/{provider}/{slug}/repos/{repoSlug}/releases/{releaseID}/notice-evaluations:
+    get:
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Release ID
+        in: path
+        name: releaseID
+        required: true
+        type: string
+      - description: Exact revision including evidence and outcome
+        in: query
+        name: revision
+        type: integer
+      - description: Summaries before revision, newest first, limit 50
+        in: query
+        name: before
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/store.ReleaseNoticeRevision'
+                  type: array
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Review release notice history
+      tags:
+      - releases
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Forge provider
+        in: path
+        name: provider
+        required: true
+        type: string
+      - description: Organization slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Repository slug
+        in: path
+        name: repoSlug
+        required: true
+        type: string
+      - description: Release ID
+        in: path
+        name: releaseID
+        required: true
+        type: string
+      - description: Expected snapshot, previous revision (zero initially) and reason
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/server.evaluateNoticesRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/store.ReleaseNoticeRevision'
+              type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.Response'
+      security:
+      - BearerAuth: []
+      summary: Record a strict release notice evaluation
       tags:
       - releases
   /orgs/{provider}/{slug}/repos/{repoSlug}/remediation/{jobID}:
