@@ -318,3 +318,30 @@ changing the frontend build.
 For other projects, pass
 a build-generated SBOM covering the delivered assets to `hibou deps notices`.
 The CLI does not execute a project's build.
+
+## Product distribution profiles & anti-contamination gate (ADR-067)
+
+Repositories that ship multiple products (for example, a hosted SaaS service and
+a distributed CLI or SDK) can declare `products:` and `distribution:` profiles in
+`.hibou.yaml`:
+
+- `proprietary-distributed` — distributed commercial binaries/appliances (rejects copyleft, network-copyleft, and unreviewed source-available packages)
+- `proprietary-network` — hosted SaaS/network services (rejects `AGPL`/`SSPL`-class network-copyleft while permitting standard build/runtime dependencies)
+- `internal` — private internal services and infrastructure repositories
+- `oss-permissive` / `oss-copyleft` — open-source distributions matched against the repository license
+
+Both `hibou deps notices` and server `GET /notices` evaluate the same
+fail-closed policy before rendering clean output:
+
+- Use `--product <id>` (CLI) or `?product=<id>` (API) to scope notices to a
+  single product stream; override the profile with `--distribution <profile>` or
+  pass `X-Hibou-Notices-Profile`. Server responses include `X-Hibou-Notices-Profile`.
+- Clean `--write` / `--check` and server `GET /notices` fail closed (`409
+  Conflict`, even when `draft=true`) if any shipped component introduces a
+  denied license for the active distribution profile.
+- Use `--allow-contaminated-preview` (CLI, incompatible with `--write`/`--check`)
+  or `--force` (for operator inspection only) when an unshipped preview is
+  needed; contaminated previews carry a `DO NOT DISTRIBUTE` header.
+- Record commercial vendor agreements with `licenses.overrides`
+  (`license: LicenseRef-Commercial`) to clear false-positive contamination while
+  retaining attribution. Writing notices inside `.git` paths is rejected.

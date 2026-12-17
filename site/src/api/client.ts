@@ -314,6 +314,18 @@ export interface RepoProductPosture {
   updated_at: string
 }
 
+export interface ReleaseNoticeRevision {
+  release_id: string
+  revision: number
+  snapshot_id: string
+  actor_id: string
+  reason: string
+  evaluated_at: string
+  input_sha256: string
+  blocked: boolean
+  payload?: Record<string, unknown>
+}
+
 export interface ReleaseInventorySummary {
   enabled: boolean
   eligible: number
@@ -911,9 +923,17 @@ export interface InstanceJobsStats {
 
 export type InstanceJobsWindow = '1h' | '6h' | '24h' | '7d'
 
+export interface ForgePublicationCapabilities {
+  commit_statuses: boolean
+  check_runs: boolean
+  pr_comments: boolean
+  write_identity: 'github_app' | 'server_token' | 'none' | string
+}
+
 export interface ForgeDeliveryStatus {
   provider: string
   mode: 'webhook' | 'poll' | 'hybrid'
+  publication?: ForgePublicationCapabilities
   scopes: {
     id: string
     scope: string
@@ -3215,6 +3235,51 @@ class ApiClient {
   getRepoProductPosture(provider: string, slug: string, repoSlug: string) {
     return this.request<ApiResponse<RepoProductPosture[]>>(
       `/orgs/${provider}/${slug}/repos/${repoSlug}/products/posture`,
+    )
+  }
+
+  async downloadRepoNotices(
+    provider: string,
+    slug: string,
+    repoSlug: string,
+    params: { snapshot: string; product?: string; format?: 'markdown' | 'text' },
+  ): Promise<string> {
+    const query = new URLSearchParams({ snapshot: params.snapshot })
+    query.set('format', params.format ?? 'markdown')
+    if (params.product) {
+      query.set('product', params.product)
+    }
+    const res = await fetch(`${API_BASE}/orgs/${provider}/${slug}/repos/${repoSlug}/notices?${query.toString()}`)
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      const blocked = Array.isArray(body?.data?.blocking) ? body.data.blocking[0] : undefined
+      const message = body?.error?.message || blocked || `HTTP ${res.status}`
+      throw new ApiError(res.status, message, typeof message === 'string' && message.length > 0)
+    }
+    return res.text()
+  }
+
+  listReleaseNoticeEvaluations(
+    provider: string,
+    slug: string,
+    repoSlug: string,
+    releaseId: string,
+  ) {
+    return this.request<ApiResponse<ReleaseNoticeRevision[]>>(
+      `/orgs/${provider}/${slug}/repos/${repoSlug}/releases/${releaseId}/notice-evaluations`,
+    )
+  }
+
+  recordReleaseNoticeEvaluation(
+    provider: string,
+    slug: string,
+    repoSlug: string,
+    releaseId: string,
+    body: { snapshot_id: string; previous_revision: number; reason: string },
+  ) {
+    return this.request<ApiResponse<ReleaseNoticeRevision>>(
+      `/orgs/${provider}/${slug}/repos/${repoSlug}/releases/${releaseId}/notice-evaluations`,
+      { method: 'POST', body: JSON.stringify(body) },
     )
   }
 

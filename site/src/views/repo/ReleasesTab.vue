@@ -401,6 +401,21 @@
                     {{ formatDateTime(release.published_at) }}
                   </dd>
                 </div>
+                <div
+                  v-if="release.product_id || releaseDistributionProfile(release)"
+                  class="flex gap-3"
+                >
+                  <dt class="w-28 shrink-0 text-gray-500">
+                    Product stream
+                  </dt>
+                  <dd class="flex flex-wrap items-center gap-2 text-gray-200">
+                    <span class="font-mono text-xs">{{ release.product_id || 'default' }}</span>
+                    <span
+                      v-if="releaseDistributionProfile(release)"
+                      class="rounded border border-surface-border px-1.5 py-0.5 text-[11px] text-gray-400"
+                    >{{ releaseDistributionProfile(release) }}</span>
+                  </dd>
+                </div>
               </dl>
 
               <div class="mt-3 flex flex-wrap items-center gap-2">
@@ -412,6 +427,28 @@
                   <ShieldAlert class="h-3.5 w-3.5" />
                   View findings ({{ release.open_finding_count }})
                 </RouterLink>
+                <button
+                  v-if="release.snapshot_id"
+                  class="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
+                  :class="releaseContaminationCount(release) > 0
+                    ? 'border-danger/40 bg-danger/10 text-danger'
+                    : 'border-surface-border bg-surface-overlay text-gray-300 hover:border-accent/50 hover:text-white'"
+                  type="button"
+                  :disabled="downloadingNotices === release.id || releaseContaminationCount(release) > 0"
+                  :title="releaseContaminationCount(release) > 0
+                    ? 'Clean notices locked: this product stream has incompatible licenses on the default branch'
+                    : 'Download product-scoped THIRD_PARTY_NOTICES.md for this release'"
+                  @click="downloadNotices(release)"
+                >
+                  <FileDown class="h-3.5 w-3.5" />
+                  {{
+                    releaseContaminationCount(release) > 0
+                      ? 'Notices locked · contaminated'
+                      : downloadingNotices === release.id
+                        ? 'Downloading…'
+                        : 'Download notices (.md)'
+                  }}
+                </button>
                 <button
                   v-if="isReleaseManager && release.snapshot_id && release.inventory?.has_inventory"
                   class="inline-flex items-center gap-1.5 rounded-md border border-surface-border bg-surface-overlay px-3 py-1.5 text-xs font-medium text-gray-300 transition hover:border-accent/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
@@ -536,6 +573,77 @@
                   <code class="mt-1 block select-all font-mono text-[11px] text-gray-200">{{ sources[release.id]!.record_command }}</code>
                 </div>
               </div>
+
+              <!-- Immutable release notice evaluation history (ADR-067 / migration 107) -->
+              <div
+                v-if="isReleaseManager && release.snapshot_id"
+                class="mt-4 border-t border-surface-border-subtle pt-4"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="text-xs font-semibold uppercase tracking-[0.14em] text-gray-500">
+                    Notice history
+                  </h3>
+                  <button
+                    type="button"
+                    class="text-xs text-gray-400 transition hover:text-white"
+                    @click="toggleNoticeHistory(release)"
+                  >
+                    {{ noticeHistory[release.id] ? 'Hide' : 'Show' }}
+                  </button>
+                </div>
+                <div
+                  v-if="noticeHistory[release.id]"
+                  class="mt-2 space-y-2"
+                >
+                  <ul
+                    v-if="noticeHistory[release.id]!.length > 0"
+                    class="divide-y divide-surface-border-subtle rounded-md border border-surface-border bg-surface-overlay text-xs"
+                  >
+                    <li
+                      v-for="rev in noticeHistory[release.id]"
+                      :key="rev.revision"
+                      class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <span class="flex flex-wrap items-center gap-2">
+                        <span class="font-mono text-gray-300">#{{ rev.revision }}</span>
+                        <span
+                          class="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                          :class="rev.blocked
+                            ? 'border-danger/50 bg-danger/10 text-danger'
+                            : 'border-ok/40 text-ok'"
+                        >{{ rev.blocked ? 'Blocked' : 'Clean' }}</span>
+                        <span class="text-gray-200">{{ rev.reason }}</span>
+                      </span>
+                      <span class="font-mono text-[11px] text-gray-500">
+                        {{ relativeTime(rev.evaluated_at) }} · {{ rev.input_sha256.slice(0, 8) }}
+                      </span>
+                    </li>
+                  </ul>
+                  <p
+                    v-else
+                    class="text-xs text-gray-500"
+                  >
+                    No release notice evaluation recorded yet.
+                  </p>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input
+                      v-model="noticeReason[release.id]"
+                      type="text"
+                      maxlength="500"
+                      placeholder="Review reason (e.g. Pre-ship notice audit)…"
+                      class="h-8 min-w-48 flex-1 rounded-md border border-surface-border bg-surface-overlay px-2.5 text-xs text-gray-200 placeholder:text-gray-500 focus:border-accent/50 focus:outline-none"
+                    >
+                    <button
+                      type="button"
+                      class="h-8 rounded-md border border-surface-border bg-surface-overlay px-3 text-xs font-medium text-gray-200 transition hover:border-accent/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                      :disabled="recordingNotice === release.id || !noticeReason[release.id]?.trim() || !!release.diverged_at"
+                      @click="recordNoticeEvaluation(release)"
+                    >
+                      {{ recordingNotice === release.id ? 'Recording…' : 'Record evaluation' }}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <!-- Clients on this release -->
@@ -658,11 +766,11 @@
 
 <script setup lang="ts">
 import { safeHref } from '@/lib/safeUrl'
-import { ChevronDown, ExternalLink, Flame, PackageSearch, RefreshCw, Rocket, Search, ShieldAlert, Tag, TriangleAlert, Users, X } from 'lucide-vue-next'
+import { ChevronDown, ExternalLink, FileDown, Flame, PackageSearch, RefreshCw, Rocket, Search, ShieldAlert, Tag, TriangleAlert, Users, X } from 'lucide-vue-next'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
-import { api, type Client, type ReleaseClient, type ReleaseInventorySummary, type ReleaseSource, type ReleaseSources, type ReleaseWithRisk, type RepoProductPosture } from '@/api/client'
+import { api, type Client, type ReleaseClient, type ReleaseInventorySummary, type ReleaseNoticeRevision, type ReleaseSource, type ReleaseSources, type ReleaseWithRisk, type RepoProductPosture } from '@/api/client'
 import { remediationApi, remediationPath } from '@/api/remediation'
 import { useDialog } from '@/composables/useDialog'
 import { useOrgRole } from '@/composables/useOrgRole'
@@ -703,6 +811,7 @@ const addClientSlug = ref('')
 const addClientEnvironment = ref('')
 const addingClient = ref(false)
 const rescanning = ref<string | null>(null)
+const downloadingNotices = ref<string | null>(null)
 const resolvingDivergence = ref(false)
 const remediationAvailable = ref(false)
 
@@ -732,6 +841,41 @@ function postureSummaryTitle(posture: RepoProductPosture): string {
 function releaseContaminationCount(release: ReleaseWithRisk): number {
   const posture = postureByProduct.value.get(release.product_id || 'default')
   return posture?.contaminated_count ?? 0
+}
+
+function releaseDistributionProfile(release: ReleaseWithRisk): string {
+  return postureByProduct.value.get(release.product_id || 'default')?.distribution ?? ''
+}
+
+async function downloadNotices(release: ReleaseWithRisk) {
+  if (!release.snapshot_id || downloadingNotices.value || releaseContaminationCount(release) > 0) {
+    return
+  }
+  downloadingNotices.value = release.id
+  try {
+    const content = await api.downloadRepoNotices(provider.value, orgSlug.value, repoSlug.value, {
+      snapshot: release.snapshot_id,
+      product: release.product_id || undefined,
+      format: 'markdown',
+    })
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `THIRD_PARTY_NOTICES-${release.version.replaceAll('/', '-')}.md`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (err) {
+    pushToast({
+      title: 'Notices download blocked',
+      description: err instanceof Error ? err.message : undefined,
+      tone: 'error',
+    })
+  } finally {
+    downloadingNotices.value = null
+  }
 }
 
 // A released snapshot whose advisory data is older than the staleness window
@@ -895,6 +1039,51 @@ const extractingRelease = ref<string | null>(null)
 
 // Inventory sources per release, loaded on demand (ADR-046 §4).
 const sources = ref<Record<string, ReleaseSources | undefined>>({})
+// Immutable release notice revisions per release (ADR-060 / migration 107).
+const noticeHistory = ref<Record<string, ReleaseNoticeRevision[] | undefined>>({})
+const noticeReason = ref<Record<string, string>>({})
+const recordingNotice = ref<string | null>(null)
+
+async function loadNoticeHistory(release: ReleaseWithRisk) {
+  try {
+    const response = await api.listReleaseNoticeEvaluations(provider.value, orgSlug.value, repoSlug.value, release.id)
+    noticeHistory.value = { ...noticeHistory.value, [release.id]: response.data ?? [] }
+  } catch (err) {
+    pushToast({ title: 'Notice history could not be loaded', description: err instanceof Error ? err.message : undefined, tone: 'error' })
+  }
+}
+
+async function toggleNoticeHistory(release: ReleaseWithRisk) {
+  if (noticeHistory.value[release.id]) {
+    noticeHistory.value = { ...noticeHistory.value, [release.id]: undefined }
+    return
+  }
+  await loadNoticeHistory(release)
+}
+
+async function recordNoticeEvaluation(release: ReleaseWithRisk) {
+  const reason = noticeReason.value[release.id]?.trim()
+  if (!release.snapshot_id || !reason || recordingNotice.value) {
+    return
+  }
+  const existing = noticeHistory.value[release.id] ?? []
+  const previousRevision = existing.reduce((max, item) => Math.max(max, item.revision), 0)
+  recordingNotice.value = release.id
+  try {
+    await api.recordReleaseNoticeEvaluation(provider.value, orgSlug.value, repoSlug.value, release.id, {
+      snapshot_id: release.snapshot_id,
+      previous_revision: previousRevision,
+      reason,
+    })
+    noticeReason.value = { ...noticeReason.value, [release.id]: '' }
+    pushToast({ title: 'Release notice evaluation recorded', tone: 'success' })
+    await loadNoticeHistory(release)
+  } catch (err) {
+    pushToast({ title: 'Failed to record evaluation', description: err instanceof Error ? err.message : undefined, tone: 'error' })
+  } finally {
+    recordingNotice.value = null
+  }
+}
 
 async function loadSources(release: ReleaseWithRisk) {
   try {

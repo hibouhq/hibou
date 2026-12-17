@@ -41,6 +41,28 @@
         </h3>
         <span class="rounded border border-surface-border px-2 py-0.5 text-xs uppercase tracking-wide text-accent">{{ forge.mode }}</span>
       </header>
+      <div
+        v-if="forge.publication"
+        class="flex flex-wrap items-center gap-2 border-b border-surface-border-subtle bg-surface-overlay/40 px-4 py-2 text-xs"
+      >
+        <span class="text-[11px] uppercase tracking-wide text-gray-500">Publication</span>
+        <span
+          class="rounded-full border px-2 py-0.5 font-medium"
+          :class="writeIdentityClass(forge.publication.write_identity)"
+        >{{ writeIdentityLabel(forge.publication.write_identity) }}</span>
+        <span
+          v-for="surface in publicationSurfaces(forge.publication)"
+          :key="surface.label"
+          class="rounded border px-1.5 py-0.5 text-[11px]"
+          :class="surface.enabled
+            ? 'border-surface-border text-gray-200'
+            : 'border-surface-border-subtle text-gray-600 line-through'"
+        >{{ surface.label }}</span>
+        <span
+          v-if="forge.publication.write_identity === 'none'"
+          class="text-[11px] text-warn"
+        >Set HIBOU_FORGE_N_TOKEN (or GitHub App credentials) to publish PR checks and comments.</span>
+      </div>
       <p
         v-if="forge.mode === 'webhook'"
         class="p-4 text-sm text-gray-400"
@@ -158,12 +180,42 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { api, type ForgeDeliveryStatus } from '@/api/client'
+import { api, type ForgeDeliveryStatus, type ForgePublicationCapabilities } from '@/api/client'
 
 const forges = ref<ForgeDeliveryStatus[]>([])
 const loading = ref(false)
 const error = ref('')
 const observedAt = ref(Date.now())
+
+function writeIdentityLabel(identity: string): string {
+  switch (identity) {
+    case 'github_app':
+      return 'GitHub App'
+    case 'server_token':
+      return 'Server token'
+    default:
+      return 'No write identity'
+  }
+}
+
+function writeIdentityClass(identity: string): string {
+  switch (identity) {
+    case 'github_app':
+      return 'border-ok/40 text-ok'
+    case 'server_token':
+      return 'border-accent/40 text-accent'
+    default:
+      return 'border-warn/50 bg-warn/10 text-warn'
+  }
+}
+
+function publicationSurfaces(pub: ForgePublicationCapabilities) {
+  return [
+    { label: 'Check runs', enabled: pub.check_runs },
+    { label: 'Commit statuses', enabled: pub.commit_statuses },
+    { label: 'PR comments', enabled: pub.pr_comments },
+  ]
+}
 
 function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString() : 'Never'
