@@ -62,12 +62,9 @@ aligned with the image. For each Kingfisher version change, copy the tagged
 `LICENSE` and `NOTICE`, review the upstream dependency notices, then run
 `make notices` and `make check-notices`.
 
-**TODO for the first digest-pinned Fouine release.** Before shipping with
-`INCLUDE_FOUINE=true`, add the release notices to the same section. Verify
-the engine (MPL-2.0), source availability, the rule pack
-(`Apache-2.0 AND MIT`) and detector attributions for Kingfisher (Apache-2.0),
-Betterleaks (MIT) and OSV-SCALIBR (Apache-2.0 including its BSD and MIT files).
-Regenerate and check the distributed notices with those files in place.
+For each Fouine version change, verify `LICENSE` (MPL-2.0), `RULES_LICENSE`
+(Apache-2.0), and `THIRD_PARTY_NOTICES.md` from the tagged release, update
+`NOTICES.manual.md`, then run `make notices` and `make check-notices`.
 
 ## From the server
 

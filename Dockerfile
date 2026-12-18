@@ -16,14 +16,14 @@ ARG KINGFISHER_VERSION=2.22.0
 # GitHub release asset digests.
 ARG KINGFISHER_SHA256_AMD64=a2cbdddbff5d5e779ede609af477ddc517632f7cbc8dd9269b4bb4475f60e0f0
 ARG KINGFISHER_SHA256_ARM64=a1f9fc8adeac15dfda9925f92335eba1844a74b7cf4200c07c4d758fd1284d66
-# Fouine (ADR-066): static musl release archives and the first-party rule
-# pack from github.com/hibouhq/fouine. Off until a release is pinned: when
-# INCLUDE_FOUINE=true every digest must be set or the build fails closed.
-ARG INCLUDE_FOUINE=false
-ARG FOUINE_VERSION=0.1.0
-ARG FOUINE_SHA256_AMD64=
-ARG FOUINE_SHA256_ARM64=
-ARG FOUINE_RULES_SHA256=
+# Fouine (ADR-066): static musl release binaries and the first-party rule
+# pack from github.com/hibouhq/fouine. When INCLUDE_FOUINE=true every digest
+# must be set or the build fails closed.
+ARG INCLUDE_FOUINE=true
+ARG FOUINE_VERSION=0.1.3
+ARG FOUINE_SHA256_AMD64=f49a8531cd3127dbf73065d38370d6efa78d605bcc9989febcc90602bb70a1a3
+ARG FOUINE_SHA256_ARM64=4f96499cf4023ce0e94ff9467f75a8d0111797b7215a28c29383b31936d03ed0
+ARG FOUINE_RULES_SHA256=f242613dd6cc2bd47f6a6165b899cba6256a6486bafc238ac910964400bfd0c6
 
 # --- Runtime (Wolfi-based, reproducible, 0 CVE) ---
 # Built from apko.yaml. CI publishes a multi-arch base image and passes BASE_IMAGE.
@@ -75,14 +75,12 @@ RUN set -eux; \
 	done; \
 	apk add --no-cache curl; \
 	base="https://github.com/hibouhq/fouine/releases/download/v${FOUINE_VERSION}"; \
-	for pair in "amd64:x86_64:${FOUINE_SHA256_AMD64}" "arm64:aarch64:${FOUINE_SHA256_ARM64}"; do \
-		goarch="${pair%%:*}"; rest="${pair#*:}"; triple="${rest%%:*}"; sum="${rest#*:}"; \
-		asset="fouine-v${FOUINE_VERSION}-${triple}-unknown-linux-musl.tar.gz"; \
+	for pair in "amd64:${FOUINE_SHA256_AMD64}" "arm64:${FOUINE_SHA256_ARM64}"; do \
+		goarch="${pair%%:*}"; sum="${pair#*:}"; \
+		asset="fouine-linux-${goarch}"; \
 		curl -fsSLO "${base}/${asset}"; \
 		echo "${sum}  ${asset}" | sha256sum -c -; \
-		mkdir -p "/tmp/${goarch}"; \
-		tar -xzf "${asset}" -C "/tmp/${goarch}" fouine; \
-		install -m 0555 "/tmp/${goarch}/fouine" "/out/bin/fouine-linux-${goarch}"; \
+		install -m 0555 "${asset}" "/out/bin/fouine-linux-${goarch}"; \
 	done; \
 	install -m 0555 "/out/bin/fouine-linux-${TARGETARCH}" /out/bin/fouine; \
 	/out/bin/fouine --version; \
