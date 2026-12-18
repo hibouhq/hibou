@@ -190,13 +190,14 @@ func enrichCLIDiffFromServer(dir string, res *changes.ChangesResult) {
 		return
 	}
 	repoPath := fmt.Sprintf("/orgs/%s/%s/repos/%s", url.PathEscape(provider), url.PathEscape(orgSlug), url.PathEscape(repo))
-	var findings []struct {
+	type apiServerFinding struct {
 		Fingerprint            string `json:"fingerprint"`
 		Title                  string `json:"title"`
 		Description            string `json:"description"`
 		Severity               string `json:"severity"`
 		Status                 string `json:"status"`
 		Type                   string `json:"type"`
+		PrimaryIdentifierKind  string `json:"primary_identifier_kind"`
 		PrimaryIdentifierValue string `json:"primary_identifier_value"`
 		ScannerName            string `json:"scanner_name"`
 		FilePath               string `json:"file_path"`
@@ -204,8 +205,25 @@ func enrichCLIDiffFromServer(dir string, res *changes.ChangesResult) {
 		EndLine                int    `json:"end_line"`
 		Acceptance             any    `json:"acceptance"`
 	}
-	if err := client.Get(repoPath+"/findings?per_page=100", &findings); err != nil {
-		return
+	q := url.Values{}
+	q.Set("status", "detected,suppressed")
+	q.Set("per_page", "200")
+	q.Set("q", "-type:dependency,container,malware")
+
+	var findings []apiServerFinding
+	for page := 1; page <= 10; page++ {
+		q.Set("page", fmt.Sprintf("%d", page))
+		var batch []apiServerFinding
+		if err := client.Get(repoPath+"/findings?"+q.Encode(), &batch); err != nil {
+			if page == 1 {
+				return
+			}
+			break
+		}
+		findings = append(findings, batch...)
+		if len(batch) < 200 {
+			break
+		}
 	}
 	changedPaths := map[string]bool{}
 	for _, f := range res.Added {
@@ -224,6 +242,10 @@ func enrichCLIDiffFromServer(dir string, res *changes.ChangesResult) {
 		if title == "" {
 			title = f.Description
 		}
+		ruleID := ""
+		if f.PrimaryIdentifierKind == "rule" {
+			ruleID = f.PrimaryIdentifierValue
+		}
 		srv = append(srv, changes.ServerFinding{
 			Fingerprint: f.Fingerprint,
 			Title:       title,
@@ -231,7 +253,7 @@ func enrichCLIDiffFromServer(dir string, res *changes.ChangesResult) {
 			Status:      f.Status,
 			Accepted:    f.Acceptance != nil,
 			Type:        f.Type,
-			RuleID:      f.PrimaryIdentifierValue,
+			RuleID:      ruleID,
 			Scanner:     f.ScannerName,
 			Path:        f.FilePath,
 			Range:       changes.LspRange{Start: changes.LspPosition{Line: max(f.StartLine-1, 0)}},

@@ -176,3 +176,94 @@ func TestServerChanges_DelegatesToFouineAndEnrichesWithServerState(t *testing.T)
 		t.Fatalf("expected only HEAD..workingTree edited semgrep-wt-edit in unverified, got %+v", res.Unverified)
 	}
 }
+
+func TestServerChanges_StagedScopeIgnoresUnstagedWorktreeEditsAndRejectsTraversal(t *testing.T) {
+	t.Parallel()
+
+	s, ws, _ := newMockFouineBridge(t, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		if method != "fouine/changes" {
+			return nil, nil
+		}
+		var req changes.ChangesParams
+		_ = json.Unmarshal(params, &req)
+		return changes.ChangesResult{
+			Root:         req.Root,
+			Scope:        "staged",
+			BaseRef:      "HEAD",
+			ChangedFiles: 1,
+			Added:        []changes.ChangeFinding{},
+			Fixed:        []changes.ChangeFinding{},
+			Unverified:   []changes.ChangeFinding{},
+		}, nil
+	})
+
+	repoDir := t.TempDir()
+	runGitTestCmd(t, repoDir, "init", "-b", "main")
+	runGitTestCmd(t, repoDir, "config", "user.email", "test@hibou.local")
+	runGitTestCmd(t, repoDir, "config", "user.name", "Hibou Test")
+
+	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package main\nfunc a() {}\nfunc b() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repoDir, "add", "app.go")
+	runGitTestCmd(t, repoDir, "commit", "-m", "snap")
+	snapSHA := runGitTestCmd(t, repoDir, "rev-parse", "HEAD")
+
+	// Stage clean edit on line 2 (`func a()`) only; line 3 (`func b()`) is unchanged in index.
+	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package main\nfunc a() { _ = 1 }\nfunc b() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repoDir, "add", "app.go")
+
+	// Leave unstaged edit on line 3 (`func b()`), where a Semgrep finding sits.
+	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package main\nfunc a() { _ = 1 }\nfunc b() { _ = 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	delete(s.workspaces, ws.root)
+	ws.root = repoDir
+	ws.git = git{root: repoDir}
+	ws.state = stateReady
+	ws.lastHead = snapSHA
+	ws.repo = &repoRef{Provider: "github", Org: "acme", Repo: "app"}
+	ws.repoInfo = apiRepo{DefaultBranch: "main"}
+	ws.snapshot = &pickedSnapshot{ID: "snap-1", Commit: snapSHA, Ref: "main"}
+	ws.scanned = map[string]*scannedFile{}
+	ws.findings = []apiFinding{
+		{
+			Fingerprint:            "semgrep-unstaged-line",
+			Type:                   "sast",
+			Title:                  "Semgrep finding on line 3",
+			Severity:               "high",
+			Status:                 "detected",
+			PrimaryIdentifierKind:  "rule",
+			PrimaryIdentifierValue: "semgrep.b",
+			ScannerName:            "semgrep",
+			FilePath:               "app.go",
+			StartLine:              3,
+			EndLine:                3,
+		},
+		{
+			Fingerprint:            "traversal-attempt",
+			Type:                   "sast",
+			Title:                  "Traversal path",
+			Severity:               "high",
+			Status:                 "detected",
+			PrimaryIdentifierKind:  "rule",
+			PrimaryIdentifierValue: "semgrep.trav",
+			ScannerName:            "semgrep",
+			FilePath:               "../../etc/passwd",
+			StartLine:              1,
+			EndLine:                1,
+		},
+	}
+	s.workspaces[repoDir] = ws
+
+	res, err := s.changes(context.Background(), changes.ChangesParams{Scope: "staged"})
+	if err != nil {
+		t.Fatalf("changes returned error: %v", err)
+	}
+	if len(res.Unverified) != 0 {
+		t.Fatalf("expected unstaged line-3 edit & traversal path ignored in staged scope, got %+v", res.Unverified)
+	}
+}

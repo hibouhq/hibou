@@ -42,7 +42,7 @@ var (
 )
 
 func init() {
-	for _, c := range []*cobra.Command{depsScanCmd, depsListCmd, depsDiffCmd, depsCheckCmd, depsNotShippedCmd, vulnsListCmd, vulnsDBExportCmd} {
+	for _, c := range []*cobra.Command{depsScanCmd, depsListCmd, depsDiffCmd, depsCheckCmd, depsNotShippedCmd, vulnsListCmd, vulnsDBExportCmd, diffCmd} {
 		c.PersistentFlags().StringVar(&depsOrg, "org", "", "Organization (provider/slug); default from 'hibou config set-org' or HIBOU_ORG")
 		c.PersistentFlags().StringVar(&depsRepo, "repo", "", "Repository slug; default from the git remote of the current directory")
 		c.PersistentFlags().StringVar(&depsServer, "server", "", "Hibou server URL (default HIBOU_SERVER or the stored login)")

@@ -6,6 +6,7 @@ type ChangesParams struct {
 	Root                  string   `json:"root,omitempty"`
 	Scope                 string   `json:"scope,omitempty"`
 	Paths                 []string `json:"paths,omitempty"`
+	BaseRef               string   `json:"baseRef,omitempty"`
 	DefaultBranch         string   `json:"defaultBranch,omitempty"`
 	IncludeUnchangedCount *bool    `json:"includeUnchangedCount,omitempty"`
 	AllFiles              *bool    `json:"allFiles,omitempty"`

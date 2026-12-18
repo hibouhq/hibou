@@ -188,7 +188,7 @@ func EnrichWithServerFindings(res *ChangesResult, opts ServerEnrichOptions) {
 		if sf.HistoryOnly {
 			reason = "git_history_secret"
 		}
-		blocking := sf.HistoryOnly || strings.EqualFold(sf.Severity, "critical") || strings.EqualFold(sf.Severity, "high")
+		blocking := sf.HistoryOnly || cat == "secret" || strings.EqualFold(sf.Severity, "critical")
 		res.Unverified = append(res.Unverified, ChangeFinding{
 			Fingerprint:    sf.Fingerprint,
 			Root:           opts.Root,
