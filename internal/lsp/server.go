@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hibouhq/hibou/internal/changes"
 	"github.com/hibouhq/hibou/internal/cliclient"
 	"github.com/hibouhq/hibou/internal/cliconfig"
 )
@@ -28,7 +29,7 @@ const protocolVersion = 1
 // hibouRequests lists the hibou/* requests this server answers, advertised at
 // initialize so a client can hide features an older server lacks.
 var hibouRequests = []string{
-	"hibou/status", "hibou/findings", "hibou/refresh",
+	"hibou/status", "hibou/findings", "hibou/changes", "hibou/refresh",
 	"hibou/login/start", "hibou/login/wait", "hibou/login/cancel", "hibou/logout", "hibou/setToken",
 	"hibou/suppressionEdit", "hibou/triage", "hibou/coverage", "hibou/secretCheck",
 	"hibou/rescanLocal",
@@ -258,6 +259,10 @@ func (s *Server) handle(ctx, sessionCtx context.Context, stop context.CancelFunc
 		var p findingsParams
 		_ = decode(params, &p)
 		return s.findingsFor(ctx, p), nil
+	case "hibou/changes":
+		var p changes.ChangesParams
+		_ = decode(params, &p)
+		return s.changes(ctx, p)
 	case "hibou/repositories":
 		// The client's own list of repositories (VS Code's git: what Source
 		// Control shows), so hibou tracks the same ones.

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hibouhq/hibou/internal/changes"
 )
 
 // localEngineStatus mirrors Fouine's local workspace engine state inside hibou/status.
@@ -379,6 +381,23 @@ func (b *fouineBridge) rescan(ctx context.Context) error {
 	}
 	b.refreshFromChild(ctx, c)
 	return nil
+}
+
+func (b *fouineBridge) changes(ctx context.Context, p changes.ChangesParams) (*changes.ChangesResult, error) {
+	if b == nil {
+		return nil, errors.New("local fouine engine is disabled")
+	}
+	b.mu.Lock()
+	c, ready := b.conn, b.ready
+	b.mu.Unlock()
+	if !ready || c == nil {
+		return nil, errors.New("local fouine engine is not running")
+	}
+	var res changes.ChangesResult
+	if err := c.call(ctx, "fouine/changes", p, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (b *fouineBridge) hover(ctx context.Context, p textDocumentPositionParams) *hover {
