@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -128,10 +129,10 @@ func runDiff(args []string) error {
 	outBytes := stdout.Bytes()
 	if len(outBytes) > 0 {
 		if uErr := json.Unmarshal(outBytes, &res); uErr != nil && runErr != nil {
-			return exitError{2, fmt.Errorf("fouine diff failed: %v: %s", runErr, strings.TrimSpace(string(stderr.Bytes())))}
+			return exitError{2, fmt.Errorf("fouine diff failed: %w: %s", runErr, strings.TrimSpace(string(stderr.Bytes())))}
 		}
 	} else if runErr != nil {
-		return exitError{2, fmt.Errorf("fouine diff failed: %v: %s", runErr, strings.TrimSpace(string(stderr.Bytes())))}
+		return exitError{2, fmt.Errorf("fouine diff failed: %w: %s", runErr, strings.TrimSpace(string(stderr.Bytes())))}
 	}
 
 	if res.Error != "" {
@@ -212,7 +213,7 @@ func enrichCLIDiffFromServer(dir string, res *changes.ChangesResult) {
 
 	var findings []apiServerFinding
 	for page := 1; page <= 10; page++ {
-		q.Set("page", fmt.Sprintf("%d", page))
+		q.Set("page", strconv.Itoa(page))
 		var batch []apiServerFinding
 		if err := client.Get(repoPath+"/findings?"+q.Encode(), &batch); err != nil {
 			if page == 1 {
