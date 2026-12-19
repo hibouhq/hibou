@@ -18,15 +18,15 @@ On a real codebase such as `hibou` (~410k LOC), a full scan completes in roughly
 
 ## Built-In Coverage
 
-Fouine ships **859 embedded rules** (`257` SAST/IaC/Shell/API/Meta + `602` secret detectors, including `75` declarative graph rules) and **10 language/framework `TaintModelPack`s** (with external `return_types:` models including Ruby) out of the box. Every rule carries one primary concern (`security`, `reliability`, `performance`, or `maintainability`) plus optional secondary `tags:`, and external FRPK v2 `.rpack` bundles support custom or air-gapped rule updates.
+Fouine ships **902 embedded rules** (`300` SAST/IaC/Shell/API/Meta + `602` secret detectors, including `89` declarative graph rules) and **10 language/framework `TaintModelPack`s** (with external `return_types:` models including Ruby) out of the box. Every rule carries one primary concern (`security`, `reliability`, `performance`, or `maintainability`) plus optional secondary `tags:`, and external FRPK v2 `.rpack` bundles support custom or air-gapped rule updates.
 
 | Surface | Domain Code | Capabilities |
 | :--- | :--- | :--- |
 | **Java, Go, Rust, TS/JS, Python, C#, Kotlin, PHP, C, C++** | `JAVA`, `GO`, `RUST`, `TS`, `PY`, `CS`, `KT`, `PHP`, `C`, `CPP` | Tier-1 cross-file `FlowIR` taint analysis, structural AST & framework matching (Spring, Express/Next.js, Django/FastAPI, ASP.NET Core, Laravel), external `return_types:` + `metavariable-type`, and embedded `TaintModelPack`s |
 | **Ruby** | `RB` | Tier-2 AST and Rails pattern checks with external `return_types:` + `metavariable-type` models |
-| **Shell & Embedded CI Scripts** | `SH` | Standalone `tree-sitter-bash` (`sh`/`bash`/`dash`/`ash`/`zsh`/`ksh` + extensionless `#!` scripts), branch-local variable guards, polyglot embedded extraction (Dockerfile, GitHub Actions, GitLab CI), and cross-layer `env:`→shell/Python/JS taint (`H-SH-001`–`H-SH-013`) |
+| **Shell & Embedded CI Scripts** | `SH` | Standalone `tree-sitter-bash` (`sh`/`bash`/`dash`/`ash`/`zsh`/`ksh` + extensionless `#!` scripts), branch-local variable guards, polyglot embedded extraction (Dockerfile, GitHub Actions, GitLab CI), and cross-layer `env:`→shell/Python/JS taint (`H-SH-001`–`H-SH-009`) |
 | **Kubernetes & Helm** | `K8S` | YAML resource graphs, ordered Helm overrides, Kustomize overlays, Flux/Argo CD GitOps provenance, and local CRD validation |
-| **Terraform / OpenTofu & Cloud / API IaC** | `TF`, `CFN`, `ARM`, `ANS`, `OAS` | HCL2 module/companion graphs, offline Plan JSON (`after_sensitive` redaction, `after_unknown` preservation), CloudFormation/SAM (`H-CFN-*`), Azure ARM/Bicep (`H-ARM-*`), Ansible (`H-ANS-*`), and OpenAPI/Swagger (`H-OAS-*`) declarative `GraphRule`s |
+| **Terraform / OpenTofu, Cloud, API & CI IaC** | `TF`, `CFN`, `ARM`, `ANS`, `OAS`, `GHA`, `GLCI` | HCL2 module/companion graphs, offline Plan JSON (`after_sensitive` redaction, `after_unknown` preservation), CloudFormation/SAM (`H-CFN-*`), Azure ARM/Bicep (`H-ARM-*`), Ansible (`H-ANS-*`), OpenAPI/Swagger (`H-OAS-*`), GitHub Actions (`H-GHA-*`), and GitLab CI (`H-GLCI-*`) declarative `GraphRule`s |
 | **Dockerfiles & Build Graphs** | `DOCKER` | Multi-stage stage/user/arg scoping, Docker Bake, Compose (`include`/`extends`/overrides), and apko offline graphs |
 | **Secrets** | `SEC` | 602 embedded detectors (`H-SEC-001` `hibou-pat`, `H-SEC-002`–`H-SEC-602`) with Aho-Corasick prefiltering, Shannon entropy checks, and path/fixture filters |
 | **Engine Meta** | `META` | Suppression hygiene and directive diagnostics (`H-META-001` `invalid-suppression`) |
