@@ -4356,6 +4356,103 @@ class ApiClient {
   cliDownloadUrl(os: CliOS, arch: CliArch) {
     return `${API_BASE}/bin/${os}/${arch}`
   }
+
+  listRulepackReleases(provider: string, slug: string) {
+    return this.request<ApiResponse<{ releases: RulepackReleaseItem[] }>>(`/orgs/${provider}/${slug}/rulepacks/releases`)
+  }
+
+  getRulepackTrustPolicy(provider: string, slug: string) {
+    return this.request<ApiResponse<RulepackTrustPolicyResponse>>(`/orgs/${provider}/${slug}/rulepacks/trust-policy`)
+  }
+
+  updateRulepackTrustPolicy(provider: string, slug: string, policy: RulepackTrustPolicyPayload) {
+    return this.request<ApiResponse<{ configured: boolean }>>(`/orgs/${provider}/${slug}/rulepacks/trust-policy`, {
+      method: 'PUT',
+      body: JSON.stringify(policy),
+    })
+  }
+
+  runRulepackVerification(provider: string, slug: string, body: { manifest_digest: string; engine_digest: string; suite_digest?: string; policy_revision: number; min_assertions?: number }) {
+    return this.request<ApiResponse<{ verification: RulepackVerificationRecord; deduplicated: boolean }>>(`/orgs/${provider}/${slug}/rulepacks/verifications/run`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  }
+
+  listRulepackStacks(provider: string, slug: string) {
+    return this.request<ApiResponse<{ stacks: RulepackStackBinding[]; engines: RulepackEngineInfo[] }>>(`/orgs/${provider}/${slug}/rulepacks/stacks`)
+  }
+
+  activateRulepackStack(provider: string, slug: string, stackID: string, body: { expected_revision: number; candidate_digest: string; engine_digest: string; suite_digest: string; policy_revision: number; rule_ids: string[]; canary_only?: boolean }) {
+    return this.request<ApiResponse<RulepackStackBinding>>(`/orgs/${provider}/${slug}/rulepacks/stacks/${encodeURIComponent(stackID)}/activate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  }
+
+  rollbackRulepackStack(provider: string, slug: string, stackID: string) {
+    return this.request<ApiResponse<RulepackStackBinding>>(`/orgs/${provider}/${slug}/rulepacks/stacks/${encodeURIComponent(stackID)}/rollback`, {
+      method: 'POST',
+    })
+  }
+
+  backfillFindingCategories(provider: string, slug: string, body: { limit?: number; mappings: Array<{ producer: string; pack_digest: string; rule_id: string; category: string; tags?: string[]; revision: number }> }) {
+    return this.request<ApiResponse<{ processed: number; remaining: number }>>(`/orgs/${provider}/${slug}/categories/backfill`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  }
+}
+
+export interface RulepackReleaseItem {
+  Key: { OrgID: string; Namespace: string; Name: string; Version: string }
+  ManifestDigest: string
+  Publisher: string
+  Origin: string
+  RuntimeDigest: string
+  RuntimeSize: number
+  TestsDigest: string
+  TestsSize: number
+  License: string
+  MinEngine: string
+}
+
+export interface RulepackStackBinding {
+  OrgID: string
+  StackID: string
+  Revision: number
+  ActiveDigest: string
+  PriorDigest: string
+  RuleIDs: string[]
+  PriorRuleIDs: string[]
+  CanaryOnly: boolean
+}
+
+export interface RulepackEngineInfo {
+  Digest: string
+  Version: string
+  Revoked: boolean
+}
+
+export interface RulepackVerificationRecord {
+  Status: string
+  AssertionsTotal: number
+  AssertionsPass: number
+  Diagnostics: string
+}
+
+export interface RulepackTrustPolicyPayload {
+  allowed_registries: string[]
+  namespace_owners: Record<string, string>
+  trusted_keys_hex: Record<string, string>
+  revoked_key_ids: string[]
+  min_snapshot_epoch: number
+}
+
+export interface RulepackTrustPolicyResponse {
+  configured: boolean
+  policy?: RulepackTrustPolicyPayload
+  cli_policy?: Record<string, unknown>
 }
 
 export const api = new ApiClient()

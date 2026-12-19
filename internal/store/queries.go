@@ -37,6 +37,10 @@ func NewQueries(db *sql.DB) *Queries {
 	return &Queries{db: dbgen.New(db), sqlDB: db}
 }
 
+func (q *Queries) SQLDB() *sql.DB {
+	return q.sqlDB
+}
+
 func (q *Queries) BeginTx(ctx context.Context) (*sql.Tx, error) {
 	return q.sqlDB.BeginTx(ctx, nil)
 }

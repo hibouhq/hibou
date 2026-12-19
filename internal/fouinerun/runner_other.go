@@ -12,3 +12,7 @@ import (
 func Run(context.Context, RunConfig) (*RunResult, error) {
 	return nil, errors.New("managed Fouine execution requires Unix process groups")
 }
+
+func VerifyRulepack(context.Context, VerifyConfig) (*VerifyResult, error) {
+	return nil, errors.New("sandboxed Fouine verification requires Unix process groups")
+}

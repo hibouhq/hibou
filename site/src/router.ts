@@ -57,6 +57,7 @@ const router = createRouter({
                 { path: 'license-policy', name: 'org-settings-license-policy', component: () => import('@/views/org/settings/LicensePolicySettings.vue') },
                 { path: 'dependencies', name: 'org-settings-dependencies', component: () => import('@/views/org/settings/DependencyPolicySettings.vue') },
                 { path: 'scanner-requirements', name: 'org-settings-scanner-requirements', component: () => import('@/views/org/settings/ScannerRequirementsSettings.vue') },
+                { path: 'rulepacks', name: 'org-settings-rulepacks', component: () => import('@/views/org/settings/RulepacksSettings.vue') },
                 { path: 'tools', name: 'org-settings-tools', component: () => import('@/views/org/settings/ToolsSettings.vue') },
                 { path: 'integrations', name: 'org-settings-integrations', component: () => import('@/views/org/settings/IntegrationsSettings.vue') },
                 { path: 'notifications', name: 'org-settings-notifications', component: () => import('@/views/org/settings/NotificationsSettings.vue') },

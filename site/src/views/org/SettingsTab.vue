@@ -33,6 +33,7 @@ const groups: SettingsNavGroup[] = [
       { label: 'License policy', icon: Scale, name: 'org-settings-license-policy' },
       { label: 'Dependency policy', icon: Package, name: 'org-settings-dependencies' },
       { label: 'Tools', icon: Radar, name: 'org-settings-tools' },
+      { label: 'Rulepacks', icon: Package, name: 'org-settings-rulepacks' },
       { label: 'Scanner requirements', icon: ShieldCheck, name: 'org-settings-scanner-requirements' },
       { label: 'Integrations', icon: Plug, name: 'org-settings-integrations' },
       { label: 'Notifications', icon: Bell, name: 'org-settings-notifications' },

@@ -20,6 +20,7 @@ import (
 	"github.com/hibouhq/hibou/internal/fouinerun"
 	"github.com/hibouhq/hibou/internal/gitexec"
 	"github.com/hibouhq/hibou/internal/metrics"
+	"github.com/hibouhq/hibou/internal/rulepackstore"
 	"github.com/hibouhq/hibou/internal/sarif"
 	"github.com/hibouhq/hibou/internal/secretscan"
 	"github.com/hibouhq/hibou/internal/store"
@@ -315,10 +316,42 @@ func (s *Server) executeFouineScanJob(ctx context.Context, job *store.FouineScan
 		return &snapshot.ID, fmt.Errorf("create fouine scratch slot: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(slot) }()
+
+	// Resolve active tenant stack binding, verified engine state, and target-branch
+	// effective policy before coordination so retry keys and .fpack cache trust match
+	// the exact policy revision and stack digest executed by this worker.
+	tenantExec, releaseHolds, err := s.resolveTenantFouineExecution(ctx, repo, refType, storedRefName, defaultBranch, slot)
+	if err != nil {
+		return &snapshot.ID, err
+	}
+	defer releaseHolds()
+
+	coordKey := rulepackstore.ScanDispatchKey{
+		RepoID:         repo.ID.String(),
+		CommitSHA:      commit,
+		PolicyRevision: tenantExec.PolicyRevision,
+		StackDigest:    tenantExec.StackDigest,
+	}
+	if coord := s.scanCoordinator(); coord != nil {
+		shouldRun, _, coordErr := coord.RegisterOrCheck(ctx, coordKey, "server")
+		if coordErr != nil {
+			return &snapshot.ID, fmt.Errorf("coordinate fouine scan: %w", coordErr)
+		}
+		if !shouldRun {
+			return &snapshot.ID, fmt.Errorf("%w: duplicate or CI-owned scan for %s", errFouineScanSkipped, commit)
+		}
+	}
+	markFailed := func() {
+		if coord := s.scanCoordinator(); coord != nil {
+			_, _ = coord.MarkFailed(context.Background(), coordKey, "server")
+		}
+	}
+
 	srcDir := filepath.Join(slot, "src")
 	cacheDir := filepath.Join(slot, "fpack")
 	for _, d := range []string{srcDir, cacheDir} {
 		if err := os.Mkdir(d, 0o700); err != nil {
+			markFailed()
 			return &snapshot.ID, err
 		}
 	}
@@ -330,41 +363,58 @@ func (s *Server) executeFouineScanJob(ctx context.Context, job *store.FouineScan
 		MaxFileBytes:       s.cfg.FouineScan.MaxFileBytes,
 	}
 	if err := s.checkoutFouineSource(ctx, repo, binding, scratch, cloneURL, token, srcDir, commit, checkoutOpts); err != nil {
+		markFailed()
 		return &snapshot.ID, err
 	}
 
 	prevEng, prevRpk := s.lastFouineDigests(ctx, repo.ID)
-	if err := s.hydrateFouineCache(ctx, repo, prevEng, prevRpk, cacheDir); err != nil {
+	cacheEng := prevEng
+	cacheRpk := prevRpk
+	if tenantExec.CachePackDigest != "" {
+		cacheRpk = tenantExec.CachePackDigest
+	}
+	if err := s.hydrateFouineCache(ctx, repo, cacheEng, cacheRpk, cacheDir); err != nil {
 		s.log.Warn().Err(err).Str("repo_id", repo.ID.String()).Msg("hydrate fouine .fpack cache")
 	}
 
+	rulePackPath := s.cfg.FouineScan.RulePackPath
+	if tenantExec.RulePackPath != "" {
+		rulePackPath = tenantExec.RulePackPath
+	}
+	noRepoRules := tenantExec.ForceNoRepoRules || (refType == store.RefTypePullRequest && targetBranchCommit == "")
+
 	runRes, runErr := fouinerun.Run(ctx, fouinerun.RunConfig{
 		BinaryPath:   s.cfg.FouineScan.BinaryPath,
-		RulePackPath: s.cfg.FouineScan.RulePackPath,
+		RulePackPath: rulePackPath,
 		SourceDir:    srcDir,
 		CacheDir:     cacheDir,
 		ScratchDir:   slot,
 		Jobs:         s.cfg.FouineScan.Jobs,
 		MaxMemory:    s.cfg.FouineScan.MaxMemory,
-		NoRepoRules:  refType == store.RefTypePullRequest && targetBranchCommit == "",
+		NoRepoRules:  noRepoRules,
 	})
 	// Immediately discard the unpacked repository tree as required by ADR-066 §2.
 	_ = os.RemoveAll(srcDir)
 	if runErr != nil {
+		markFailed()
 		return &snapshot.ID, runErr
 	}
 
 	eng, rpk, err := s.ingestFouineSARIF(ctx, repo, snapshot, commit, runRes.SARIF)
 	if err != nil {
+		markFailed()
 		return &snapshot.ID, err
 	}
+	if coord := s.scanCoordinator(); coord != nil {
+		_, _ = coord.MarkCompleted(ctx, coordKey, "server")
+	}
 	if eng == "" {
-		eng = prevEng
+		eng = cacheEng
 	}
 	if rpk == "" {
-		rpk = prevRpk
+		rpk = cacheRpk
 	}
-	if err := s.persistFouineCache(ctx, repo, eng, rpk, cacheDir, protected); err != nil {
+	if err := s.persistFouineCache(ctx, repo, eng, rpk, cacheDir, protected && tenantExec.AllowCacheWrite); err != nil {
 		s.log.Warn().Err(err).Str("repo_id", repo.ID.String()).Msg("persist fouine .fpack cache")
 	}
 	return &snapshot.ID, nil

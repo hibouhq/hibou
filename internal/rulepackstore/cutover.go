@@ -155,7 +155,11 @@ func (c *ScanCoordinator) RegisterOrCheck(key ScanDispatchKey, source string) (s
 		c.records[key] = ScanDispatchRecord{Key: key, Source: src, Status: "dispatched"}
 		return true, false, nil
 	}
-	// Duplicate from the same source or server arriving after CI: skip.
+	// Allow server-side retry after a transient failure, otherwise skip duplicates or CI-owned keys.
+	if existing.Source == "server" && src == "server" && existing.Status == "failed" {
+		c.records[key] = ScanDispatchRecord{Key: key, Source: "server", Status: "dispatched"}
+		return true, false, nil
+	}
 	if existing.Source == src || (existing.Source == "ci" && src == "server") {
 		return false, false, nil
 	}
@@ -177,6 +181,20 @@ func (c *ScanCoordinator) MarkCompleted(key ScanDispatchKey, source string) bool
 		return false
 	}
 	rec.Status = "completed"
+	c.records[key] = rec
+	return true
+}
+
+// MarkFailed marks an existing scan dispatch as failed so a later retry attempt can run.
+func (c *ScanCoordinator) MarkFailed(key ScanDispatchKey, source string) bool {
+	src := strings.ToLower(strings.TrimSpace(source))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec, ok := c.records[key]
+	if !ok || rec.Source != src {
+		return false
+	}
+	rec.Status = "failed"
 	c.records[key] = rec
 	return true
 }
