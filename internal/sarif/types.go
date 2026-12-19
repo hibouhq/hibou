@@ -202,9 +202,11 @@ type RuleDescriptor struct {
 	Precision        string `json:"precision"`
 	// CWEs are the rule's classification (ADR-037 §2): taxonomy relationships
 	// of kind equal/superset/relevant, then anchored tags.
-	CWEs       []int           `json:"cwes"`
-	Tags       []string        `json:"tags"`
-	Properties json.RawMessage `json:"properties"`
+	CWEs          []int           `json:"cwes"`
+	Tags          []string        `json:"tags"`
+	FouineConcern string          `json:"fouine_concern,omitempty"`
+	FouineTags    []string        `json:"fouine_tags,omitempty"`
+	Properties    json.RawMessage `json:"properties"`
 }
 
 type Finding struct {

@@ -156,6 +156,7 @@ func ruleDescriptor(ruleID string, rule ReportingDescriptor, taxonomy cweTaxonom
 		Tags:             props.Tags,
 		Properties:       rule.Properties,
 	}
+	desc.FouineConcern, desc.FouineTags = ExtractFouineMetadata(rule.Properties)
 	if rule.ShortDescription != nil {
 		desc.ShortDescription = strings.TrimSpace(rule.ShortDescription.Text)
 	}
