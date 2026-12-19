@@ -1100,3 +1100,19 @@ func TestMergeResultRangesUnionsRangesOfTheSameRecord(t *testing.T) {
 		t.Fatalf("CVE-1 ranges = %+v, want %+v", merged[0].AffectedRanges, want)
 	}
 }
+
+func TestMatchPurlsOnlySuggestsApplicableFixes(t *testing.T) {
+	store := newMockScannerStore()
+	id := uuid.New()
+	store.advisories[id] = dbgen.Advisory{ID: id, CanonicalID: "DSA-test"}
+	store.affectedRanges[packageKey("deb", "openssl")] = []dbgen.AffectedRange{
+		{AdvisoryID: id, Release: "12", Fixed: "2.0"},
+		{AdvisoryID: id, Release: "13", Fixed: "4.0"},
+		{AdvisoryID: id, Release: "12", Fixed: "3.1"},
+	}
+	s := New(store, newMockCache(), newMockIngester(), &mockBus{}, nil, zerolog.Nop())
+	rows, err := s.MatchPurls(t.Context(), []string{"pkg:deb/debian/openssl@3.0?distro=debian-12", "pkg:generic/tool@1.0"})
+	if err != nil || len(rows) != 2 || rows[1].Supported || len(rows[0].Advisories) != 1 || strings.Join(rows[0].Advisories[0].FixedVersions, ",") != "3.1" {
+		t.Fatalf("matches %+v, error %v", rows, err)
+	}
+}

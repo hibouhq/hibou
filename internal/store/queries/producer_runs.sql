@@ -12,11 +12,11 @@ DELETE FROM producer_runs WHERE artifact_id = $1;
 -- name: CreateArtifactProducerRun :one
 INSERT INTO producer_runs (
     snapshot_id, artifact_id, run_index, producer, version, config_digest,
-    scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail
+    scope, scope_declared, scope_paths, outcome, skipped_files, coverage_metadata, finding_count, detail
 ) VALUES (
     sqlc.arg(snapshot_id), sqlc.arg(artifact_id), sqlc.arg(run_index), sqlc.arg(producer),
     sqlc.narg(version), sqlc.narg(config_digest), sqlc.arg(scope), sqlc.arg(scope_declared),
-    sqlc.arg(scope_paths)::text[], sqlc.arg(outcome), sqlc.arg(skipped_files), sqlc.arg(finding_count),
+    sqlc.arg(scope_paths)::text[], sqlc.arg(outcome), sqlc.arg(skipped_files), sqlc.arg(coverage_metadata), sqlc.arg(finding_count),
     sqlc.narg(detail)
 )
 ON CONFLICT (artifact_id, run_index) WHERE artifact_id IS NOT NULL DO UPDATE SET
@@ -28,6 +28,7 @@ ON CONFLICT (artifact_id, run_index) WHERE artifact_id IS NOT NULL DO UPDATE SET
     scope_paths = EXCLUDED.scope_paths,
     outcome = EXCLUDED.outcome,
     skipped_files = EXCLUDED.skipped_files,
+    coverage_metadata = EXCLUDED.coverage_metadata,
     finding_count = EXCLUDED.finding_count,
     detail = EXCLUDED.detail
 RETURNING *;
@@ -35,11 +36,11 @@ RETURNING *;
 -- name: UpsertSnapshotProducerRun :one
 INSERT INTO producer_runs (
     snapshot_id, producer, version, config_digest,
-    scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail
+    scope, scope_declared, scope_paths, outcome, skipped_files, coverage_metadata, finding_count, detail
 ) VALUES (
     sqlc.arg(snapshot_id), sqlc.arg(producer), sqlc.narg(version), sqlc.narg(config_digest),
     sqlc.arg(scope), sqlc.arg(scope_declared), sqlc.arg(scope_paths)::text[], sqlc.arg(outcome),
-    sqlc.arg(skipped_files), sqlc.arg(finding_count), sqlc.narg(detail)
+    sqlc.arg(skipped_files), sqlc.arg(coverage_metadata), sqlc.arg(finding_count), sqlc.narg(detail)
 )
 ON CONFLICT (snapshot_id, producer) WHERE artifact_id IS NULL DO UPDATE SET
     version = EXCLUDED.version,
@@ -49,6 +50,7 @@ ON CONFLICT (snapshot_id, producer) WHERE artifact_id IS NULL DO UPDATE SET
     scope_paths = EXCLUDED.scope_paths,
     outcome = EXCLUDED.outcome,
     skipped_files = EXCLUDED.skipped_files,
+    coverage_metadata = EXCLUDED.coverage_metadata,
     finding_count = EXCLUDED.finding_count,
     detail = EXCLUDED.detail
 RETURNING *;
@@ -77,3 +79,15 @@ SELECT (
     EXISTS (SELECT 1 FROM producer_runs pr WHERE pr.snapshot_id = $1)
     OR NOT EXISTS (SELECT 1 FROM snapshot_artifacts sa WHERE sa.snapshot_id = $1 AND sa.kind = 'sarif')
 )::boolean AS known;
+
+-- name: ListFouineOriginRuns :many
+-- A carried finding must be compared with the pack that actually reported it.
+-- Fetch the distinct reporting snapshots in one query, scoped to this ref.
+SELECT pr.snapshot_id, pr.producer, pr.config_digest
+FROM producer_runs pr
+JOIN snapshots s ON s.id = pr.snapshot_id
+WHERE s.ref_id = sqlc.arg(ref_id)
+  AND pr.snapshot_id = ANY(sqlc.arg(snapshot_ids)::uuid[])
+  AND pr.producer IN ('fouine', 'sast:fouine', 'iac:fouine')
+  AND pr.outcome <> 'failed'
+  AND pr.finding_count > 0;

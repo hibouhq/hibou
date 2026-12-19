@@ -435,6 +435,9 @@ func (s *Server) ingestFouineSARIF(ctx context.Context, repo *store.Repository, 
 	if err != nil {
 		return "", "", fmt.Errorf("parse fouine sarif: %w", err)
 	}
+	if len(doc.Runs) != 1 || !strings.EqualFold(strings.TrimSpace(doc.Runs[0].Tool.Driver.Name), "fouine") {
+		return "", "", fmt.Errorf("expected exactly one Fouine SARIF run")
+	}
 	parsedFindings, err := sarif.ExtractFindings(doc, repo.ID.String())
 	if err != nil {
 		return "", "", fmt.Errorf("extract fouine findings: %w", err)
@@ -460,6 +463,7 @@ func (s *Server) ingestFouineSARIF(ctx context.Context, repo *store.Repository, 
 			Suppressed:               finding.Suppressed,
 			SuppressionKind:          finding.SuppressionKind,
 			SuppressionJustification: finding.SuppressionJustification,
+			FouineDependencies:       finding.Dependencies,
 		})
 	}
 
@@ -474,20 +478,10 @@ func (s *Server) ingestFouineSARIF(ctx context.Context, repo *store.Repository, 
 		Origin:     store.ArtifactOriginServer,
 	}
 	runs := sarifProducerRuns(doc, syntheticArtifact, nil)
-	evidence := sarif.ExtractRunEvidence(doc)
-	var totalFound int32
-	outcome := store.ProducerOutcomeCompleted
-	var detail *string
-	if len(evidence) > 0 {
-		engineBlake3 = evidence[0].EngineBlake3
-		rulepackBlake3 = evidence[0].RulepackBlake3
-		totalFound = int32(evidence[0].FindingCount) // #nosec G115 -- SARIF result count
-		outcome = evidence[0].Outcome
-		if evidence[0].Detail != "" {
-			d := evidence[0].Detail
-			detail = &d
-		}
-	}
+	evidence := sarif.ExtractRunEvidence(doc)[0]
+	engineBlake3, rulepackBlake3 = evidence.EngineBlake3, evidence.RulepackBlake3
+	totalFound := int32(evidence.FindingCount) // #nosec G115 -- SARIF result count
+	outcome, detail := runs[0].Outcome, runs[0].Detail
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

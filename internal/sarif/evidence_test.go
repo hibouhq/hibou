@@ -168,7 +168,7 @@ func TestExtractRunEvidenceFouineBoundaryAndDeterministic(t *testing.T) {
 	    "properties": {
 	      "hibouCoverage": {
 	        "mode": "incremental-equivalent",
-	        "effectiveScope": "full"
+	        "effectiveScope": "full", "rulepackDigest": "blake3:` + rpk + `"
 	      }
 	    },
 	    "invocations": [{
@@ -198,8 +198,8 @@ func TestExtractRunEvidenceFouineBoundaryAndDeterministic(t *testing.T) {
 	if len(ev) != 1 {
 		t.Fatalf("evidence len = %d", len(ev))
 	}
-	if ev[0].Outcome != RunOutcomeCompleted {
-		t.Fatalf("boundary/info notifications turned run outcome into %q, want completed", ev[0].Outcome)
+	if ev[0].Outcome != RunOutcomePartial || ev[0].Detail == "" {
+		t.Fatalf("boundary must prevent cross-file closure: %+v", ev[0])
 	}
 	if len(ev[0].Skipped) != 0 {
 		t.Fatalf("boundary turned into skipped file: %+v", ev[0].Skipped)
@@ -207,7 +207,63 @@ func TestExtractRunEvidenceFouineBoundaryAndDeterministic(t *testing.T) {
 	if len(ev[0].Boundaries) != 1 || ev[0].Boundaries[0].Path != "infra/main.tf" {
 		t.Fatalf("boundaries = %+v", ev[0].Boundaries)
 	}
-	if !ev[0].Deterministic || ev[0].EngineBlake3 != eng || ev[0].RulepackBlake3 != rpk {
+	if ev[0].Deterministic || ev[0].EngineBlake3 != eng || ev[0].RulepackBlake3 != rpk {
 		t.Fatalf("deterministic coverage = %+v", ev[0])
+	}
+	if ev[0].GlobalGap {
+		t.Fatalf("located boundary must not set GlobalGap: %+v", ev[0])
+	}
+}
+
+func TestExtractRunEvidenceTimeoutGlobalGapAndDependencies(t *testing.T) {
+	eng := strings.Repeat("a", 64)
+	rpk := strings.Repeat("b", 64)
+
+	// 1. Timeout skip + excludedPaths + targetPaths + fouineDependencies
+	raw := `{
+	  "version": "2.1.0",
+	  "runs": [{
+	    "tool": {"driver": {"name": "fouine", "semanticVersion": "0.1.0", "properties": {"engineBlake3": "blake3:` + eng + `", "rulepackBlake3": "blake3:` + rpk + `"}}},
+	    "properties": {"hibouCoverage": {"mode": "full", "effectiveScope": "partial", "rulepackDigest": "blake3:` + rpk + `", "excludedPaths": ["vendor/**"], "targetPaths": ["src/app.go"]}},
+	    "invocations": [{"executionSuccessful": true, "toolExecutionNotifications": [
+	      {"descriptor": {"id": "fouine.skip.timeout"}, "level": "warning", "message": {"text": "timed out"}, "locations": [{"physicalLocation": {"artifactLocation": {"uri": "slow.java"}}}]}
+	    ]}],
+	    "results": [{
+	      "ruleId": "H-GO-008", "level": "error", "message": {"text": "m"},
+	      "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/app.go"}, "region": {"startLine": 1}}}],
+	      "properties": {"fouineDependencies": {"scope": "file", "files": ["src/app.go"]}}
+	    }]
+	  }]
+	}`
+	doc, err := Parse(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := ExtractRunEvidence(doc)
+	if len(ev) != 1 || ev[0].GlobalGap {
+		t.Fatalf("ev = %+v, want GlobalGap=false", ev)
+	}
+	if len(ev[0].Skipped) != 1 || ev[0].Skipped[0] != (SkippedFile{Path: "slow.java", Reason: SkipReasonTimeout}) {
+		t.Fatalf("skipped = %+v", ev[0].Skipped)
+	}
+	if ev[0].EffectiveScope != "partial" || len(ev[0].ExcludedPaths) != 1 || ev[0].ExcludedPaths[0] != "vendor/**" || len(ev[0].TargetPaths) != 1 || ev[0].TargetPaths[0] != "src/app.go" {
+		t.Fatalf("coverage fields = %+v", ev[0])
+	}
+	findings, err := ExtractFindings(doc, "repo")
+	if err != nil || len(findings) != 1 || findings[0].Dependencies == nil || findings[0].Dependencies.Scope != "file" || len(findings[0].Dependencies.Files) != 1 || findings[0].Dependencies.Files[0] != "src/app.go" {
+		t.Fatalf("findings = %+v (err=%v)", findings, err)
+	}
+
+	// 2. Global boundaries and config errors set GlobalGap=true
+	for _, id := range []string{"fouine.boundary.resource_budget_exceeded", "fouine.boundary.graph_join_limit", "fouine.boundary.ignore_file_limit", "fouine.config.error"} {
+		bRaw := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"fouine","properties":{"engineBlake3":"blake3:` + eng + `","rulepackBlake3":"blake3:` + rpk + `"}}},"properties":{"hibouCoverage":{"mode":"full","effectiveScope":"full","rulepackDigest":"blake3:` + rpk + `"}},"invocations":[{"executionSuccessful":true,"toolExecutionNotifications":[{"descriptor":{"id":"` + id + `"},"level":"warning","message":{"text":"limit"}}]}],"results":[]}]}`
+		bDoc, err := Parse(strings.NewReader(bRaw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bEv := ExtractRunEvidence(bDoc)
+		if !bEv[0].GlobalGap {
+			t.Fatalf("%s must set GlobalGap=true: %+v", id, bEv[0])
+		}
 	}
 }

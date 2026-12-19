@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -250,6 +251,9 @@ func (db *DB) Match(purl string) Match {
 	if _, ok := versioncmp.Get(match.Ecosystem); !ok {
 		return match
 	}
+	if len(db.Header.Ecosystems) > 0 && !slices.ContainsFunc(db.Header.Ecosystems, func(e string) bool { return strings.EqualFold(e, match.Ecosystem) }) {
+		return match
+	}
 	match.Supported = true
 	for _, record := range db.byPackage[packageKey(match.Ecosystem, match.Name)] {
 		if record.Withdrawn {
@@ -261,18 +265,15 @@ func (db *DB) Match(purl string) Match {
 			if !strings.EqualFold(affectedRange.Ecosystem, match.Ecosystem) || !strings.EqualFold(affectedRange.Package, match.Name) {
 				continue
 			}
-			if f := strings.TrimSpace(affectedRange.Fixed); f != "" {
-				fixed = append(fixed, f)
-			}
-			if affected {
-				continue
-			}
 			if !distroRangeApplies(match, affectedRange) {
 				continue
 			}
 			inRange, err := versioncmp.InRange(match.Ecosystem, match.Version, affectedRange.Introduced, affectedRange.Fixed, affectedRange.LastAffected)
 			if err == nil && inRange {
 				affected = true
+				if f := strings.TrimSpace(affectedRange.Fixed); f != "" {
+					fixed = append(fixed, f)
+				}
 			}
 		}
 		if !affected {

@@ -30,6 +30,7 @@ const (
 	ReasonProducerPending = "producer_pending"
 	ReasonOutsideScope    = "outside_scope"
 	ReasonPartialScope    = "partial_scope"
+	ReasonPackUnverified  = "pack_unverified"
 	ReasonPartialRun      = "partial_run"
 	// ReasonFileSkippedPrefix is followed by the skip reason
 	// ("file_skipped:timeout").
@@ -125,8 +126,10 @@ type ChangeChecker func(baseCommit, path string) Change
 // Options carry what the plan needs beyond the two snapshots. Zero values
 // fall back to DefaultPolicy and "change unknown".
 type Options struct {
-	Policy  func(producer string) Policy
-	Changed ChangeChecker
+	// Reporting packs for findings carried across one or more snapshots.
+	FouineOrigins map[uuid.UUID][]store.ProducerRun
+	Policy        func(producer string) Policy
+	Changed       ChangeChecker
 	// ClosedAssertions are fingerprints of manual and agent findings a
 	// decision resolved or retracted (ADR-034 §4): not carried.
 	ClosedAssertions map[string]bool
@@ -335,10 +338,24 @@ func Plan(previous, current Snapshot, opts Options) ([]Carry, []Resolution) {
 			continue
 		}
 		traceFiles := TraceFiles(row)
-		// A taint finding is only re-checked by a full-scope run: a partial
-		// scan that saw the sink may have missed the source (ADR-036 §6).
-		run, reason := coveringRun(runsByProducer[producer], file, len(traceFiles) > 0)
 		policy := opts.policy(producer)
+		var run *store.ProducerRun
+		var reason string
+		var fouineOrigins []store.ProducerRun
+		if IsFouine(producer) {
+			fouineOrigins = previousRuns[producer]
+			if row.Presence != "" && row.Presence != store.PresenceReported && row.LastSeenSnapshotID == nil {
+				// Pruned history cannot prove what originally ran.
+				fouineOrigins = nil
+			} else if carry.LastSeenSnapshotID != previous.ID {
+				fouineOrigins = opts.FouineOrigins[carry.LastSeenSnapshotID]
+			}
+			run, reason = fouineCoveringRun(runsByProducer[producer], producer, fouineOrigins, file, traceFiles, FindingDeps(row))
+		} else {
+			// A taint finding is only re-checked by a full-scope run: a partial
+			// scan that saw the sink may have missed the source (ADR-036 §6).
+			run, reason = coveringRun(runsByProducer[producer], file, len(traceFiles) > 0)
+		}
 		if run == nil {
 			if policy.Kind == PolicyRetired && len(runsByProducer[producer]) == 0 {
 				resolutions = append(resolutions, Resolution{Source: row, Producer: producer, Reason: ResolvedProducerRetired})
@@ -360,7 +377,7 @@ func Plan(previous, current Snapshot, opts Options) ([]Carry, []Resolution) {
 		if policy.Kind == PolicyRetired {
 			policy.Kind = PolicyCoverage // it ran again: the usual rules
 		}
-		if policy.Kind == PolicyCoverage && deterministicFouineMatch(producer, previousRuns[producer], *run) {
+		if policy.Kind == PolicyCoverage && deterministicFouineMatch(producer, fouineOrigins, *run) {
 			policy.Threshold = 1
 		}
 		resolve := func(reason string) {
@@ -377,7 +394,7 @@ func Plan(previous, current Snapshot, opts Options) ([]Carry, []Resolution) {
 			unconfirmed(ReasonExplicitPolicy)
 			continue
 		}
-		if producerChanged(previousRuns[producer], *run) {
+		if !IsFouine(producer) && producerChanged(previousRuns[producer], *run) {
 			resolve(ResolvedProducerChanged)
 			continue
 		}
@@ -461,18 +478,483 @@ func producerChanged(previous []store.ProducerRun, current store.ProducerRun) bo
 	return false
 }
 
+// IsFouine identifies producers covered by the Fouine SARIF contract.
+func IsFouine(producer string) bool {
+	return producer == "fouine" || producer == "sast:fouine" || producer == "iac:fouine"
+}
+
+// Only matching coverage can prove absence. A new pack could have dropped
+// the rule. Ambiguous reporting stacks stay open until explicitly reviewed.
+func sameReportingPack(producer string, origins []store.ProducerRun, current store.ProducerRun) bool {
+	if current.ConfigDigest == nil || *current.ConfigDigest == "" {
+		return false
+	}
+	hasPositiveCount := false
+	for _, origin := range origins {
+		if origin.Producer != producer || origin.Outcome == store.ProducerOutcomeFailed {
+			continue
+		}
+		if origin.FindingCount > 0 {
+			hasPositiveCount = true
+			break
+		}
+	}
+	found := false
+	for _, origin := range origins {
+		if origin.Producer != producer || origin.Outcome == store.ProducerOutcomeFailed {
+			continue
+		}
+		if hasPositiveCount && origin.FindingCount <= 0 {
+			continue
+		}
+		if origin.ConfigDigest == nil || *origin.ConfigDigest != *current.ConfigDigest {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // deterministicFouineMatch returns true when a deterministic Fouine run
 // (ADR-066 §2) has the same engineBlake3 + rulepackBlake3 digest as the
-// previous completed run, allowing absent findings to resolve on scan #1.
-func deterministicFouineMatch(producer string, previous []store.ProducerRun, current store.ProducerRun) bool {
-	if producer != "fouine" && producer != "sast:fouine" && producer != "iac:fouine" {
+// original reporting snapshot, allowing absent findings to resolve on scan #1.
+func deterministicFouineMatch(producer string, origins []store.ProducerRun, current store.ProducerRun) bool {
+	if !IsFouine(producer) {
 		return false
 	}
-	if current.Outcome != store.ProducerOutcomeCompleted || current.ConfigDigest == nil || !strings.HasPrefix(*current.ConfigDigest, "fouine-det:") {
+	if current.Outcome == store.ProducerOutcomeFailed || current.Outcome == "" {
 		return false
 	}
-	for _, run := range previous {
-		if run.Outcome == store.ProducerOutcomeCompleted && run.ConfigDigest != nil && *run.ConfigDigest == *current.ConfigDigest {
+	if current.ConfigDigest == nil || !strings.HasPrefix(*current.ConfigDigest, "fouine-det:") {
+		return false
+	}
+	return sameReportingPack(producer, origins, current)
+}
+
+// FindingDependencies describes the scope required to re-check a Fouine finding.
+type FindingDependencies struct {
+	Scope     string   `json:"scope"`
+	ScopePath string   `json:"scopePath,omitempty"`
+	Files     []string `json:"files,omitempty"`
+}
+
+// FindingDeps reads metadata.fouine_dependencies when present.
+func FindingDeps(vuln store.Vulnerability) *FindingDependencies {
+	if len(vuln.Metadata) == 0 {
+		return nil
+	}
+	var metadata struct {
+		Deps *FindingDependencies `json:"fouine_dependencies"`
+	}
+	if err := json.Unmarshal(vuln.Metadata, &metadata); err != nil {
+		return nil
+	}
+	return metadata.Deps
+}
+
+// fouineCoveringRun checks all candidate runs for a Fouine producer against the
+// finding's exact dependency scope, allowing unrelated partial scans/skips/
+// exclusions/boundaries to resolve proven-covered findings while staying
+// conservative for workspace-scoped and legacy findings.
+func fouineCoveringRun(
+	runs []store.ProducerRun,
+	producer string,
+	origins []store.ProducerRun,
+	file string,
+	traceFiles []string,
+	deps *FindingDependencies,
+) (*store.ProducerRun, string) {
+	if len(runs) == 0 {
+		return nil, ReasonProducerMissing
+	}
+	file = normalizePath(file)
+	effectiveScope := "workspace"
+	if deps != nil {
+		switch deps.Scope {
+		case "file":
+			effectiveScope = "file"
+		case "directory":
+			if len(traceFiles) == 0 {
+				effectiveScope = "directory"
+			}
+		}
+	}
+
+	reason := ReasonProducerFailed
+	for i := range runs {
+		run := &runs[i]
+		switch run.Outcome {
+		case "":
+			reason = strongerReason(reason, ReasonProducerPending)
+			continue
+		case store.ProducerOutcomeFailed:
+			continue
+		}
+		if !sameReportingPack(producer, origins, *run) {
+			reason = strongerReason(reason, ReasonPackUnverified)
+			continue
+		}
+		if effectiveScope == "workspace" {
+			if skip, ok := skippedReason(*run, file); ok {
+				reason = strongerReason(reason, ReasonFileSkippedPrefix+skip)
+				continue
+			}
+			if run.Scope == store.ProducerScopePartial {
+				reason = strongerReason(reason, ReasonPartialScope)
+				continue
+			}
+			if run.Outcome != store.ProducerOutcomeCompleted {
+				reason = strongerReason(reason, ReasonPartialRun)
+				continue
+			}
+			return run, ""
+		}
+
+		if hasGlobalGap(*run) {
+			reason = strongerReason(reason, ReasonPartialRun)
+			continue
+		}
+
+		// Collect all explicitly referenced files for this finding.
+		checkFiles := make([]string, 0, 1+len(deps.Files))
+		if file != "" {
+			checkFiles = appendUnique(checkFiles, file)
+		}
+		for _, f := range deps.Files {
+			nf := normalizePath(f)
+			if nf != "" {
+				checkFiles = appendUnique(checkFiles, nf)
+			}
+		}
+
+		if effectiveScope == "file" {
+			blocked := false
+			for _, p := range checkFiles {
+				if skip, ok := skippedReason(*run, p); ok {
+					reason = strongerReason(reason, ReasonFileSkippedPrefix+skip)
+					blocked = true
+					break
+				}
+				if excludedByAny(p, run.CoverageMetadata.ExcludedPaths) {
+					reason = strongerReason(reason, ReasonOutsideScope)
+					blocked = true
+					break
+				}
+				if hasBoundaryForPath(run.CoverageMetadata.Boundaries, p) {
+					reason = strongerReason(reason, ReasonPartialRun)
+					blocked = true
+					break
+				}
+				if run.Scope == store.ProducerScopePartial {
+					if len(run.ScopePaths) == 0 {
+						reason = strongerReason(reason, ReasonPartialScope)
+						blocked = true
+						break
+					}
+					if !underAny(p, run.ScopePaths) {
+						reason = strongerReason(reason, ReasonOutsideScope)
+						blocked = true
+						break
+					}
+				}
+			}
+			if !blocked && len(checkFiles) > 0 {
+				return run, ""
+			}
+			if !blocked && run.Outcome == store.ProducerOutcomeCompleted && run.Scope == store.ProducerScopeFull {
+				return run, ""
+			}
+			if !blocked {
+				reason = strongerReason(reason, ReasonPartialScope)
+			}
+			continue
+		}
+
+		// effectiveScope == "directory"
+		dir := normalizePath(deps.ScopePath)
+		if dir == "" || dir == "." {
+			if skip, ok := skippedReason(*run, file); ok {
+				reason = strongerReason(reason, ReasonFileSkippedPrefix+skip)
+				continue
+			}
+			if run.Scope == store.ProducerScopePartial {
+				reason = strongerReason(reason, ReasonPartialScope)
+				continue
+			}
+			if run.Outcome != store.ProducerOutcomeCompleted {
+				reason = strongerReason(reason, ReasonPartialRun)
+				continue
+			}
+			return run, ""
+		}
+		blocked := false
+		if run.Scope == store.ProducerScopePartial {
+			if len(run.ScopePaths) == 0 {
+				reason = strongerReason(reason, ReasonPartialScope)
+				blocked = true
+			} else if !dirCoveredByScope(dir, run.ScopePaths) {
+				reason = strongerReason(reason, ReasonOutsideScope)
+				blocked = true
+			}
+		}
+		if !blocked {
+			for _, skipped := range run.SkippedFiles {
+				sp := normalizePath(skipped.Path)
+				if sp == file {
+					reasonText := skipped.Reason
+					if reasonText == "" {
+						reasonText = "other"
+					}
+					reason = strongerReason(reason, ReasonFileSkippedPrefix+reasonText)
+					blocked = true
+					break
+				}
+				if pathUnderDir(sp, dir) {
+					reason = strongerReason(reason, ReasonPartialRun)
+					blocked = true
+					break
+				}
+			}
+		}
+		if !blocked {
+			for _, b := range run.CoverageMetadata.Boundaries {
+				bp := normalizePath(b.Path)
+				if bp == "" || pathUnderDir(bp, dir) {
+					reason = strongerReason(reason, ReasonPartialRun)
+					blocked = true
+					break
+				}
+			}
+		}
+		if !blocked {
+			for _, g := range run.CoverageMetadata.ExcludedPaths {
+				if globMayAffectDir(g, dir) {
+					reason = strongerReason(reason, ReasonOutsideScope)
+					blocked = true
+					break
+				}
+			}
+		}
+		if !blocked {
+			for _, p := range checkFiles {
+				if skip, ok := skippedReason(*run, p); ok {
+					reason = strongerReason(reason, ReasonFileSkippedPrefix+skip)
+					blocked = true
+					break
+				}
+				if excludedByAny(p, run.CoverageMetadata.ExcludedPaths) {
+					reason = strongerReason(reason, ReasonOutsideScope)
+					blocked = true
+					break
+				}
+				if hasBoundaryForPath(run.CoverageMetadata.Boundaries, p) {
+					reason = strongerReason(reason, ReasonPartialRun)
+					blocked = true
+					break
+				}
+			}
+		}
+		if !blocked {
+			return run, ""
+		}
+	}
+	return nil, reason
+}
+
+func hasGlobalGap(run store.ProducerRun) bool {
+	if run.CoverageMetadata.GlobalGap {
+		return true
+	}
+	// Legacy fallback for rows recorded before coverage_metadata existed.
+	if run.Outcome == store.ProducerOutcomePartial &&
+		len(run.CoverageMetadata.ExcludedPaths) == 0 &&
+		len(run.CoverageMetadata.Boundaries) == 0 &&
+		len(run.SkippedFiles) == 0 &&
+		run.Scope != store.ProducerScopePartial &&
+		run.Detail != nil &&
+		strings.TrimSpace(*run.Detail) != "" {
+		return true
+	}
+	return false
+}
+
+func hasBoundaryForPath(boundaries []store.CoverageBoundary, file string) bool {
+	for _, b := range boundaries {
+		bp := normalizePath(b.Path)
+		if bp == "" || bp == file {
+			return true
+		}
+	}
+	return false
+}
+
+func pathUnderDir(file, dir string) bool {
+	dir = strings.TrimSuffix(normalizePath(dir), "/")
+	if dir == "" || dir == "." {
+		return true
+	}
+	file = normalizePath(file)
+	return file == dir || strings.HasPrefix(file, dir+"/")
+}
+
+func dirCoveredByScope(dir string, scopePaths []string) bool {
+	dir = strings.TrimSuffix(normalizePath(dir), "/")
+	for _, sp := range scopePaths {
+		sp = strings.TrimSuffix(normalizePath(sp), "/")
+		if sp == "" || sp == "." || dir == sp || strings.HasPrefix(dir, sp+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func excludedByAny(file string, globs []string) bool {
+	for _, g := range globs {
+		if globMatchesPath(g, file) {
+			return true
+		}
+	}
+	return false
+}
+
+type globTokenKind uint8
+
+const (
+	globStarStarSlash globTokenKind = iota
+	globStarStar
+	globStar
+	globQuestion
+	globChar
+)
+
+type globToken struct {
+	kind globTokenKind
+	ch   rune
+}
+
+func normalizeGlobSlashes(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	for strings.HasPrefix(s, "./") {
+		s = s[2:]
+	}
+	return s
+}
+
+func tokenizeGlob(pattern string) []globToken {
+	runes := []rune(pattern)
+	tokens := make([]globToken, 0, len(runes))
+	for i := 0; i < len(runes); {
+		if runes[i] == '*' && i+1 < len(runes) && runes[i+1] == '*' {
+			if i+2 < len(runes) && runes[i+2] == '/' {
+				tokens = append(tokens, globToken{kind: globStarStarSlash})
+				i += 3
+			} else {
+				tokens = append(tokens, globToken{kind: globStarStar})
+				i += 2
+			}
+		} else if runes[i] == '*' {
+			tokens = append(tokens, globToken{kind: globStar})
+			i++
+		} else if runes[i] == '?' {
+			tokens = append(tokens, globToken{kind: globQuestion})
+			i++
+		} else {
+			tokens = append(tokens, globToken{kind: globChar, ch: runes[i]})
+			i++
+		}
+	}
+	return tokens
+}
+
+func globEpsilonClose(state []bool, tokens []globToken, atSlashOrStart bool) {
+	for t, tok := range tokens {
+		if !state[t] {
+			continue
+		}
+		switch tok.kind {
+		case globStar, globStarStar:
+			state[t+1] = true
+		case globStarStarSlash:
+			if atSlashOrStart {
+				state[t+1] = true
+			}
+		}
+	}
+}
+
+func runGlobNFA(tokens []globToken, text string) []bool {
+	state := make([]bool, len(tokens)+1)
+	state[0] = true
+	globEpsilonClose(state, tokens, true)
+	for _, ch := range text {
+		next := make([]bool, len(tokens)+1)
+		for t, tok := range tokens {
+			if !state[t] {
+				continue
+			}
+			switch tok.kind {
+			case globStarStar:
+				next[t] = true
+			case globStarStarSlash:
+				next[t] = true
+				if ch == '/' {
+					next[t+1] = true
+				}
+			case globStar:
+				if ch != '/' {
+					next[t] = true
+				}
+			case globQuestion:
+				if ch != '/' {
+					next[t+1] = true
+				}
+			case globChar:
+				if ch == tok.ch {
+					next[t+1] = true
+				}
+			}
+		}
+		globEpsilonClose(next, tokens, ch == '/')
+		state = next
+	}
+	return state
+}
+
+// globMatchesPath matches repository-relative paths against glob patterns
+// using the same linear-time token NFA as Fouine (`**/`, `**`, `*`, `?`).
+func globMatchesPath(pattern, target string) bool {
+	pattern = normalizeGlobSlashes(pattern)
+	if pattern == "" {
+		return false
+	}
+	target = normalizeGlobSlashes(normalizePath(target))
+	tokens := tokenizeGlob(pattern)
+	return runGlobNFA(tokens, target)[len(tokens)]
+}
+
+// globMayAffectDir conservatively reports whether an exclusion glob could hide
+// a file inside `dir`.
+func globMayAffectDir(pattern, dir string) bool {
+	pattern = strings.TrimSuffix(normalizeGlobSlashes(pattern), "/")
+	dir = strings.TrimSuffix(normalizeGlobSlashes(normalizePath(dir)), "/")
+	if pattern == "" {
+		return false
+	}
+	if dir == "" || dir == "." {
+		return true
+	}
+	tokens := tokenizeGlob(pattern)
+	if runGlobNFA(tokens, dir)[len(tokens)] {
+		return true
+	}
+	for i := 0; i < len(dir); i++ {
+		if dir[i] == '/' && runGlobNFA(tokens, dir[:i])[len(tokens)] {
+			return true
+		}
+	}
+	state := runGlobNFA(tokens, dir+"/")
+	for t := 0; t < len(tokens); t++ {
+		if state[t] {
 			return true
 		}
 	}
@@ -558,15 +1040,16 @@ func coveringRun(runs []store.ProducerRun, file string, requireFull bool) (*stor
 var reasonRank = map[string]int{
 	ReasonProducerFailed:  1,
 	ReasonProducerPending: 2,
-	ReasonPartialScope:    3,
-	ReasonPartialRun:      4,
-	ReasonOutsideScope:    5,
+	ReasonPackUnverified:  3,
+	ReasonPartialScope:    4,
+	ReasonPartialRun:      5,
+	ReasonOutsideScope:    6,
 }
 
 func strongerReason(current, candidate string) string {
 	rank := func(reason string) int {
 		if strings.HasPrefix(reason, ReasonFileSkippedPrefix) {
-			return 6
+			return 7
 		}
 		return reasonRank[reason]
 	}
@@ -643,6 +1126,8 @@ func ReasonText(reason string) string {
 		return "scanned only part of the code, not these files"
 	case reason == ReasonPartialScope:
 		return "ran a partial scan without saying what it covered"
+	case reason == ReasonPackUnverified:
+		return "could not confirm coverage by the original Fouine rulepack"
 	case reason == ReasonPartialRun:
 		return "reported errors that may have skipped these findings"
 	case strings.HasPrefix(reason, ReasonFileSkippedPrefix):

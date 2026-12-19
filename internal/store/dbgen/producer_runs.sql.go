@@ -18,12 +18,12 @@ import (
 const createArtifactProducerRun = `-- name: CreateArtifactProducerRun :one
 INSERT INTO producer_runs (
     snapshot_id, artifact_id, run_index, producer, version, config_digest,
-    scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail
+    scope, scope_declared, scope_paths, outcome, skipped_files, coverage_metadata, finding_count, detail
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
-    $9::text[], $10, $11, $12,
-    $13
+    $9::text[], $10, $11, $12, $13,
+    $14
 )
 ON CONFLICT (artifact_id, run_index) WHERE artifact_id IS NOT NULL DO UPDATE SET
     producer = EXCLUDED.producer,
@@ -34,25 +34,27 @@ ON CONFLICT (artifact_id, run_index) WHERE artifact_id IS NOT NULL DO UPDATE SET
     scope_paths = EXCLUDED.scope_paths,
     outcome = EXCLUDED.outcome,
     skipped_files = EXCLUDED.skipped_files,
+    coverage_metadata = EXCLUDED.coverage_metadata,
     finding_count = EXCLUDED.finding_count,
     detail = EXCLUDED.detail
-RETURNING id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt
+RETURNING id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt, coverage_metadata
 `
 
 type CreateArtifactProducerRunParams struct {
-	SnapshotID    uuid.UUID          `json:"snapshot_id"`
-	ArtifactID    uuid.NullUUID      `json:"artifact_id"`
-	RunIndex      int32              `json:"run_index"`
-	Producer      string             `json:"producer"`
-	Version       sql.NullString     `json:"version"`
-	ConfigDigest  sql.NullString     `json:"config_digest"`
-	Scope         ProducerRunScope   `json:"scope"`
-	ScopeDeclared bool               `json:"scope_declared"`
-	ScopePaths    []string           `json:"scope_paths"`
-	Outcome       ProducerRunOutcome `json:"outcome"`
-	SkippedFiles  json.RawMessage    `json:"skipped_files"`
-	FindingCount  int32              `json:"finding_count"`
-	Detail        sql.NullString     `json:"detail"`
+	SnapshotID       uuid.UUID          `json:"snapshot_id"`
+	ArtifactID       uuid.NullUUID      `json:"artifact_id"`
+	RunIndex         int32              `json:"run_index"`
+	Producer         string             `json:"producer"`
+	Version          sql.NullString     `json:"version"`
+	ConfigDigest     sql.NullString     `json:"config_digest"`
+	Scope            ProducerRunScope   `json:"scope"`
+	ScopeDeclared    bool               `json:"scope_declared"`
+	ScopePaths       []string           `json:"scope_paths"`
+	Outcome          ProducerRunOutcome `json:"outcome"`
+	SkippedFiles     json.RawMessage    `json:"skipped_files"`
+	CoverageMetadata json.RawMessage    `json:"coverage_metadata"`
+	FindingCount     int32              `json:"finding_count"`
+	Detail           sql.NullString     `json:"detail"`
 }
 
 func (q *Queries) CreateArtifactProducerRun(ctx context.Context, arg CreateArtifactProducerRunParams) (ProducerRun, error) {
@@ -68,6 +70,7 @@ func (q *Queries) CreateArtifactProducerRun(ctx context.Context, arg CreateArtif
 		pq.Array(arg.ScopePaths),
 		arg.Outcome,
 		arg.SkippedFiles,
+		arg.CoverageMetadata,
 		arg.FindingCount,
 		arg.Detail,
 	)
@@ -93,6 +96,7 @@ func (q *Queries) CreateArtifactProducerRun(ctx context.Context, arg CreateArtif
 		&i.SourceKind,
 		&i.BuildRunID,
 		&i.BuildAttempt,
+		&i.CoverageMetadata,
 	)
 	return i, err
 }
@@ -162,8 +166,55 @@ func (q *Queries) GetPreviousCompleteSnapshotByRef(ctx context.Context, arg GetP
 	return i, err
 }
 
+const listFouineOriginRuns = `-- name: ListFouineOriginRuns :many
+SELECT pr.snapshot_id, pr.producer, pr.config_digest
+FROM producer_runs pr
+JOIN snapshots s ON s.id = pr.snapshot_id
+WHERE s.ref_id = $1
+  AND pr.snapshot_id = ANY($2::uuid[])
+  AND pr.producer IN ('fouine', 'sast:fouine', 'iac:fouine')
+  AND pr.outcome <> 'failed'
+  AND pr.finding_count > 0
+`
+
+type ListFouineOriginRunsParams struct {
+	RefID       uuid.UUID   `json:"ref_id"`
+	SnapshotIds []uuid.UUID `json:"snapshot_ids"`
+}
+
+type ListFouineOriginRunsRow struct {
+	SnapshotID   uuid.UUID      `json:"snapshot_id"`
+	Producer     string         `json:"producer"`
+	ConfigDigest sql.NullString `json:"config_digest"`
+}
+
+// A carried finding must be compared with the pack that actually reported it.
+// Fetch the distinct reporting snapshots in one query, scoped to this ref.
+func (q *Queries) ListFouineOriginRuns(ctx context.Context, arg ListFouineOriginRunsParams) ([]ListFouineOriginRunsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFouineOriginRuns, arg.RefID, pq.Array(arg.SnapshotIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFouineOriginRunsRow{}
+	for rows.Next() {
+		var i ListFouineOriginRunsRow
+		if err := rows.Scan(&i.SnapshotID, &i.Producer, &i.ConfigDigest); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProducerRunsBySnapshot = `-- name: ListProducerRunsBySnapshot :many
-SELECT id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt FROM producer_runs
+SELECT id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt, coverage_metadata FROM producer_runs
 WHERE snapshot_id = $1
 ORDER BY producer, created_at, run_index
 `
@@ -198,6 +249,7 @@ func (q *Queries) ListProducerRunsBySnapshot(ctx context.Context, snapshotID uui
 			&i.SourceKind,
 			&i.BuildRunID,
 			&i.BuildAttempt,
+			&i.CoverageMetadata,
 		); err != nil {
 			return nil, err
 		}
@@ -260,11 +312,11 @@ func (q *Queries) SnapshotCoverageKnown(ctx context.Context, snapshotID uuid.UUI
 const upsertSnapshotProducerRun = `-- name: UpsertSnapshotProducerRun :one
 INSERT INTO producer_runs (
     snapshot_id, producer, version, config_digest,
-    scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail
+    scope, scope_declared, scope_paths, outcome, skipped_files, coverage_metadata, finding_count, detail
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7::text[], $8,
-    $9, $10, $11
+    $9, $10, $11, $12
 )
 ON CONFLICT (snapshot_id, producer) WHERE artifact_id IS NULL DO UPDATE SET
     version = EXCLUDED.version,
@@ -274,23 +326,25 @@ ON CONFLICT (snapshot_id, producer) WHERE artifact_id IS NULL DO UPDATE SET
     scope_paths = EXCLUDED.scope_paths,
     outcome = EXCLUDED.outcome,
     skipped_files = EXCLUDED.skipped_files,
+    coverage_metadata = EXCLUDED.coverage_metadata,
     finding_count = EXCLUDED.finding_count,
     detail = EXCLUDED.detail
-RETURNING id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt
+RETURNING id, snapshot_id, artifact_id, run_index, producer, version, config_digest, scope, scope_declared, scope_paths, outcome, skipped_files, finding_count, detail, created_at, plan_id, plan_job_id, source_kind, build_run_id, build_attempt, coverage_metadata
 `
 
 type UpsertSnapshotProducerRunParams struct {
-	SnapshotID    uuid.UUID          `json:"snapshot_id"`
-	Producer      string             `json:"producer"`
-	Version       sql.NullString     `json:"version"`
-	ConfigDigest  sql.NullString     `json:"config_digest"`
-	Scope         ProducerRunScope   `json:"scope"`
-	ScopeDeclared bool               `json:"scope_declared"`
-	ScopePaths    []string           `json:"scope_paths"`
-	Outcome       ProducerRunOutcome `json:"outcome"`
-	SkippedFiles  json.RawMessage    `json:"skipped_files"`
-	FindingCount  int32              `json:"finding_count"`
-	Detail        sql.NullString     `json:"detail"`
+	SnapshotID       uuid.UUID          `json:"snapshot_id"`
+	Producer         string             `json:"producer"`
+	Version          sql.NullString     `json:"version"`
+	ConfigDigest     sql.NullString     `json:"config_digest"`
+	Scope            ProducerRunScope   `json:"scope"`
+	ScopeDeclared    bool               `json:"scope_declared"`
+	ScopePaths       []string           `json:"scope_paths"`
+	Outcome          ProducerRunOutcome `json:"outcome"`
+	SkippedFiles     json.RawMessage    `json:"skipped_files"`
+	CoverageMetadata json.RawMessage    `json:"coverage_metadata"`
+	FindingCount     int32              `json:"finding_count"`
+	Detail           sql.NullString     `json:"detail"`
 }
 
 func (q *Queries) UpsertSnapshotProducerRun(ctx context.Context, arg UpsertSnapshotProducerRunParams) (ProducerRun, error) {
@@ -304,6 +358,7 @@ func (q *Queries) UpsertSnapshotProducerRun(ctx context.Context, arg UpsertSnaps
 		pq.Array(arg.ScopePaths),
 		arg.Outcome,
 		arg.SkippedFiles,
+		arg.CoverageMetadata,
 		arg.FindingCount,
 		arg.Detail,
 	)
@@ -329,6 +384,7 @@ func (q *Queries) UpsertSnapshotProducerRun(ctx context.Context, arg UpsertSnaps
 		&i.SourceKind,
 		&i.BuildRunID,
 		&i.BuildAttempt,
+		&i.CoverageMetadata,
 	)
 	return i, err
 }

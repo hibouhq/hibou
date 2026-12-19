@@ -641,6 +641,7 @@ func (s *Server) ingestSARIFArtifact(ctx context.Context, queries *store.Queries
 			Suppressed:               finding.Suppressed,
 			SuppressionKind:          finding.SuppressionKind,
 			SuppressionJustification: finding.SuppressionJustification,
+			FouineDependencies:       finding.Dependencies,
 		})
 	}
 	if droppedAdvisories > 0 {
@@ -728,14 +729,44 @@ func sarifProducerRuns(doc *sarif.Document, artifact store.SnapshotArtifact, sco
 			version := run.Version
 			input.Version = &version
 		}
-		if input.ConfigDigest == nil && run.Deterministic && run.EngineBlake3 != "" && run.RulepackBlake3 != "" {
+		// Retain the reporting identity even for partial scans. Only a
+		// completed full scan can use it to establish absence.
+		if run.EngineBlake3 != "" && run.RulepackBlake3 != "" {
 			digest := "fouine-det:" + run.EngineBlake3 + ":" + run.RulepackBlake3
+			if artifact.ConfigDigest != nil && *artifact.ConfigDigest != "" {
+				digest += ":" + *artifact.ConfigDigest
+			}
 			input.ConfigDigest = &digest
 		}
+		var extScope string
+		var extPaths []string
+		var extDeclared bool
 		if artifact.Scope != nil {
-			input.Scope = *artifact.Scope
+			extScope = *artifact.Scope
+			extDeclared = true
+			if extScope == store.ProducerScopePartial {
+				extPaths = artifact.ScopePaths
+			}
 		} else {
-			input.Scope, input.ScopePaths, input.ScopeDeclared = scopes.runScope(producer)
+			extScope, extPaths, extDeclared = scopes.runScope(producer)
+		}
+		if run.EffectiveScope == store.ProducerScopePartial {
+			input.Scope = store.ProducerScopePartial
+			input.ScopeDeclared = true
+			switch {
+			case len(run.TargetPaths) == 0:
+				input.ScopePaths = nil
+			case extScope == store.ProducerScopePartial && len(extPaths) == 0:
+				input.ScopePaths = nil
+			case extScope == store.ProducerScopePartial:
+				input.ScopePaths = intersectScopePaths(run.TargetPaths, extPaths)
+			default:
+				input.ScopePaths = run.TargetPaths
+			}
+		} else {
+			input.Scope = extScope
+			input.ScopePaths = extPaths
+			input.ScopeDeclared = extDeclared
 		}
 		if input.Scope == store.ProducerScopePartial && input.Outcome == store.ProducerOutcomeCompleted {
 			input.Outcome = store.ProducerOutcomePartial
@@ -748,9 +779,67 @@ func sarifProducerRuns(doc *sarif.Document, artifact store.SnapshotArtifact, sco
 		for i, skipped := range run.Skipped {
 			input.SkippedFiles[i] = store.SkippedFile{Path: skipped.Path, Reason: skipped.Reason}
 		}
+		covMeta := store.ProducerCoverageMetadata{
+			GlobalGap:     run.GlobalGap,
+			ExcludedPaths: run.ExcludedPaths,
+		}
+		if len(run.Boundaries) > 0 {
+			covMeta.Boundaries = make([]store.CoverageBoundary, len(run.Boundaries))
+			for i, b := range run.Boundaries {
+				covMeta.Boundaries[i] = store.CoverageBoundary{ID: b.ID, Path: b.Path}
+			}
+		}
+		input.CoverageMetadata = covMeta
 		runs = append(runs, input)
 	}
 	return runs
+}
+
+func normScopePrefix(p string) string {
+	p = strings.TrimSpace(p)
+	p = strings.TrimPrefix(p, "file://")
+	p = strings.ReplaceAll(p, "\\", "/")
+	for strings.HasPrefix(p, "./") {
+		p = p[2:]
+	}
+	p = strings.TrimSuffix(p, "/")
+	if p == "." {
+		return ""
+	}
+	return p
+}
+
+// intersectScopePaths returns the narrower overlapping path prefixes between
+// two partial scope declarations, or nil when they are disjoint.
+func intersectScopePaths(aPaths, bPaths []string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(p string) {
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	for _, a := range aPaths {
+		na := normScopePrefix(a)
+		for _, b := range bPaths {
+			nb := normScopePrefix(b)
+			switch {
+			case na == "" && nb == "":
+				add(".")
+			case na == "":
+				add(nb)
+			case nb == "":
+				add(na)
+			case na == nb || strings.HasPrefix(na, nb+"/"):
+				add(na)
+			case strings.HasPrefix(nb, na+"/"):
+				add(nb)
+			}
+		}
+	}
+	return out
 }
 
 // recordFailedArtifactRun marks a SARIF artifact that could not be ingested

@@ -490,3 +490,154 @@ func TestFouineDeterministicResolvesOnFirstScan(t *testing.T) {
 		t.Fatalf("non-deterministic run: carries=%+v resolutions=%+v", carries, resolutions)
 	}
 }
+
+func TestFouinePerFindingDependenciesAndMixedRuns(t *testing.T) {
+	packA := "fouine-det:" + "aaaa" + ":" + "bbbb"
+	packB := "fouine-det:" + "aaaa" + ":" + "cccc"
+	mkFinding := func(fp, file, depsJSON string) store.Vulnerability {
+		v := row("sast", "fouine", fp, file)
+		if depsJSON != "" {
+			v.Metadata = []byte(depsJSON)
+		}
+		return v
+	}
+
+	origSnapID := uuid.New()
+	fileOK := mkFinding("file-ok", "app.go", `{"fouine_dependencies":{"scope":"file","files":["app.go"]}}`)
+	fileSkipped := mkFinding("file-skipped", "slow.go", `{"fouine_dependencies":{"scope":"file","files":["slow.go"]}}`)
+	fileExcluded := mkFinding("file-excluded", "vendor/lib.go", `{"fouine_dependencies":{"scope":"file","files":["vendor/lib.go"]}}`)
+	dirOK := mkFinding("dir-ok", "k8s-a/pod.yaml", `{"fouine_dependencies":{"scope":"directory","scopePath":"k8s-a","files":["k8s-a/pod.yaml"]}}`)
+	dirBlocked := mkFinding("dir-blocked", "k8s-b/pod.yaml", `{"fouine_dependencies":{"scope":"directory","scopePath":"k8s-b","files":["k8s-b/pod.yaml"]}}`)
+	wsFinding := mkFinding("ws", "infra/main.tf", `{"fouine_dependencies":{"scope":"workspace","files":["infra/main.tf"]}}`)
+	legacyFinding := mkFinding("legacy", "old.go", "")
+
+	prev := Snapshot{
+		ID:        origSnapID,
+		CommitSHA: "c1",
+		Rows:      []store.Vulnerability{fileOK, fileSkipped, fileExcluded, dirOK, dirBlocked, wsFinding, legacyFinding},
+		Runs: []store.ProducerRun{
+			{Producer: "fouine", Scope: store.ProducerScopeFull, Outcome: store.ProducerOutcomeCompleted, ConfigDigest: &packA, FindingCount: 7},
+			// A 0-finding sibling run with another pack must not poison the reporting pack check.
+			{Producer: "fouine", Scope: store.ProducerScopeFull, Outcome: store.ProducerOutcomeCompleted, ConfigDigest: &packB, FindingCount: 0},
+		},
+	}
+	currRun := store.ProducerRun{
+		Producer:     "fouine",
+		Scope:        store.ProducerScopePartial,
+		ScopePaths:   []string{"app.go", "slow.go", "vendor/lib.go", "k8s-a", "k8s-b", "infra/main.tf", "old.go"},
+		Outcome:      store.ProducerOutcomePartial,
+		ConfigDigest: &packA,
+		SkippedFiles: []store.SkippedFile{{Path: "slow.go", Reason: "timeout"}},
+		CoverageMetadata: store.ProducerCoverageMetadata{
+			ExcludedPaths: []string{"vendor/**"},
+			Boundaries:    []store.CoverageBoundary{{ID: "fouine.boundary.invalid_kubernetes_yaml", Path: "k8s-b/broken.yaml"}},
+		},
+	}
+	// Mixed runs: failed/other-pack runs before matching run + unrelated gosec run.
+	curr := Snapshot{
+		ID:        uuid.New(),
+		CommitSHA: "c2",
+		Runs: []store.ProducerRun{
+			{Producer: "fouine", Scope: store.ProducerScopeFull, Outcome: store.ProducerOutcomeFailed, ConfigDigest: &packA},
+			{Producer: "fouine", Scope: store.ProducerScopeFull, Outcome: store.ProducerOutcomeCompleted, ConfigDigest: &packB},
+			currRun,
+			{Producer: "gosec", Scope: store.ProducerScopeFull, Outcome: store.ProducerOutcomeCompleted},
+		},
+	}
+	changed := func(string, string) Change { return Change{Known: true, Changed: false} }
+	carries, resolutions := Plan(prev, curr, Options{Changed: changed})
+
+	resolved := resolutionReasons(resolutions)
+	if len(resolved) != 2 || resolved["file-ok"] != ResolvedNoLongerReported || resolved["dir-ok"] != ResolvedNoLongerReported {
+		t.Fatalf("resolved = %v, want file-ok and dir-ok", resolved)
+	}
+	carried := carriedReasons(carries)
+	for _, fp := range []string{"file-skipped", "file-excluded", "dir-blocked", "ws", "legacy"} {
+		if _, ok := carried[fp]; !ok {
+			t.Fatalf("%s must stay carried, got %v", fp, carried)
+		}
+	}
+	if carried["file-skipped"] != "file_skipped:timeout" {
+		t.Fatalf("file-skipped reason = %q, want file_skipped:timeout", carried["file-skipped"])
+	}
+	if carried["file-excluded"] != ReasonOutsideScope {
+		t.Fatalf("file-excluded reason = %q, want outside_scope", carried["file-excluded"])
+	}
+
+	// GlobalGap blocks even file-scoped findings.
+	globalRun := currRun
+	globalRun.CoverageMetadata.GlobalGap = true
+	_, resGlobal := Plan(prev, Snapshot{ID: uuid.New(), CommitSHA: "c3", Runs: []store.ProducerRun{globalRun}}, Options{Changed: changed})
+	if len(resGlobal) != 0 {
+		t.Fatalf("GlobalGap must block resolution, got %+v", resGlobal)
+	}
+
+	// Carried deterministic finding resolves on scan #1 when original pack returns.
+	carriedRow := fileOK
+	carriedRow.Presence = store.PresenceNotRechecked
+	carriedRow.LastSeenSnapshotID = &origSnapID
+	middleSnap := Snapshot{
+		ID:        uuid.New(),
+		CommitSHA: "mid",
+		Rows:      []store.Vulnerability{carriedRow},
+		Runs:      []store.ProducerRun{{Producer: "fouine", Scope: store.ProducerScopeFull, Outcome: store.ProducerOutcomeCompleted, ConfigDigest: &packB}},
+	}
+	restoredSnap := Snapshot{
+		ID:        uuid.New(),
+		CommitSHA: "restored",
+		Runs:      []store.ProducerRun{{Producer: "fouine", Scope: store.ProducerScopeFull, Outcome: store.ProducerOutcomeCompleted, ConfigDigest: &packA}},
+	}
+	opts := Options{
+		Changed:       changed,
+		FouineOrigins: map[uuid.UUID][]store.ProducerRun{origSnapID: prev.Runs},
+	}
+	cRestored, rRestored := Plan(middleSnap, restoredSnap, opts)
+	if len(cRestored) != 0 || len(rRestored) != 1 || rRestored[0].Reason != ResolvedNoLongerReported {
+		t.Fatalf("restored deterministic pack: carries=%+v resolved=%+v", cRestored, rRestored)
+	}
+}
+
+func TestGlobParityWithFouine(t *testing.T) {
+	matchCases := []struct {
+		pattern string
+		target  string
+		want    bool
+	}{
+		{"test/**.go", "test/a/b.go", true},
+		{"test/**.go", "test/a.go", true},
+		{"**k8s/pod.yaml", "a/myk8s/pod.yaml", true},
+		{"**/testdata/**", "testdata/x.go", true},
+		{"**/testdata/**", "a/b/testdata/x.go", true},
+		{"**/testdata/**", "mytestdata/x.go", false},
+		{"a/**/b.go", "a/b.go", true},
+		{"a/**/b.go", "a/cb.go", false},
+		{"*.yaml", "k8s/pod.yaml", false},
+		{"*.yaml", "pod.yaml", true},
+		{"app[1].yaml", "app[1].yaml", true},
+		{"app[1].yaml", "app1.yaml", false},
+	}
+	for _, tc := range matchCases {
+		if got := globMatchesPath(tc.pattern, tc.target); got != tc.want {
+			t.Errorf("globMatchesPath(%q, %q) = %v, want %v", tc.pattern, tc.target, got, tc.want)
+		}
+	}
+
+	dirCases := []struct {
+		pattern string
+		dir     string
+		want    bool
+	}{
+		{"services", "services/k8s", true},
+		{"services/**", "services/k8s", true},
+		{"services/other/**", "services/k8s", false},
+		{"**/testdata/**", "services/testdata", true},
+		{"*.yaml", "k8s", false},
+		{"**/policy.yaml", "k8s", true},
+		{"k8s_other/**", "k8s", false},
+	}
+	for _, tc := range dirCases {
+		if got := globMayAffectDir(tc.pattern, tc.dir); got != tc.want {
+			t.Errorf("globMayAffectDir(%q, %q) = %v, want %v", tc.pattern, tc.dir, got, tc.want)
+		}
+	}
+}

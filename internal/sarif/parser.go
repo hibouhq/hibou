@@ -124,6 +124,7 @@ func ExtractFindings(doc *Document, repoID string) ([]Finding, error) {
 				LocationHash: sha256Hex(toolName + "/" + ruleID + "/" + filePath + "/" + strconv.Itoa(int(startLine))),
 				Rule:         ruleDescriptor(ruleID, rule, taxonomy),
 				ResultCWEs:   taxonomy.resultCWEs(result.Taxa),
+				Dependencies: parseFindingDependencies(result.Properties),
 			}
 			applySuppression(&finding, result.Suppressions)
 			findings = append(findings, finding)
@@ -168,6 +169,24 @@ func ruleDescriptor(ruleID string, rule ReportingDescriptor, taxonomy cweTaxonom
 		desc.DefaultLevel = strings.TrimSpace(rule.DefaultConfiguration.Level)
 	}
 	return desc
+}
+
+func parseFindingDependencies(raw json.RawMessage) *FindingDependencies {
+	if len(raw) == 0 {
+		return nil
+	}
+	var props struct {
+		Deps *FindingDependencies `json:"fouineDependencies"`
+	}
+	if err := json.Unmarshal(raw, &props); err != nil || props.Deps == nil {
+		return nil
+	}
+	switch props.Deps.Scope {
+	case "file", "directory", "workspace":
+		return props.Deps
+	default:
+		return nil
+	}
 }
 
 // applySuppression marks a finding suppressed when the result carries at

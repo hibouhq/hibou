@@ -25,7 +25,9 @@ func TestWriteReadMatch(t *testing.T) {
 		{ID: "a3", CanonicalID: "MAL-0001", IsMalware: true, MalwareType: "malicious",
 			Ranges: []Range{{Ecosystem: "npm", Package: "lodahs", Introduced: "0"}}},
 		{ID: "a4", CanonicalID: "DSA-5555", Ratings: []Rating{{Rater: "debian", Label: "high"}},
-			Ranges: []Range{{Ecosystem: "deb", Package: "openssl", Introduced: "0", Fixed: "3.0.11-1~deb12u2", Release: "12"}}},
+			Ranges: []Range{{Ecosystem: "deb", Package: "openssl", Introduced: "0", Fixed: "3.0.11-1~deb12u2", Release: "12"},
+				{Ecosystem: "deb", Package: "openssl", Fixed: "4.0", Release: "13"},
+				{Ecosystem: "deb", Package: "openssl", Fixed: "2.0", Release: "12"}}},
 	}
 	for _, record := range records {
 		if err := w.Write(record); err != nil {
@@ -64,8 +66,11 @@ func TestWriteReadMatch(t *testing.T) {
 	if malware := db.Match("pkg:npm/lodahs@1.0.0"); len(malware.Advisories) != 1 || !malware.Advisories[0].IsMalware || malware.Advisories[0].Severity != "critical" {
 		t.Errorf("malware %+v", malware)
 	}
+	if db.Match("pkg:cargo/test@1.2.3").Supported {
+		t.Error("ecosystem excluded from export reported as checked")
+	}
 	// A distribution range applies to its release only.
-	if deb := db.Match("pkg:deb/debian/openssl@3.0.11-1~deb12u1?distro=debian-12"); len(deb.Advisories) != 1 || deb.Advisories[0].Severity != "high" {
+	if deb := db.Match("pkg:deb/debian/openssl@3.0.11-1~deb12u1?distro=debian-12"); len(deb.Advisories) != 1 || deb.Advisories[0].Severity != "high" || strings.Join(deb.Advisories[0].FixedVersions, ",") != "3.0.11-1~deb12u2" {
 		t.Errorf("debian 12 %+v", deb)
 	}
 	if deb := db.Match("pkg:deb/debian/openssl@3.0.11-1~deb12u1?distro=debian-11"); len(deb.Advisories) != 0 {

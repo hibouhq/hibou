@@ -43,6 +43,8 @@ type GenericFinding struct {
 	Suppressed               bool
 	SuppressionKind          string
 	SuppressionJustification string
+	// FouineDependencies records the exact scope required to re-check a Fouine finding.
+	FouineDependencies any
 }
 
 // ScanRuleInput is the per-rule descriptor extracted from scanner output. It is
@@ -137,6 +139,9 @@ func (i *Ingester) Ingest(ctx context.Context, snapshotID uuid.UUID, findings []
 		}
 		if len(finding.TraceFiles) > 0 {
 			fields["trace_files"] = finding.TraceFiles
+		}
+		if finding.FouineDependencies != nil {
+			fields["fouine_dependencies"] = finding.FouineDependencies
 		}
 		if len(fields) > 0 {
 			encoded, marshalErr := json.Marshal(fields)

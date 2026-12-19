@@ -124,7 +124,16 @@ type Result struct {
 	// appendix): semgrep/ESLint/checkov emit suppressed results by default,
 	// gosec with -track-suppressions. Empty array = active result (that is
 	// SARIF semantics, not absence of data); nil = field absent.
-	Suppressions []Suppression `json:"suppressions"`
+	Suppressions []Suppression   `json:"suppressions"`
+	Properties   json.RawMessage `json:"properties,omitempty"`
+}
+
+// FindingDependencies records the exact scope required to re-check a Fouine
+// finding so unrelated partial scans or gaps do not block resolution.
+type FindingDependencies struct {
+	Scope     string   `json:"scope"`
+	ScopePath string   `json:"scopePath,omitempty"`
+	Files     []string `json:"files,omitempty"`
 }
 
 // Suppression is one entry of result.suppressions. Kind is "inSource" or
@@ -220,7 +229,8 @@ type Finding struct {
 	// Suppressed marks a result the scanner itself excluded in-source
 	// (#nosemgrep, eslint-disable, checkov:skip, #nosec…). It must never
 	// become an open finding (ADR-023).
-	Suppressed               bool   `json:"suppressed,omitempty"`
-	SuppressionKind          string `json:"suppression_kind,omitempty"`
-	SuppressionJustification string `json:"suppression_justification,omitempty"`
+	Suppressed               bool                 `json:"suppressed,omitempty"`
+	SuppressionKind          string               `json:"suppression_kind,omitempty"`
+	SuppressionJustification string               `json:"suppression_justification,omitempty"`
+	Dependencies             *FindingDependencies `json:"fouine_dependencies,omitempty"`
 }

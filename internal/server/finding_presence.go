@@ -79,6 +79,22 @@ func (s *Server) loadPresenceInputs(ctx context.Context, queries *store.Queries,
 	if inputs.repo, inputs.opts, err = s.presencePolicies(ctx, queries, snapshot); err != nil {
 		return nil, err
 	}
+	// Only carried Fouine rows need historical evidence. Bound the work to
+	// one query regardless of the number of findings or prior snapshots.
+	seen := make(map[uuid.UUID]bool)
+	var ids []uuid.UUID
+	for _, row := range inputs.before.Rows {
+		if row.LastSeenSnapshotID != nil && *row.LastSeenSnapshotID != previous.ID && presence.IsFouine(presence.ProducerOf(row)) && !seen[*row.LastSeenSnapshotID] {
+			ids = append(ids, *row.LastSeenSnapshotID)
+			seen[*row.LastSeenSnapshotID] = true
+		}
+	}
+	if len(ids) > 0 {
+		inputs.opts.FouineOrigins, err = queries.FouineOriginRuns(ctx, snapshot.RefID, ids)
+		if err != nil {
+			return nil, fmt.Errorf("read original Fouine run evidence: %w", err)
+		}
+	}
 	if inputs.opts.Components, err = presenceInventory(ctx, queries, snapshot, inputs.before.Rows); err != nil {
 		return nil, err
 	}

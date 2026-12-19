@@ -2406,26 +2406,27 @@ type ProducerPolicy struct {
 }
 
 type ProducerRun struct {
-	ID            uuid.UUID          `json:"id"`
-	SnapshotID    uuid.UUID          `json:"snapshot_id"`
-	ArtifactID    uuid.NullUUID      `json:"artifact_id"`
-	RunIndex      int32              `json:"run_index"`
-	Producer      string             `json:"producer"`
-	Version       sql.NullString     `json:"version"`
-	ConfigDigest  sql.NullString     `json:"config_digest"`
-	Scope         ProducerRunScope   `json:"scope"`
-	ScopeDeclared bool               `json:"scope_declared"`
-	ScopePaths    []string           `json:"scope_paths"`
-	Outcome       ProducerRunOutcome `json:"outcome"`
-	SkippedFiles  json.RawMessage    `json:"skipped_files"`
-	FindingCount  int32              `json:"finding_count"`
-	Detail        sql.NullString     `json:"detail"`
-	CreatedAt     time.Time          `json:"created_at"`
-	PlanID        uuid.NullUUID      `json:"plan_id"`
-	PlanJobID     sql.NullString     `json:"plan_job_id"`
-	SourceKind    string             `json:"source_kind"`
-	BuildRunID    sql.NullString     `json:"build_run_id"`
-	BuildAttempt  sql.NullInt32      `json:"build_attempt"`
+	ID               uuid.UUID          `json:"id"`
+	SnapshotID       uuid.UUID          `json:"snapshot_id"`
+	ArtifactID       uuid.NullUUID      `json:"artifact_id"`
+	RunIndex         int32              `json:"run_index"`
+	Producer         string             `json:"producer"`
+	Version          sql.NullString     `json:"version"`
+	ConfigDigest     sql.NullString     `json:"config_digest"`
+	Scope            ProducerRunScope   `json:"scope"`
+	ScopeDeclared    bool               `json:"scope_declared"`
+	ScopePaths       []string           `json:"scope_paths"`
+	Outcome          ProducerRunOutcome `json:"outcome"`
+	SkippedFiles     json.RawMessage    `json:"skipped_files"`
+	FindingCount     int32              `json:"finding_count"`
+	Detail           sql.NullString     `json:"detail"`
+	CreatedAt        time.Time          `json:"created_at"`
+	PlanID           uuid.NullUUID      `json:"plan_id"`
+	PlanJobID        sql.NullString     `json:"plan_job_id"`
+	SourceKind       string             `json:"source_kind"`
+	BuildRunID       sql.NullString     `json:"build_run_id"`
+	BuildAttempt     sql.NullInt32      `json:"build_attempt"`
+	CoverageMetadata json.RawMessage    `json:"coverage_metadata"`
 }
 
 type ProductPackageMapping struct {

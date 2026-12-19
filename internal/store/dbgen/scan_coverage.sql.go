@@ -126,7 +126,7 @@ func (q *Queries) ListOrgScanCoverage(ctx context.Context, arg ListOrgScanCovera
 }
 
 const listProducerRunsForRef = `-- name: ListProducerRunsForRef :many
-SELECT pr.id, pr.snapshot_id, pr.artifact_id, pr.run_index, pr.producer, pr.version, pr.config_digest, pr.scope, pr.scope_declared, pr.scope_paths, pr.outcome, pr.skipped_files, pr.finding_count, pr.detail, pr.created_at, pr.plan_id, pr.plan_job_id, pr.source_kind, pr.build_run_id, pr.build_attempt, s.commit_sha
+SELECT pr.id, pr.snapshot_id, pr.artifact_id, pr.run_index, pr.producer, pr.version, pr.config_digest, pr.scope, pr.scope_declared, pr.scope_paths, pr.outcome, pr.skipped_files, pr.finding_count, pr.detail, pr.created_at, pr.plan_id, pr.plan_job_id, pr.source_kind, pr.build_run_id, pr.build_attempt, pr.coverage_metadata, s.commit_sha
 FROM producer_runs pr
 JOIN snapshots s ON s.id = pr.snapshot_id
 WHERE s.ref_id = $1 AND s.status IN ('complete', 'active')
@@ -135,27 +135,28 @@ LIMIT 500
 `
 
 type ListProducerRunsForRefRow struct {
-	ID            uuid.UUID          `json:"id"`
-	SnapshotID    uuid.UUID          `json:"snapshot_id"`
-	ArtifactID    uuid.NullUUID      `json:"artifact_id"`
-	RunIndex      int32              `json:"run_index"`
-	Producer      string             `json:"producer"`
-	Version       sql.NullString     `json:"version"`
-	ConfigDigest  sql.NullString     `json:"config_digest"`
-	Scope         ProducerRunScope   `json:"scope"`
-	ScopeDeclared bool               `json:"scope_declared"`
-	ScopePaths    []string           `json:"scope_paths"`
-	Outcome       ProducerRunOutcome `json:"outcome"`
-	SkippedFiles  json.RawMessage    `json:"skipped_files"`
-	FindingCount  int32              `json:"finding_count"`
-	Detail        sql.NullString     `json:"detail"`
-	CreatedAt     time.Time          `json:"created_at"`
-	PlanID        uuid.NullUUID      `json:"plan_id"`
-	PlanJobID     sql.NullString     `json:"plan_job_id"`
-	SourceKind    string             `json:"source_kind"`
-	BuildRunID    sql.NullString     `json:"build_run_id"`
-	BuildAttempt  sql.NullInt32      `json:"build_attempt"`
-	CommitSha     string             `json:"commit_sha"`
+	ID               uuid.UUID          `json:"id"`
+	SnapshotID       uuid.UUID          `json:"snapshot_id"`
+	ArtifactID       uuid.NullUUID      `json:"artifact_id"`
+	RunIndex         int32              `json:"run_index"`
+	Producer         string             `json:"producer"`
+	Version          sql.NullString     `json:"version"`
+	ConfigDigest     sql.NullString     `json:"config_digest"`
+	Scope            ProducerRunScope   `json:"scope"`
+	ScopeDeclared    bool               `json:"scope_declared"`
+	ScopePaths       []string           `json:"scope_paths"`
+	Outcome          ProducerRunOutcome `json:"outcome"`
+	SkippedFiles     json.RawMessage    `json:"skipped_files"`
+	FindingCount     int32              `json:"finding_count"`
+	Detail           sql.NullString     `json:"detail"`
+	CreatedAt        time.Time          `json:"created_at"`
+	PlanID           uuid.NullUUID      `json:"plan_id"`
+	PlanJobID        sql.NullString     `json:"plan_job_id"`
+	SourceKind       string             `json:"source_kind"`
+	BuildRunID       sql.NullString     `json:"build_run_id"`
+	BuildAttempt     sql.NullInt32      `json:"build_attempt"`
+	CoverageMetadata json.RawMessage    `json:"coverage_metadata"`
+	CommitSha        string             `json:"commit_sha"`
 }
 
 // Recent runs on a ref with their snapshot commit, newest first.
@@ -189,6 +190,7 @@ func (q *Queries) ListProducerRunsForRef(ctx context.Context, refID uuid.UUID) (
 			&i.SourceKind,
 			&i.BuildRunID,
 			&i.BuildAttempt,
+			&i.CoverageMetadata,
 			&i.CommitSha,
 		); err != nil {
 			return nil, err

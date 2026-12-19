@@ -30,8 +30,8 @@ type SkippedFile struct {
 
 // CoverageBoundary records an external dependency/tooling gap (e.g.
 // unvendored terraform init or missing Helm subcharts) reported via
-// fouine.boundary.* notifications. Unlike SkippedFile, boundaries do not turn
-// a completed run into RunOutcomePartial (ADR-066 §2).
+// fouine.boundary.* notifications. A gap can affect the entire graph even
+// when the file that references the missing dependency was analyzed.
 type CoverageBoundary struct {
 	ID     string `json:"id"`
 	Path   string `json:"path,omitempty"`
@@ -46,6 +46,10 @@ type RunEvidence struct {
 	Outcome        string
 	Skipped        []SkippedFile
 	Boundaries     []CoverageBoundary
+	GlobalGap      bool
+	EffectiveScope string
+	ExcludedPaths  []string
+	TargetPaths    []string
 	EngineBlake3   string
 	RulepackBlake3 string
 	Deterministic  bool
@@ -82,22 +86,31 @@ func ExtractRunEvidence(doc *Document) []RunEvidence {
 		if evidence.Version == "" {
 			evidence.Version = strings.TrimSpace(run.Tool.Driver.SemanticVersion)
 		}
-		evidence.EngineBlake3, evidence.RulepackBlake3, evidence.Deterministic = extractFouineCoverage(run)
+
 		seen := map[string]struct{}{}
 		details := make([]string, 0)
+		fouine := evidence.Producer == "fouine" || evidence.Producer == "sast:fouine" || evidence.Producer == "iac:fouine"
+		if fouine {
+			if gap := extractFouineCoverage(run, &evidence); gap != "" {
+				details = append(details, gap)
+			}
+		}
 		for _, invocation := range run.Invocations {
 			if invocation.ExecutionSuccessful != nil && !*invocation.ExecutionSuccessful {
 				evidence.Outcome = RunOutcomeFailed
 			}
 			for _, notification := range invocation.ToolExecutionNotifications {
 				descID := notificationDescriptorID(notification)
-				if strings.HasPrefix(descID, "fouine.info.") {
+				if fouine && strings.HasPrefix(descID, "fouine.info.") {
 					continue
 				}
-				if strings.HasPrefix(descID, "fouine.boundary.") {
+				if fouine && strings.HasPrefix(descID, "fouine.boundary.") {
 					bPath := ""
 					if paths := notificationPaths(notification); len(paths) > 0 {
 						bPath = paths[0]
+					}
+					if bPath == "" || isGlobalFouineBoundary(descID) {
+						evidence.GlobalGap = true
 					}
 					evidence.Boundaries = append(evidence.Boundaries, CoverageBoundary{
 						ID:     descID,
@@ -106,13 +119,21 @@ func ExtractRunEvidence(doc *Document) []RunEvidence {
 					})
 					continue
 				}
-				if !notificationMatters(notification.Level) {
+				gap := fouine && (strings.HasPrefix(descID, "fouine.skip.") || strings.HasPrefix(descID, "fouine.config."))
+				if !gap && !notificationMatters(notification.Level) {
 					continue
 				}
 				reason := notificationReason(notification)
 				paths := notificationPaths(notification)
 				if len(paths) == 0 {
-					details = append(details, firstLine(notification.Message.Text))
+					if fouine {
+						evidence.GlobalGap = true
+					}
+					detail := firstLine(notification.Message.Text)
+					if fouine && detail == "" {
+						detail = "unspecified Fouine diagnostic"
+					}
+					details = append(details, detail)
 					continue
 				}
 				for _, path := range paths {
@@ -124,8 +145,15 @@ func ExtractRunEvidence(doc *Document) []RunEvidence {
 				}
 			}
 		}
+		if fouine && len(evidence.Boundaries) > 0 {
+			// A missing companion can affect findings in other files.
+			details = append(details, "incomplete Fouine coverage: "+evidence.Boundaries[0].ID)
+		}
 		if evidence.Outcome != RunOutcomeFailed && (len(evidence.Skipped) > 0 || len(details) > 0) {
 			evidence.Outcome = RunOutcomePartial
+		}
+		if evidence.Outcome != RunOutcomeCompleted {
+			evidence.Deterministic = false
 		}
 		evidence.Detail = strings.Join(details, "; ")
 		out = append(out, evidence)
@@ -171,9 +199,9 @@ func notificationReason(notification Notification) string {
 	switch {
 	case strings.Contains(label, "timeout") || strings.Contains(label, "timed out"):
 		return SkipReasonTimeout
-	case strings.Contains(label, "too large") || strings.Contains(label, "too big") || strings.Contains(label, "max-target-bytes"):
+	case label == "fouine.skip.too_large", strings.Contains(label, "too large") || strings.Contains(label, "too big") || strings.Contains(label, "max-target-bytes"):
 		return SkipReasonTooLarge
-	case strings.Contains(label, "memory") || strings.Contains(label, "oom") || strings.Contains(label, "stack overflow"):
+	case label == "fouine.skip.resource_limit", strings.Contains(label, "memory") || strings.Contains(label, "oom") || strings.Contains(label, "stack overflow"):
 		return SkipReasonResourceLimit
 	case strings.Contains(label, "syntax") || strings.Contains(label, "parse") || strings.Contains(label, "lexical") || strings.Contains(label, "ast builder"):
 		return SkipReasonParseError
@@ -196,32 +224,55 @@ func notificationDescriptorID(n Notification) string {
 	return strings.ToLower(strings.TrimSpace(n.Descriptor.ID))
 }
 
-func extractFouineCoverage(run Run) (engineBlake3, rulepackBlake3 string, deterministic bool) {
-	if len(run.Tool.Driver.Properties) > 0 {
-		var dp struct {
-			EngineBlake3   string `json:"engineBlake3"`
-			RulepackBlake3 string `json:"rulepackBlake3"`
-		}
-		if json.Unmarshal(run.Tool.Driver.Properties, &dp) == nil {
-			engineBlake3 = trimBlake3Prefix(dp.EngineBlake3)
-			rulepackBlake3 = trimBlake3Prefix(dp.RulepackBlake3)
-		}
+func isGlobalFouineBoundary(descID string) bool {
+	return descID == "fouine.boundary.resource_budget_exceeded" ||
+		descID == "fouine.boundary.graph_join_limit" ||
+		descID == "fouine.boundary.ignore_file_limit"
+}
+
+func extractFouineCoverage(run Run, ev *RunEvidence) string {
+	var driver struct {
+		Engine string `json:"engineBlake3"`
+		Pack   string `json:"rulepackBlake3"`
 	}
-	if len(run.Properties) > 0 {
-		var rp struct {
-			HibouCoverage *struct {
-				Mode           string `json:"mode"`
-				EffectiveScope string `json:"effectiveScope"`
-			} `json:"hibouCoverage"`
-		}
-		if json.Unmarshal(run.Properties, &rp) == nil && rp.HibouCoverage != nil {
-			if strings.EqualFold(strings.TrimSpace(rp.HibouCoverage.Mode), "incremental-equivalent") &&
-				engineBlake3 != "" && rulepackBlake3 != "" {
-				deterministic = true
-			}
-		}
+	var props struct {
+		Coverage struct {
+			Mode        string   `json:"mode"`
+			Scope       string   `json:"effectiveScope"`
+			Pack        string   `json:"rulepackDigest"`
+			Excluded    []string `json:"excludedPaths"`
+			TargetPaths []string `json:"targetPaths"`
+		} `json:"hibouCoverage"`
 	}
-	return engineBlake3, rulepackBlake3, deterministic
+	if json.Unmarshal(run.Tool.Driver.Properties, &driver) != nil || json.Unmarshal(run.Properties, &props) != nil {
+		ev.GlobalGap = true
+		return "missing Fouine coverage manifest"
+	}
+	ev.EngineBlake3, ev.RulepackBlake3 = trimBlake3Prefix(driver.Engine), trimBlake3Prefix(driver.Pack)
+	c := props.Coverage
+	if ev.EngineBlake3 == "" || ev.RulepackBlake3 == "" || trimBlake3Prefix(c.Pack) != ev.RulepackBlake3 {
+		ev.GlobalGap = true
+		return "missing or conflicting Fouine engine or pack identity"
+	}
+	if len(run.Invocations) != 1 || run.Invocations[0].ExecutionSuccessful == nil {
+		ev.GlobalGap = true
+		return "missing or ambiguous Fouine execution status"
+	}
+	if c.Mode != "full" && c.Mode != "incremental-equivalent" {
+		ev.GlobalGap = true
+		return "unknown Fouine scan mode"
+	}
+	ev.EffectiveScope = c.Scope
+	ev.ExcludedPaths = c.Excluded
+	ev.TargetPaths = c.TargetPaths
+	if c.Scope != "full" || len(c.Excluded) != 0 {
+		if c.Scope != "partial" && c.Scope != "full" {
+			ev.GlobalGap = true
+		}
+		return "restricted or unknown Fouine scan scope"
+	}
+	ev.Deterministic = true
+	return ""
 }
 
 func trimBlake3Prefix(s string) string {

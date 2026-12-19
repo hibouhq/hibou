@@ -27,10 +27,10 @@ What Hibou will not accept as a contribution:
 - benchmark figures for a commercial product;
 - rules copied from a rule set whose licence forbids redistribution (see section 4).
 
-What is allowed without asking anyone:
+For each measurement check the exact inputs, components and publication terms.
 
-- comparing with open-source scanners and publishing the result (section 3);
-- measuring Hibou on public test suites (section 6);
+- comparing with reviewed open-source scanners and publishing cleared results (section 3);
+- measuring Hibou on licensed public test suites within their terms (section 6);
 - measuring it on defects planted at known places (section 7).
 
 ## 2. Commercial products: what the agreements say
@@ -182,9 +182,9 @@ The governing agreement of these products could not be read: Aikido, CAST, Contr
 
 ## 3. Open-source scanners
 
-Running, comparing and publishing results is allowed for all of them, except where the table of restricted tools says otherwise. The licence matters when their code or rules are copied. Hibou limits CodeQL comparisons to open-source codebases.
+Use these lists as starting points for review. Verify permission separately for running the pinned tool, using its outputs, publishing results and redistributing material. Check the rules, plugins, data, hosted services and applicable contracts independently of the engine licence. Hibou limits CodeQL comparisons to open-source codebases.
 
-**Permissive licences (Apache-2.0, MIT, BSD). Copying is allowed with the notice kept.**
+**Permissive licences (Apache-2.0, MIT, BSD).** Check the exact file and distribution terms. For example, [Apache-2.0 §4](https://www.apache.org/licenses/LICENSE-2.0) addresses licence copies, change notices, attribution and NOTICE files.
 
 | Licence | Tools |
 |---|---|
@@ -192,7 +192,7 @@ Running, comparing and publishing results is allowed for all of them, except whe
 | MIT | Trivy checks, tfsec, Betterleaks, Gitleaks, Infer, ast-grep, Nuclei and its templates, ESLint, Sighthound, staticcheck, CodeQL queries |
 | BSD-style | PMD, govulncheck, PHP_CodeSniffer, DefectDojo |
 
-**Weak copyleft (LGPL). Use and link freely; changes to the tool itself stay LGPL.**
+**Weak copyleft (LGPL).** Review linking, modification and distribution obligations under the applicable version before shipping.
 
 - OpenGrep engine, Semgrep engine, SpotBugs, Checkstyle: LGPL-2.1.
 - Find Security Bugs, njsscan, SonarQube server: LGPL-3.0.
@@ -231,6 +231,10 @@ Licence file not fetched: Sparse, GCC, Clang, mobsfscan, Sobelow, Kubesec, phpcs
 
 ## 5. Vulnerability data
 
+The [future artifact scanner note](future-artifact-scanner.md#11-feed-decisions)
+records the 2026-12-18 review and release holds. Verify the precise feed,
+transformations and downstream channel before redistribution.
+
 | Feed | Licence | Commercial use and redistribution |
 |---|---|---|
 | CISA KEV | CC0 1.0 | Allowed |
@@ -242,12 +246,17 @@ Licence file not fetched: Sparse, GCC, Clang, mobsfscan, Sobelow, Kubesec, phpcs
 | EPSS (FIRST) | No licence named | Free; "Attribution is requested". The API is not for bulk copies; the daily file is. |
 | OSV.dev | No data licence stated; depends on each source | Not stated |
 | deps.dev | No data licence stated; Google terms apply | Not stated |
-| Go vulnerability database, ClearlyDefined, SPDX licence list | Not stated on the pages read | Not stated |
+| [Go vulnerability database entries](https://github.com/golang/vulndb) | CC BY 4.0 | Credit the source and identify changes |
+| [SUSE CSAF](https://www.suse.com/support/security/csaf/) | CC BY 4.0 | Credit the source and identify changes |
+| [Chainguard OSV and Wolfi/Chainguard secdb](https://github.com/chainguard-dev/vulnerability-scanner-support/blob/main/docs/foundational_concepts.md) | CC BY-NC-ND 4.0 with [separate scanner terms](https://www.chainguard.dev/legal/chainguard-license-for-commercial-scanners) | Hold pending clearance for use and redistribution |
+| [Ubuntu notices repository](https://github.com/canonical/ubuntu-security-notices) | CC BY-SA 4.0 | Review database rights and ShareAlike before combining |
+| ClearlyDefined, SPDX licence list | Not stated on the pages read | Not stated |
 | GitLab Advisory Database | GitLab's own terms, May 2, 2022 | **No copying or mirroring**: "you expressly agree not to download, copy, or otherwise store" the content. |
 | GitLab advisories-community | MIT | Allowed. This is the feed Trivy uses, one month behind the main database. |
 | VulnCheck | Site terms only | Non-commercial use only; no scraping |
 | Snyk vulnerability database | No licence stated; the Snyk terms apply | Not stated |
-| NVD, CVE list, ENISA EUVD | Not read | Not read |
+| [CVE list](https://www.cve.org/Legal/TermsOfUse) | MITRE terms | Preserve original records and review terms for the intended export |
+| NVD, ENISA EUVD | Review incomplete | Hold |
 
 ## 6. Benchmark corpora and sample applications
 
@@ -262,7 +271,7 @@ Licence file not fetched: Sparse, GCC, Clang, mobsfscan, Sobelow, Kubesec, phpcs
 | NIST SARD / Juliet | Not stated on the page read |
 | Linux kernel | Not fetched |
 
-Running a scanner on these and publishing the result is allowed. Copying their source into other files brings their licence with it; quoting a file path, a line number or a short excerpt does not.
+Check the exact release, embedded material, scanner agreement and publication rights before running or publishing a comparison. Review redistribution of source, excerpts, fixtures and images separately.
 
 ## 7. Measuring a scanner without third-party output: planted defects
 
@@ -282,7 +291,7 @@ The idea: insert defects into real code automatically, record where each one is,
 | LAVA | 2016 | C | Bug finders in general; used for fuzzers | Memory errors behind a trigger value | Triggering input per bug | GPL-2.0 |
 | SemSeed | 2021 | JavaScript | No, built to train learned detectors | Ordinary bugs learned from real fixes | Not verified | MIT |
 | PIT, Stryker, mutmut, Cosmic Ray | maintained | Java; JavaScript and TypeScript; Python | No, built to judge test suites | Ordinary faults | Mutation report | Apache-2.0, Apache-2.0, BSD-3-Clause, MIT |
-| OWASP Benchmark, NIST Juliet | maintained | Java, Python | Yes | Nothing planted: stand-alone generated programs | Per test case | GPL-2.0 and GPL-3.0; public domain |
+| OWASP Benchmark, NIST Juliet | maintained | Java, Python | Yes | Nothing planted: stand-alone generated programs | Per test case | GPL-2.0 and GPL-3.0, check individual Juliet releases |
 
 Licences marked "none stated" give no right to reuse the code.
 

@@ -35,24 +35,40 @@ type SkippedFile struct {
 	Reason string `json:"reason"`
 }
 
+// CoverageBoundary is a structured Fouine coverage gap (missing companion,
+// unresolved module, resource limit, etc.) recorded on producer_runs.
+type CoverageBoundary struct {
+	ID   string `json:"id"`
+	Path string `json:"path,omitempty"`
+}
+
+// ProducerCoverageMetadata stores structured per-run coverage facts so
+// presence checks can safely resolve unrelated findings when a gap is scoped.
+type ProducerCoverageMetadata struct {
+	GlobalGap     bool               `json:"global_gap,omitempty"`
+	ExcludedPaths []string           `json:"excluded_paths,omitempty"`
+	Boundaries    []CoverageBoundary `json:"boundaries,omitempty"`
+}
+
 // ProducerRun is what one producer did on one snapshot: the evidence that a
 // finding missing from the snapshot was re-checked, or was not (ADR-034).
 type ProducerRun struct {
-	ID            uuid.UUID     `json:"id"`
-	SnapshotID    uuid.UUID     `json:"snapshot_id"`
-	ArtifactID    *uuid.UUID    `json:"artifact_id,omitempty"`
-	RunIndex      int           `json:"run_index"`
-	Producer      string        `json:"producer"`
-	Version       *string       `json:"version,omitempty"`
-	ConfigDigest  *string       `json:"config_digest,omitempty"`
-	Scope         string        `json:"scope"`
-	ScopeDeclared bool          `json:"scope_declared"`
-	ScopePaths    []string      `json:"scope_paths"`
-	Outcome       string        `json:"outcome"`
-	SkippedFiles  []SkippedFile `json:"skipped_files"`
-	FindingCount  int           `json:"finding_count"`
-	Detail        *string       `json:"detail,omitempty"`
-	CreatedAt     time.Time     `json:"created_at"`
+	ID               uuid.UUID                `json:"id"`
+	SnapshotID       uuid.UUID                `json:"snapshot_id"`
+	ArtifactID       *uuid.UUID               `json:"artifact_id,omitempty"`
+	RunIndex         int                      `json:"run_index"`
+	Producer         string                   `json:"producer"`
+	Version          *string                  `json:"version,omitempty"`
+	ConfigDigest     *string                  `json:"config_digest,omitempty"`
+	Scope            string                   `json:"scope"`
+	ScopeDeclared    bool                     `json:"scope_declared"`
+	ScopePaths       []string                 `json:"scope_paths"`
+	Outcome          string                   `json:"outcome"`
+	SkippedFiles     []SkippedFile            `json:"skipped_files"`
+	CoverageMetadata ProducerCoverageMetadata `json:"coverage_metadata"`
+	FindingCount     int                      `json:"finding_count"`
+	Detail           *string                  `json:"detail,omitempty"`
+	CreatedAt        time.Time                `json:"created_at"`
 	// PlanID / PlanJobID: the scan plan job that produced the run, when it
 	// was planned (ADR-035 §4). Evidence for enforced coverage requires it.
 	PlanID    *uuid.UUID `json:"plan_id,omitempty"`
@@ -61,16 +77,17 @@ type ProducerRun struct {
 
 // ProducerRunInput is the write shape for one run.
 type ProducerRunInput struct {
-	Producer      string
-	Version       *string
-	ConfigDigest  *string
-	Scope         string
-	ScopeDeclared bool
-	ScopePaths    []string
-	Outcome       string
-	SkippedFiles  []SkippedFile
-	FindingCount  int
-	Detail        *string
+	Producer         string
+	Version          *string
+	ConfigDigest     *string
+	Scope            string
+	ScopeDeclared    bool
+	ScopePaths       []string
+	Outcome          string
+	SkippedFiles     []SkippedFile
+	CoverageMetadata ProducerCoverageMetadata
+	FindingCount     int
+	Detail           *string
 }
 
 // ReplaceArtifactProducerRuns writes the runs of one artifact, replacing any
@@ -81,21 +98,22 @@ func (q *Queries) ReplaceArtifactProducerRuns(ctx context.Context, snapshotID, a
 		return err
 	}
 	for index, run := range runs {
-		skipped, paths := producerRunCollections(run)
+		skipped, paths, covMeta := producerRunCollections(run)
 		if _, err := q.db.CreateArtifactProducerRun(ctx, dbgen.CreateArtifactProducerRunParams{
-			SnapshotID:    snapshotID,
-			ArtifactID:    uuid.NullUUID{UUID: artifactID, Valid: true},
-			RunIndex:      int32(index), // #nosec G115 -- SARIF run count, far below int32
-			Producer:      run.Producer,
-			Version:       nullStringFromPtr(run.Version),
-			ConfigDigest:  nullStringFromPtr(run.ConfigDigest),
-			Scope:         dbgen.ProducerRunScope(run.Scope),
-			ScopeDeclared: run.ScopeDeclared,
-			ScopePaths:    paths,
-			Outcome:       dbgen.ProducerRunOutcome(run.Outcome),
-			SkippedFiles:  skipped,
-			FindingCount:  int32(run.FindingCount), // #nosec G115 -- per-run finding count
-			Detail:        nullStringFromPtr(run.Detail),
+			SnapshotID:       snapshotID,
+			ArtifactID:       uuid.NullUUID{UUID: artifactID, Valid: true},
+			RunIndex:         int32(index), // #nosec G115 -- SARIF run count, far below int32
+			Producer:         run.Producer,
+			Version:          nullStringFromPtr(run.Version),
+			ConfigDigest:     nullStringFromPtr(run.ConfigDigest),
+			Scope:            dbgen.ProducerRunScope(run.Scope),
+			ScopeDeclared:    run.ScopeDeclared,
+			ScopePaths:       paths,
+			Outcome:          dbgen.ProducerRunOutcome(run.Outcome),
+			SkippedFiles:     skipped,
+			CoverageMetadata: covMeta,
+			FindingCount:     int32(run.FindingCount), // #nosec G115 -- per-run finding count
+			Detail:           nullStringFromPtr(run.Detail),
 		}); err != nil {
 			return err
 		}
@@ -106,19 +124,20 @@ func (q *Queries) ReplaceArtifactProducerRuns(ctx context.Context, snapshotID, a
 // UpsertSnapshotProducerRun records a server-side producer (secret scanning,
 // SBOM advisory matching): one row per producer per snapshot.
 func (q *Queries) UpsertSnapshotProducerRun(ctx context.Context, snapshotID uuid.UUID, run ProducerRunInput) (*ProducerRun, error) {
-	skipped, paths := producerRunCollections(run)
+	skipped, paths, covMeta := producerRunCollections(run)
 	row, err := q.db.UpsertSnapshotProducerRun(ctx, dbgen.UpsertSnapshotProducerRunParams{
-		SnapshotID:    snapshotID,
-		Producer:      run.Producer,
-		Version:       nullStringFromPtr(run.Version),
-		ConfigDigest:  nullStringFromPtr(run.ConfigDigest),
-		Scope:         dbgen.ProducerRunScope(run.Scope),
-		ScopeDeclared: run.ScopeDeclared,
-		ScopePaths:    paths,
-		Outcome:       dbgen.ProducerRunOutcome(run.Outcome),
-		SkippedFiles:  skipped,
-		FindingCount:  int32(run.FindingCount), // #nosec G115 -- per-run finding count
-		Detail:        nullStringFromPtr(run.Detail),
+		SnapshotID:       snapshotID,
+		Producer:         run.Producer,
+		Version:          nullStringFromPtr(run.Version),
+		ConfigDigest:     nullStringFromPtr(run.ConfigDigest),
+		Scope:            dbgen.ProducerRunScope(run.Scope),
+		ScopeDeclared:    run.ScopeDeclared,
+		ScopePaths:       paths,
+		Outcome:          dbgen.ProducerRunOutcome(run.Outcome),
+		SkippedFiles:     skipped,
+		CoverageMetadata: covMeta,
+		FindingCount:     int32(run.FindingCount), // #nosec G115 -- per-run finding count
+		Detail:           nullStringFromPtr(run.Detail),
 	})
 	if err != nil {
 		return nil, err
@@ -139,7 +158,7 @@ func (q *Queries) ListProducerRunsBySnapshot(ctx context.Context, snapshotID uui
 	return out, nil
 }
 
-func producerRunCollections(run ProducerRunInput) (json.RawMessage, []string) {
+func producerRunCollections(run ProducerRunInput) (json.RawMessage, []string, json.RawMessage) {
 	skippedFiles := run.SkippedFiles
 	if skippedFiles == nil {
 		skippedFiles = []SkippedFile{}
@@ -152,7 +171,11 @@ func producerRunCollections(run ProducerRunInput) (json.RawMessage, []string) {
 	if paths == nil {
 		paths = []string{}
 	}
-	return skipped, paths
+	covMeta, err := json.Marshal(run.CoverageMetadata)
+	if err != nil {
+		covMeta = json.RawMessage(`{}`)
+	}
+	return skipped, paths, covMeta
 }
 
 func producerRunFromRow(row dbgen.ProducerRun) ProducerRun {
@@ -182,6 +205,9 @@ func producerRunFromRow(row dbgen.ProducerRun) ProducerRun {
 		out.ScopePaths = []string{}
 	}
 	_ = json.Unmarshal(row.SkippedFiles, &out.SkippedFiles)
+	if len(row.CoverageMetadata) > 0 {
+		_ = json.Unmarshal(row.CoverageMetadata, &out.CoverageMetadata)
+	}
 	return out
 }
 
@@ -341,8 +367,15 @@ func (q *Queries) ListPresenceRowsBySnapshot(ctx context.Context, snapshotID uui
 			ConsecutiveAbsences: int(row.ConsecutiveAbsences),
 			ComponentID:         uuidPtrFromNull(row.ComponentID),
 		}
+		var metaParts []string
 		if raw, ok := row.TraceFiles.([]byte); ok && len(raw) > 0 && string(raw) != "null" {
-			out[i].Metadata = append(append([]byte(`{"trace_files":`), raw...), '}')
+			metaParts = append(metaParts, `"trace_files":`+string(raw))
+		}
+		if raw, ok := row.FouineDependencies.([]byte); ok && len(raw) > 0 && string(raw) != "null" {
+			metaParts = append(metaParts, `"fouine_dependencies":`+string(raw))
+		}
+		if len(metaParts) > 0 {
+			out[i].Metadata = json.RawMessage("{" + strings.Join(metaParts, ",") + "}")
 		}
 	}
 	return out, nil
@@ -360,4 +393,17 @@ func (q *Queries) ListSnapshotComponentIDs(ctx context.Context, snapshotID uuid.
 		set[id] = struct{}{}
 	}
 	return set, nil
+}
+
+// FouineOriginRuns reads the original reporting packs for carried findings.
+func (q *Queries) FouineOriginRuns(ctx context.Context, refID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID][]ProducerRun, error) {
+	rows, err := q.db.ListFouineOriginRuns(ctx, dbgen.ListFouineOriginRunsParams{RefID: refID, SnapshotIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID][]ProducerRun, len(ids))
+	for _, r := range rows {
+		out[r.SnapshotID] = append(out[r.SnapshotID], ProducerRun{Producer: r.Producer, ConfigDigest: stringPtrFromNull(r.ConfigDigest)})
+	}
+	return out, nil
 }

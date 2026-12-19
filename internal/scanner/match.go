@@ -11,6 +11,7 @@ import (
 	"github.com/hibouhq/hibou/internal/advisory"
 	"github.com/hibouhq/hibou/internal/sbom"
 	"github.com/hibouhq/hibou/internal/store/dbgen"
+	"github.com/hibouhq/hibou/internal/versioncmp"
 )
 
 // Stateless matching (ADR-046 §2): the CLI's local scan sends purls and
@@ -64,27 +65,29 @@ func (s *Service) MatchPurls(ctx context.Context, purls []string) ([]PurlMatch, 
 		if err != nil {
 			return nil, err
 		}
-		match.Supported = true
+		_, match.Supported = versioncmp.Get(match.Ecosystem)
 		fixedByAdvisory := make(map[uuid.UUID][]string)
 		for _, affectedRange := range ranges {
+			if !s.componentMatchesAffectedRange(component, affectedRange) {
+				continue
+			}
+			if _, ok := fixedByAdvisory[affectedRange.AdvisoryID]; !ok {
+				fixedByAdvisory[affectedRange.AdvisoryID] = nil
+			}
 			if fixed := strings.TrimSpace(affectedRange.Fixed); fixed != "" {
 				fixedByAdvisory[affectedRange.AdvisoryID] = append(fixedByAdvisory[affectedRange.AdvisoryID], fixed)
 			}
 		}
-		seen := make(map[uuid.UUID]bool)
-		for _, affectedRange := range ranges {
-			if seen[affectedRange.AdvisoryID] || !s.componentMatchesAffectedRange(component, affectedRange) {
-				continue
-			}
-			record, err := s.loadMatchedAdvisory(ctx, affectedRange.AdvisoryID, state)
+		for advisoryID, fixed := range fixedByAdvisory {
+			record, err := s.loadMatchedAdvisory(ctx, advisoryID, state)
 			if err != nil {
 				return nil, err
 			}
 			if record.WithdrawnAt.Valid {
 				continue
 			}
-			seen[affectedRange.AdvisoryID] = true
-			ratings, err := s.loadMatchedRatings(ctx, affectedRange.AdvisoryID, state)
+
+			ratings, err := s.loadMatchedRatings(ctx, advisoryID, state)
 			if err != nil {
 				return nil, err
 			}
@@ -95,7 +98,7 @@ func (s *Service) MatchPurls(ctx context.Context, purls []string) ([]PurlMatch, 
 				Title:         firstNonEmpty(strings.TrimSpace(record.Title), strings.TrimSpace(record.CanonicalID)),
 				Severity:      string(choice.Severity),
 				IsMalware:     record.IsMalware,
-				FixedVersions: uniqueSorted(fixedByAdvisory[record.ID]),
+				FixedVersions: uniqueSorted(fixed),
 			}
 			if choice.Rating != nil {
 				matched.CVSSScore = choice.Rating.Score
@@ -111,7 +114,11 @@ func (s *Service) MatchPurls(ctx context.Context, purls []string) ([]PurlMatch, 
 			match.Advisories = append(match.Advisories, matched)
 		}
 		sort.Slice(match.Advisories, func(i, j int) bool {
-			return match.Advisories[i].CanonicalID < match.Advisories[j].CanonicalID
+			a, b := match.Advisories[i], match.Advisories[j]
+			if a.CanonicalID == b.CanonicalID {
+				return a.AdvisoryID.String() < b.AdvisoryID.String()
+			}
+			return a.CanonicalID < b.CanonicalID
 		})
 		out = append(out, match)
 	}

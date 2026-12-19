@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -174,6 +175,8 @@ type scanAdvisory struct {
 
 // scanReport is the whole result.
 type scanReport struct {
+	// Measured before display filters so --quiet and --filter cannot hide gaps.
+	UncheckedTotal    int                          `json:"unchecked_total"`
 	Targets           []depinventory.TargetSummary `json:"targets"`
 	Rows              []scanRow                    `json:"components"`
 	Unidentified      []depinventory.Unidentified  `json:"unidentified"`
@@ -203,6 +206,7 @@ type scanSummary struct {
 	Malware      int `json:"malware"`
 	KEV          int `json:"kev"`
 	InCooldown   int `json:"in_cooldown"`
+	Unchecked    int `json:"unchecked"`
 	Unresolved   int `json:"unresolved"`
 	Unidentified int `json:"unidentified"`
 }
@@ -294,6 +298,11 @@ func runDepsScan(ctx context.Context, targets []string) (*scanReport, error) {
 			return nil, err
 		}
 	}
+	for i := range report.Rows {
+		if report.Rows[i].unchecked() {
+			report.UncheckedTotal++
+		}
+	}
 	applyShortcutFilters(report)
 	if scanFilter != "" {
 		filter, err := parseLocalFilter(scanFilter)
@@ -313,6 +322,22 @@ func runDepsScan(ctx context.Context, targets []string) (*scanReport, error) {
 	return report, nil
 }
 
+// Keep all occurrences of the same package across modules and layers.
+func indexScanRows(rows []scanRow) ([]string, map[string][]int) {
+	purls := make([]string, 0, len(rows))
+	byPurl := make(map[string][]int, len(rows))
+	for i, row := range rows {
+		if row.Version == "" || row.Purl == "" {
+			continue
+		}
+		if len(byPurl[row.Purl]) == 0 {
+			purls = append(purls, row.Purl)
+		}
+		byPurl[row.Purl] = append(byPurl[row.Purl], i)
+	}
+	return purls, byPurl
+}
+
 // matchRows asks the server about every purl with a version, in batches.
 func matchRows(report *scanReport) error {
 	client, err := depsClient()
@@ -328,19 +353,7 @@ func matchRows(report *scanReport) error {
 		repo = gitRemoteRepoSlug(".")
 	}
 	report.Repo = repo
-	purls := make([]string, 0, len(report.Rows))
-	seen := map[string]bool{}
-	for _, row := range report.Rows {
-		if row.Version == "" || seen[row.Purl] {
-			continue
-		}
-		seen[row.Purl] = true
-		purls = append(purls, row.Purl)
-	}
-	byPurl := map[string]int{}
-	for i, row := range report.Rows {
-		byPurl[row.Purl] = i
-	}
+	purls, byPurl := indexScanRows(report.Rows)
 	const batch = 1000
 	for start := 0; start < len(purls); start += batch {
 		end := start + batch
@@ -359,10 +372,7 @@ func matchRows(report *scanReport) error {
 			return fmt.Errorf("match advisories: %w", err)
 		}
 		for _, match := range response.Matches {
-			for i := range report.Rows {
-				if report.Rows[i].Purl != match.Purl {
-					continue
-				}
+			for _, i := range byPurl[match.Purl] {
 				row := &report.Rows[i]
 				row.Supported = match.Supported
 				row.Shipped, row.ShippedReason = match.Shipped, match.ShippedReason
@@ -461,6 +471,9 @@ func summarize(report *scanReport) scanSummary {
 	s.Components = len(report.Rows)
 	s.Unidentified = report.UnidentifiedCount
 	for _, row := range report.Rows {
+		if row.unchecked() {
+			s.Unchecked++
+		}
 		if row.Shipped {
 			s.Shipped++
 		}
@@ -660,7 +673,7 @@ func writeScanReport(w *os.File, report *scanReport, format string) error {
 	return fmt.Errorf("unknown format %q: table, json, cyclonedx, sarif", format)
 }
 
-func writeScanTable(w *os.File, report *scanReport) error {
+func writeScanTable(w io.Writer, report *scanReport) error {
 	s := report.Summary
 	for _, target := range report.Targets {
 		fmt.Fprintf(w, "%s: %s, %d components", target.Path, target.Kind, target.Components)
@@ -716,7 +729,7 @@ func writeScanTable(w *os.File, report *scanReport) error {
 		fmt.Fprintf(w, "matched against %s: %d advisories exported %s\n", report.AdvisoryDB, report.AdvisoryDBAdvisories, shortDate(report.AdvisoryDBExportedAt))
 		fmt.Fprintln(w, "no triage context: VEX statements, not-shipped lists and package signals need the server")
 	case !report.Matched:
-		fmt.Fprintln(w, "inventory only: no server match (offline)")
+		fmt.Fprintln(w, "Inventory only · vulnerabilities not checked")
 	}
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -731,14 +744,25 @@ func writeScanTable(w *os.File, report *scanReport) error {
 		return err
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "%d components · %d shipped · %d vulnerable (%d findings: %d critical, %d high", s.Components, s.Shipped, s.Vulnerable, s.Findings, s.Critical, s.High)
-	if s.Malware > 0 {
-		fmt.Fprintf(w, ", %d malicious", s.Malware)
+	fmt.Fprintf(w, "%d components · %d shipped", s.Components, s.Shipped)
+	if s.Unchecked > 0 {
+		fmt.Fprintf(w, " · %d unchecked", s.Unchecked)
 	}
-	if s.KEV > 0 {
-		fmt.Fprintf(w, ", %d exploited", s.KEV)
+	if hidden := report.UncheckedTotal - s.Unchecked; hidden > 0 {
+		fmt.Fprintf(w, " · %d unchecked hidden by filters", hidden)
 	}
-	fmt.Fprint(w, ")")
+	if report.Matched && (s.Components > s.Unchecked || s.Findings > 0) {
+		fmt.Fprintf(w, " · %d vulnerable (%d findings: %d critical, %d high", s.Vulnerable, s.Findings, s.Critical, s.High)
+		if s.Malware > 0 {
+			fmt.Fprintf(w, ", %d malicious", s.Malware)
+		}
+		if s.KEV > 0 {
+			fmt.Fprintf(w, ", %d exploited", s.KEV)
+		}
+		fmt.Fprint(w, ")")
+	} else if report.Matched {
+		fmt.Fprint(w, " · no checked components in view")
+	}
 	if s.InCooldown > 0 {
 		fmt.Fprintf(w, " · %d in cooldown", s.InCooldown)
 	}
@@ -759,6 +783,10 @@ func writeScanTable(w *os.File, report *scanReport) error {
 	return nil
 }
 
+func (row *scanRow) unchecked() bool {
+	return !row.Supported || row.Version == "" || row.Resolution == depinventory.ResolutionUnresolved
+}
+
 func rowStatus(row scanRow) string {
 	switch {
 	case row.Decision == "deny":
@@ -775,7 +803,7 @@ func rowStatus(row scanRow) string {
 		return "⏳ cooldown"
 	case row.Resolution == depinventory.ResolutionUnresolved:
 		return "? unresolved"
-	case !row.Supported && row.Version != "":
+	case row.unchecked():
 		return "- unchecked"
 	}
 	return "✓"

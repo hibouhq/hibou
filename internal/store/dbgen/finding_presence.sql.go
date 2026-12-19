@@ -185,6 +185,7 @@ SELECT id, type::text AS type, fingerprint, scanner_name, file_path, status::tex
        origin::text AS origin, presence::text AS presence, presence_reason,
        last_seen_snapshot_id, last_seen_commit, consecutive_absences,
        COALESCE(metadata -> 'trace_files', 'null'::jsonb) AS trace_files,
+       COALESCE(metadata -> 'fouine_dependencies', 'null'::jsonb) AS fouine_dependencies,
        component_id
 FROM vulnerabilities
 WHERE snapshot_id = $1
@@ -204,6 +205,7 @@ type ListPresenceRowsBySnapshotRow struct {
 	LastSeenCommit      string         `json:"last_seen_commit"`
 	ConsecutiveAbsences int32          `json:"consecutive_absences"`
 	TraceFiles          interface{}    `json:"trace_files"`
+	FouineDependencies  interface{}    `json:"fouine_dependencies"`
 	ComponentID         uuid.NullUUID  `json:"component_id"`
 }
 
@@ -232,6 +234,7 @@ func (q *Queries) ListPresenceRowsBySnapshot(ctx context.Context, snapshotID uui
 			&i.LastSeenCommit,
 			&i.ConsecutiveAbsences,
 			&i.TraceFiles,
+			&i.FouineDependencies,
 			&i.ComponentID,
 		); err != nil {
 			return nil, err

@@ -120,20 +120,23 @@ flowchart LR
    - Running with `--managed` prevents an unmerged PR's `.fouine.yaml` from setting `rules.default: false`, `ignore:`, `exclude:`, or unapproved OCI `packs:` pins to disable SAST checks.
    - Equally critical, when scanning an untrusted PR head commit (`head_sha`), `hibou-worker` enforces `.fouineignore` path exclusions and any `.fouine/models/` or `.fouine/rules/` custom taint models/sanitizers strictly from the **PR target/default branch** (passing `--no-repo-rules` or staging target-branch `.fouine/` only) — preventing a PR author or coding agent from adding `src/**` to `.fouineignore` or injecting a custom taint `sanitizer` in `.fouine/models/` to self-suppress findings! Whenever a PR modifies `.fouine.yaml`, `.fouineignore`, or `.fouine/`, Hibou surfaces the [ADR-068 §3](068-unified-forge-pr-gate-and-comment-ux.md) reviewer callout on the PR check/comment.
 3. **Boundary honesty ([ADR-034](034-absence-is-not-resolution.md)):**
-   - When a repo relies on unvendored `terraform init` modules or missing Helm
-     subcharts on a worker checkout, `fouine` emits `fouine.boundary.*` SARIF
-     notifications (Fouine ADR-010, SARIF contract and Hibou presence proofs):
-     calling files remain covered, while uninspected sub-paths stay visible as a
-     coverage boundary (`RunOutcomePartial` is reserved for actual skipped files,
-     see [`internal/sarif/evidence.go`](../../internal/sarif/evidence.go)).
+   - Missing dependencies, malformed inputs and unresolved selectors produce
+     `fouine.boundary.*`. Keep positive findings. Record partial coverage even
+     when the referencing file parsed successfully. A boundary can affect
+     another file. Until evidence identifies the complete dependency set
+     for each finding, the run cannot prove absence across the workspace.
    - Operators see an explicit prompt explaining *why* that boundary exists and
      can either vendor dependencies or enable `hibou scan` in CI for those
      specific repos.
 4. **1-scan deterministic resolution ([`internal/presence/presence.go`](../../internal/presence/presence.go)):**
-   - Worker-side `fouine` (`producer = "fouine"`) produces deterministic
-     incremental-equivalent SARIF (`run.properties.hibouCoverage` in
-     `Fouine ADR-010`), allowing absent findings to resolve on **scan #1** when
-     `engineBlake3` + `rulepackBlake3` match, instead of waiting 3 scans.
+   - Require a successful full-scope scan, mode `full` or
+     `incremental-equivalent`, matching driver and manifest rulepack digests
+     and no exclusions, skipped files or unresolved coverage. Respect narrower
+     uploader or repository scope. Compare engine, pack and supplied config
+     identity to the original reporting snapshot, including after repeated
+     carries. Keep findings open when the proof is missing or changed.
+     The server batches historical lookups by ref. Digest equality identifies
+     a claimed configuration. Producer authentication remains separate.
 5. **Queue & operational parity with `secret_scan_jobs` & `dep_extraction_jobs`:**
    - `fouine_scan_jobs` uses the exact hardened SQL queue shape: two-lane priority
      (PRs, default-branch pushes, and `ADR-065` `push_hint`s ahead of initial

@@ -73,7 +73,7 @@ cat > "$sarif" << 'EOF'
     "properties": {
       "hibouCoverage": {
         "mode": "incremental-equivalent",
-        "effectiveScope": "full"
+        "effectiveScope": "full", "rulepackDigest": "blake3:` + rpk + `"
       }
     },
     "invocations": [{"executionSuccessful": true}],
