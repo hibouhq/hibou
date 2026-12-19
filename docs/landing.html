@@ -1524,33 +1524,40 @@
             in CI, standalone CLI, and live IDE LSP diagnostics.
           </p>
           <p>
-            Suppress once with one-click <code>fouine:disable</code> or
-            <code>#nosec</code> quick-fixes (reason-enforced by
-            <code>H-META-001</code>) and keep cross-file taint squiggles updating
-            in under 2&nbsp;ms while you type.
+            Ship with built-in rules for SQLi, command injection, SSRF, XSS,
+            deserialization, IaC/CI misconfigurations, shell &amp; embedded CI
+            scripts, and local secrets &mdash; or add OpenGrep-compatible YAML
+            and signed FRPK v2 rulepacks. Suppress once with
+            <code>fouine:disable</code> or <code>#nosec</code> quick-fixes
+            (reason-enforced by <code>H-META-001</code>) and keep cross-file
+            taint squiggles updating in under 1&nbsp;ms while you type.
           </p>
         </div>
       </div>
       <div class="fouine-stats">
         <div class="fouine-stat">
-          <strong>Cross-file FlowIR engine</strong>
-          <span>9 Tier-1 languages, IaC &amp; local secrets &mdash; declarative YAML rules &amp; models expanding toward full parity</span>
+          <strong>Cross-file SAST, IaC &amp; CI graphs</strong>
+          <span>Multi-file FlowIR taint (SQLi, RCE, SSRF, XSS, deserialization), effective-config IaC/CI &amp; shell analysis, plus OpenGrep-compatible YAML &amp; local secrets</span>
         </div>
         <div class="fouine-stat">
           <strong>~148 ms warm &middot; ~3.3 s cold</strong>
           <span>Measured across Hibou&rsquo;s ~410k LOC Go/Rust/TS codebase via Merkle cache</span>
         </div>
         <div class="fouine-stat">
-          <strong>&lt; 2 ms IDE updates</strong>
-          <span>Instant keystroke diagnostics, taint breadcrumbs &amp; suppression quick-fixes</span>
+          <strong>&lt; 1 ms IDE updates</strong>
+          <span>Linear 1k&ndash;20k rule scaling, taint breadcrumbs, typed concerns &amp; suppression quick-fixes</span>
         </div>
       </div>
       <div class="chip-row" aria-label="Fouine language and target coverage">
-        <span class="chip">Tier-1 cross-file FlowIR: Java &middot; Go &middot; Rust &middot; TS/JS &middot; Python &middot; C# &middot; Kotlin &middot; PHP &middot; C/C++</span>
+        <span class="chip">Tier-1 cross-file FlowIR: Java &middot; Go &middot; Rust &middot; TS/JS &middot; Python &middot; C# &middot; Kotlin &middot; PHP &middot; C &middot; C++</span>
         <span class="chip">Ruby</span>
-        <span class="chip">Kubernetes &amp; Helm</span>
-        <span class="chip">Terraform / OpenTofu</span>
-        <span class="chip">Dockerfiles</span>
+        <span class="chip">Shell &amp; Embedded CI Scripts</span>
+        <span class="chip">Kubernetes &amp; Helm / Kustomize</span>
+        <span class="chip">Terraform / OpenTofu &amp; Plan JSON</span>
+        <span class="chip">Docker / Bake / Compose / apko</span>
+        <span class="chip">GitHub Actions &amp; GitLab CI</span>
+        <span class="chip">CloudFormation / ARM / Bicep</span>
+        <span class="chip">FRPK v2 Signed Packs</span>
         <span class="chip">SARIF 2.1.0</span>
         <span class="chip">VS Code &amp; JetBrains LSP</span>
       </div>
@@ -1559,7 +1566,7 @@
           <span>Run Fouine standalone in CI, inspect any H-* rule, or attach an editor over LSP</span>
           <button class="copy-btn" type="button" data-copy-terminal>Copy</button>
         </div>
-        <pre tabindex="0" role="region" aria-label="Fouine CLI and LSP commands"><code><span class="prompt">$</span> fouine scan . --format sarif --output fouine.sarif
+        <pre tabindex="0" role="region" aria-label="Fouine CLI and LSP commands"><code><span class="prompt">$</span> fouine scan . --sarif-output fouine.sarif
 <span class="prompt">$</span> fouine rules show H-GO-002
 <span class="prompt">$</span> fouine lsp --stdio</code></pre>
       </div>

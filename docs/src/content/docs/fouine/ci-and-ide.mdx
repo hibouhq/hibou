@@ -11,7 +11,7 @@ Run Fouine directly in CI to emit deterministic SARIF 2.1.0 results and upload t
 
 ```bash
 # Scan workspace cleanly in SARIF format
-fouine scan . --format sarif --output fouine.sarif
+fouine scan . --sarif-output fouine.sarif
 
 # Upload SARIF to Hibou
 hibou upload --type sarif fouine.sarif
@@ -37,7 +37,13 @@ Hibou does not include or distribute the OpenGrep community rules.
 Customers may compile those rules into their own Fouine `.rpack` where
 the [rules licence](https://github.com/opengrep/opengrep-rules/blob/f1d2b562b414783763fd02a6ed2736eaed622efa/LICENSE) permits.
 
-Fouine embeds its default rule packs (`160` SAST/IaC/Meta + `602` secret detectors + `9` `TaintModelPack`s) directly into the release binary, while supporting external Ed25519-signed `.rpack` rule bundles so organizations can update detectors without waiting for an engine release—or mirror signed packs into air-gapped environments.
+Fouine embeds its default FRPK v2 rule packs (**179** SAST/IaC/Shell/Meta + **602** secret detectors + **9** `TaintModelPack`s) directly into the release binary. Only **FRPK v2** loads (YAML sources and verification fixtures stay outside runtime packs). Official release packs support offline keyless **Sigstore** verification (`--features sigstore`), while third-party and org packs support **Ed25519** signing for air-gapped mirroring and decoupled updates.
+
+```bash
+fouine rules init ./my-rules       # scaffold an external rulepack
+fouine rules search sql-injection  # search signed metadata catalog offline
+fouine rules upgrade --dry-run .   # preview compatible FRPK v2 upgrades
+```
 
 ## IDE Extensions: Local & Connected Modes
 

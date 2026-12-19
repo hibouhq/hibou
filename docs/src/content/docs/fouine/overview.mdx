@@ -18,15 +18,16 @@ On a real codebase such as `hibou` (~410k LOC), a full scan completes in roughly
 
 ## Built-In Coverage
 
-Fouine ships **762 embedded rules** (`160` SAST/IaC/Meta + `602` secret detectors) and **9 framework `TaintModelPack`s** out of the box—with external `.rpack` bundle loading supported for custom or air-gapped rule updates.
+Fouine ships **781 embedded rules** (`179` SAST/IaC/Shell/Meta + `602` secret detectors, including `44` declarative graph rules) and **9 framework `TaintModelPack`s** (with external `return_types:` models) out of the box. Every rule carries one primary concern (`security`, `reliability`, `performance`, or `maintainability`) plus optional secondary `tags:`, and external FRPK v2 `.rpack` bundles support custom or air-gapped rule updates.
 
 | Surface | Domain Code | Capabilities |
 | :--- | :--- | :--- |
-| **Java, Go, Rust, TS/JS, Python, C#, Kotlin, PHP, C, C++** | `JAVA`, `GO`, `RUST`, `TS`, `PY`, `CS`, `KT`, `PHP`, `C`, `CPP` | Tier-1 cross-file `FlowIR` taint analysis + structural AST matching + embedded `TaintModelPack` (with dual C/C++ `.h` header indexing) |
+| **Java, Go, Rust, TS/JS, Python, C#, Kotlin, PHP, C, C++** | `JAVA`, `GO`, `RUST`, `TS`, `PY`, `CS`, `KT`, `PHP`, `C`, `CPP` | Tier-1 cross-file `FlowIR` taint analysis, structural AST matching, external `return_types:` + `metavariable-type`, and embedded `TaintModelPack`s |
 | **Ruby** | `RB` | Tier-2 AST and structural pattern checks |
-| **Kubernetes & Helm** | `K8S` | YAML resource graph checks and Helm template provenance |
-| **Terraform / OpenTofu** | `TF` | HCL2 resource graph and variable reference analysis |
-| **Dockerfiles** | `DOCKER` | Stage, instruction, and privilege checks |
+| **Shell & Embedded CI Scripts** | `SH` | Standalone `tree-sitter-bash` (`sh`/`bash`/`dash`/`ash`/`zsh`/`ksh` + extensionless `#!` scripts), branch-local variable guards, polyglot embedded extraction (Dockerfile, GitHub Actions, GitLab CI), and cross-layer `env:`→shell/Python/JS taint (`H-SH-001`–`H-SH-010`) |
+| **Kubernetes & Helm** | `K8S` | YAML resource graphs, ordered Helm overrides, Kustomize overlays, Flux/Argo CD GitOps provenance, and local CRD validation |
+| **Terraform / OpenTofu & Cloud IaC** | `TF` | HCL2 module/companion graphs, offline Plan JSON (`after_sensitive` redaction, `after_unknown` preservation), CloudFormation/SAM, Azure ARM/Bicep, Ansible, and OpenAPI/Swagger checks |
+| **Dockerfiles & Build Graphs** | `DOCKER` | Multi-stage stage/user/arg scoping, Docker Bake, Compose (`include`/`extends`/overrides), and apko offline graphs |
 | **Secrets** | `SEC` | 602 embedded detectors (`H-SEC-001` `hibou-pat`, `H-SEC-002`–`H-SEC-602`) with Aho-Corasick prefiltering, Shannon entropy checks, and path/fixture filters |
 | **Engine Meta** | `META` | Suppression hygiene and directive diagnostics (`H-META-001` `invalid-suppression`) |
 

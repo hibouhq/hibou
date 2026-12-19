@@ -25,9 +25,14 @@ fouine rules show H-SEC-001
 | :--- | :--- |
 | `JAVA`, `GO`, `RUST`, `TS`, `PY`, `CS`, `KT`, `PHP`, `CPP` | Tier-1 SAST cross-file taint & AST languages |
 | `RB` | Tier-2 AST / pattern language |
-| `K8S`, `TF`, `DOCKER` | Infrastructure-as-Code graph & container checks |
+| `SH` | Standalone shell scripts (`sh`/`bash`/`dash`/`ash`/`zsh`/`ksh`, extensionless `#!`), embedded Dockerfile/CI scripts, and GHA checkout checks |
+| `K8S`, `TF`, `DOCKER` | Infrastructure-as-Code & CI effective-configuration graphs |
 | `SEC` | Embedded secret detectors (`H-SEC-001`–`H-SEC-602`) |
 | `META` | Engine diagnostics (`H-META-001`) |
+
+### Primary Concerns & Tags
+
+Every rule declares exactly one primary `concern` independent of severity: **`security`** (with validated CWE IDs), **`reliability`**, **`performance`**, or **`maintainability`** (non-security findings omit CWE/security metadata). Secondary concerns can be attached via `tags:` without emitting duplicate findings. In Hibou and IDE extensions, filter with `concern:` and `tag:` qualifiers.
 
 ## Inline Suppressions Across All Surfaces
 
@@ -71,20 +76,27 @@ To let repositories adopt Fouine without rewriting every historical comment at o
 Control exclusions and disabled rules via `.fouine.yaml` at your repository root:
 
 ```yaml
-exclude:
-  - "**/testdata/**"
-  - "vendor/**"
+apiVersion: fouine.hibou.dev/v1
+kind: Config
 
 rules:
-  disable:
-    - H-JAVA-012
+  default: true
+  packs: []
 
-limits:
-  max_findings: 5000
+scan:
+  excludePaths: ["**/testdata/**", "vendor/**"]
+
+ignore:
+  - id: H-JAVA-012
+    reason: "SHA-1 used only for non-cryptographic legacy cache keys"
+    paths: ["src/legacy-cache/**"]
+    expires: "2027-06-01"
 ```
 
-Custom or modified rule directories can be verified against embedded positive/negative code assertions before packaging or rollout:
+Scaffold custom rulepacks, search the signed metadata catalog offline, or verify rule directories against embedded positive/negative assertions:
 
 ```bash
+fouine rules init ./my-rules
+fouine rules search sql-injection
 fouine rules verify ./rules --min-assertions 2
 ```
