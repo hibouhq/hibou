@@ -680,8 +680,8 @@ func (s *Server) suppressionEdit(_ context.Context, p suppressionEditParams) (*w
 	if live == nil || live.ws == nil {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "document is not open"}
 	}
-	if strings.TrimSpace(p.Reason) == "" {
-		return nil, &rpcError{Code: codeInvalidParams, Message: "a justification is required"}
+	if isPlaceholderJustification(p.Reason) {
+		return nil, &rpcError{Code: codeInvalidParams, Message: "a specific justification is required"}
 	}
 	d := s.snapshotDoc(live)
 	f, _, ok := d.ws.finding(p.Fingerprint)

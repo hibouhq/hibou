@@ -4,6 +4,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // A suppression directive is written in the scanner's own syntax (ADR-026):
@@ -84,6 +85,61 @@ func directiveFor(f apiFinding, reason string) (directive, bool) {
 		return directive{text: "gitleaks:allow -- " + reason, placement: placeTrailing}, true
 	}
 	return directive{}, false
+}
+
+var placeholderJustifications = map[string]bool{
+	"reason":          true,
+	"reasons":         true,
+	"justification":   true,
+	"why this is safe": true,
+	"explain":         true,
+	"explain why":     true,
+	"explanation":     true,
+	"add reason":      true,
+	"enter reason":    true,
+	"insert reason":   true,
+	"your reason":     true,
+	"your reason here": true,
+	"reason here":     true,
+	"put reason":      true,
+	"put reason here": true,
+	"placeholder":     true,
+	"todo":            true,
+	"fixme":           true,
+	"hack":            true,
+	"none":            true,
+	"null":            true,
+	"ignore":          true,
+	"ignored":         true,
+	"suppress":        true,
+	"suppressed":      true,
+	"skip":            true,
+	"skipped":         true,
+	"false positive":  true,
+	"safe":            true,
+	"fine":            true,
+	"trust me":        true,
+}
+
+// isPlaceholderJustification rejects empty, too-short (< 4 alphanumeric chars),
+// or boilerplate quick-fix justifications such as "reason" or "why this is safe".
+func isPlaceholderJustification(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	stripped := strings.Trim(trimmed, " \t<>[](){}\"'._-?!:*`")
+	alnum := 0
+	for _, r := range stripped {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			alnum++
+		}
+	}
+	if alnum < 4 {
+		return true
+	}
+	norm := strings.ToLower(strings.Join(strings.Fields(stripped), " "))
+	return placeholderJustifications[norm]
 }
 
 // sanitizeReason flattens the justification to one line and removes
@@ -192,7 +248,7 @@ var (
 	semgrepDirective    = regexp.MustCompile(`(?i)\bnosemgrep\b(?::\s*([^\n]*))?`)
 	eslintSameLine      = regexp.MustCompile(`(?i)eslint-disable-line\b([^\n]*)`)
 	eslintNextLine      = regexp.MustCompile(`(?i)eslint-disable-next-line\b([^\n]*)`)
-	fouineDirective     = regexp.MustCompile(`(?i)(?:\bfouine:(?:disable|ignore)\b|#\s*nosec\b)(.*?)(?:\s+--(?:\s|$)|\s*\*\/|\s*-->|$)`)
+	fouineDirective     = regexp.MustCompile(`(?i)(?:\bfouine:(?:disable|ignore)\b|#\s*nosec\b)(.*?)(?:\s+--\s+([^\n]*)|\s*\*\/|\s*-->|$)`)
 	kingfisherDirective = regexp.MustCompile(`(?i)kingfisher:ignore\b`)
 	gitleaksAllow       = regexp.MustCompile(`(?i)gitleaks:allow\b`)
 )
@@ -229,7 +285,22 @@ func suppressedInSource(f apiFinding, lines []string, start, end int) bool {
 	case strings.Contains(tool, "bandit"):
 		return on(banditDirective, start, end)
 	case strings.Contains(tool, "fouine"):
-		return on(fouineDirective, start-1, end)
+		for i := max(start-1, 0); i <= end && i < len(lines); i++ {
+			m := fouineDirective.FindStringSubmatch(lines[i])
+			if m == nil || !rulesCover(m[1], rule) {
+				continue
+			}
+			reason := ""
+			if len(m) >= 3 {
+				reason = strings.TrimSpace(m[2])
+				reason = strings.TrimSuffix(reason, "*/")
+				reason = strings.TrimSuffix(reason, "-->")
+			}
+			if !isPlaceholderJustification(reason) {
+				return true
+			}
+		}
+		return false
 	case strings.Contains(tool, "kingfisher"):
 		return on(kingfisherDirective, start-1, end)
 	case strings.Contains(tool, "gitleaks"):
