@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hibouhq/hibou/internal/delta"
+	"github.com/hibouhq/hibou/internal/sarif"
 	"github.com/hibouhq/hibou/internal/store"
 )
 
@@ -376,6 +377,9 @@ func renderGateReport(status *gateStatus, g *delta.GateResult, d *delta.DeltaRes
 	if chips := severityChips(d.New); chips != "" {
 		b.WriteString("**New by severity** · " + chips + "\n\n")
 	}
+	if catChips := categoryChips(d.New, g.LicenseSummary, scope.hideCategoryFacet); catChips != "" {
+		b.WriteString("**New by category** · " + catChips + "\n\n")
+	}
 	if absent > 0 {
 		fmt.Fprintf(&b, "%d baseline findings are no longer reported and cannot be counted as verified fixes.\n\n", absent)
 	}
@@ -441,4 +445,52 @@ func writeCoverageList(b *strings.Builder, label string, items []string) {
 		fmt.Fprintf(b, " · %d more in Hibou", len(items)-limit)
 	}
 	b.WriteString("\n\n")
+}
+
+// categoryChips renders ADR-072 primary category counts without altering the
+// ADR-068 verdict icons or domain scorecard rows. License policy and
+// Unclassified remain strictly text-only. Secret titles are never surfaced.
+func categoryChips(findings []store.Vulnerability, licenses *delta.LicenseSummary, hide bool) string {
+	if hide {
+		return ""
+	}
+	hasCategory := false
+	counts := make(map[sarif.FindingCategory]int, 6)
+	for i := range findings {
+		raw := strings.ToLower(strings.TrimSpace(findings[i].Category))
+		if raw == "" {
+			continue
+		}
+		hasCategory = true
+		var cat sarif.FindingCategory
+		switch sarif.FindingCategory(raw) {
+		case sarif.CategorySecurity, sarif.CategoryReliability, sarif.CategoryPerformance,
+			sarif.CategoryMaintainability, sarif.CategoryLicensing, sarif.CategoryUnclassified:
+			cat = sarif.FindingCategory(raw)
+		default:
+			cat = sarif.CategoryUnclassified
+		}
+		counts[cat]++
+	}
+	if !hasCategory {
+		return ""
+	}
+	if licenses != nil && licenses.Evaluated && licenses.DeltaScoped && licenses.Issues > 0 && counts[sarif.CategoryLicensing] == 0 {
+		counts[sarif.CategoryLicensing] = licenses.Issues
+	}
+	order := []sarif.FindingCategory{
+		sarif.CategorySecurity,
+		sarif.CategoryReliability,
+		sarif.CategoryPerformance,
+		sarif.CategoryMaintainability,
+		sarif.CategoryLicensing,
+		sarif.CategoryUnclassified,
+	}
+	parts := make([]string, 0, len(order))
+	for _, cat := range order {
+		if n := counts[cat]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", sarif.CategoryLabel(cat, true), n))
+		}
+	}
+	return strings.Join(parts, " · ")
 }

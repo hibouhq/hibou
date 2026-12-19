@@ -426,3 +426,58 @@ func TestGateReportLicenseProfileRelicensingAndPreExistingContamination(t *testi
 		t.Fatalf("unexpected plain license rendering:\n%s", plainBody)
 	}
 }
+
+func TestGateReportCategoryChipsAndRollback(t *testing.T) {
+	file := "Dockerfile"
+	line := int32(10)
+	d := &delta.DeltaResult{
+		New: []store.Vulnerability{
+			{Type: "secret", Severity: "critical", Title: "SUPER_SECRET_TOKEN_VALUE_123", FilePath: &file, StartLine: &line, Category: "security"},
+			{Type: "sast", Severity: "high", Title: "Missing HEALTHCHECK", FilePath: &file, StartLine: &line, Category: "reliability"},
+			{Type: "sast", Severity: "low", Title: "Redundant layer", FilePath: &file, StartLine: &line, Category: "performance"},
+			{Type: "sast", Severity: "info", Title: "Deprecated flag", FilePath: &file, StartLine: &line, Category: "maintainability"},
+			{Type: "sast", Severity: "medium", Title: "Future enum", FilePath: &file, StartLine: &line, Category: "future_unknown_v9"},
+		},
+	}
+	g := &delta.GateResult{
+		Configured:     true,
+		Passed:         false,
+		Breaches:       delta.GateBreaches{Code: true, Secrets: true, Licenses: true},
+		LicenseSummary: &delta.LicenseSummary{Evaluated: true, DeltaScoped: true, Issues: 1},
+	}
+	status := gateForgeStatus(g, d, enforcementBlocking, reportScope{})
+	if status.state != "failure" || !strings.Contains(status.summary, "❌ Hibou · Quality gate failed") {
+		t.Fatalf("ADR-068 verdict lost: %+v", status)
+	}
+	for _, want := range []string{
+		"**New by category** · ",
+		"🛡️ Security 1",
+		"🔧 Reliability 1",
+		"⚡ Performance 1",
+		"🧹 Maintainability 1",
+		"License policy 1",
+		"Unclassified 1",
+	} {
+		if !strings.Contains(status.summary, want) {
+			t.Fatalf("missing %q in:\n%s", want, status.summary)
+		}
+	}
+	// Secret title must never leak into summary or annotations.
+	if strings.Contains(status.summary, "SUPER_SECRET_TOKEN_VALUE_123") {
+		t.Fatalf("secret title leaked in summary:\n%s", status.summary)
+	}
+	for _, ann := range status.annotations {
+		if strings.Contains(ann.Message, "SUPER_SECRET_TOKEN_VALUE_123") {
+			t.Fatalf("secret title leaked in annotation: %+v", ann)
+		}
+	}
+
+	// Live rollback hides only the category line; verdict and domain rows remain identical.
+	rolled := gateForgeStatus(g, d, enforcementBlocking, reportScope{hideCategoryFacet: true})
+	if strings.Contains(rolled.summary, "**New by category**") {
+		t.Fatalf("expected rollback to hide category chips:\n%s", rolled.summary)
+	}
+	if rolled.state != status.state || !strings.Contains(rolled.summary, "❌ Hibou · Quality gate failed") {
+		t.Fatalf("rollback altered gate verdict: %+v", rolled)
+	}
+}

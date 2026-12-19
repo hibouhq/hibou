@@ -6,6 +6,7 @@ ARG TOOLCHAIN_IMAGE
 FROM ${TOOLCHAIN_IMAGE}
 ARG TARGETARCH
 COPY --chmod=0555 dist/hibou-linux-${TARGETARCH} /usr/local/bin/hibou
+COPY --chmod=0444 LICENSE THIRD_PARTY_NOTICES.md /usr/local/share/licenses/hibou/
 USER 65532:65532
 WORKDIR /scratch
 ENTRYPOINT ["/usr/local/bin/hibou", "workload-execute"]

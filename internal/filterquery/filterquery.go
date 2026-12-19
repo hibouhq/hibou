@@ -119,6 +119,10 @@ var AllowedColumns = map[string]string{
 	// ADR-034 §3: was the finding reported in this snapshot, or carried
 	// forward because nothing re-checked it — see presenceQualifierToSQL.
 	"presence": "v.presence",
+	// ADR-072: primary inbox category and author secondary tags, resolved
+	// against snapshot-pinned finding_category_occurrences.
+	"category": "",
+	"tag":      "",
 }
 
 const maxDepth = 16
@@ -145,7 +149,7 @@ func IsFindingLevelOnly(node Node) bool {
 	switch typed := node.(type) {
 	case QualifierNode:
 		switch typed.Key {
-		case "severity", "status", "file", "cvss", "presence":
+		case "severity", "status", "file", "cvss", "presence", "category", "tag":
 			return false
 		default:
 			return true
@@ -443,6 +447,10 @@ func qualifierToSQL(node QualifierNode, param int) (string, []interface{}, int, 
 		return presenceQualifierToSQL(column, values, param)
 	case "label":
 		return labelQualifierToSQL(values, param)
+	case "category":
+		return categoryQualifierToSQL(values, param)
+	case "tag":
+		return tagQualifierToSQL(values, param)
 	case "file":
 		return fileQualifierToSQL(column, values, param), fileQualifierParams(values), param + len(values), nil
 	case "status":
@@ -734,6 +742,110 @@ func labelQualifierToSQL(values []string, param int) (string, []interface{}, int
 		return parts[0], params, param + 1, nil
 	}
 	return "(" + strings.Join(parts, " OR ") + ")", params, param + len(values), nil
+}
+
+// ValidCategories is the closed ADR-072 primary inbox category vocabulary.
+var ValidCategories = []string{
+	"security",
+	"reliability",
+	"performance",
+	"maintainability",
+	"licensing",
+	"other",
+}
+
+var validCategorySet = map[string]struct{}{
+	"security":        {},
+	"reliability":     {},
+	"performance":     {},
+	"maintainability": {},
+	"licensing":       {},
+	"other":           {},
+}
+
+var validTagSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]*$`)
+
+// NormalizeCategories trims, lowercases, deduplicates, and validates ADR-072
+// primary category filter values. Any invalid value returns an error.
+func NormalizeCategories(raw []string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			normalized := strings.ToLower(strings.TrimSpace(part))
+			if normalized == "" {
+				return nil, errors.New("category filter value must not be empty")
+			}
+			if _, ok := validCategorySet[normalized]; !ok {
+				return nil, fmt.Errorf("invalid category %q (must be one of security, reliability, performance, maintainability, licensing, other)", part)
+			}
+			if _, dup := seen[normalized]; dup {
+				continue
+			}
+			seen[normalized] = struct{}{}
+			out = append(out, normalized)
+		}
+	}
+	return out, nil
+}
+
+// EffectiveCategorySQL returns the SQL expression computing a finding row's
+// single primary ADR-072 category. Server-owned dependency, malware, and secret
+// types are always 'security'; unmapped or unknown future stored categories
+// resolve to 'other' (Unclassified).
+func EffectiveCategorySQL(alias string) string {
+	return fmt.Sprintf(
+		"CASE WHEN %[1]s.type::text IN ('dependency', 'malware', 'secret') THEN 'security' "+
+			"ELSE COALESCE("+
+			"(SELECT CASE WHEN fco.category IN ('security','reliability','performance','maintainability','licensing','other') "+
+			"THEN fco.category ELSE 'other' END "+
+			"FROM finding_category_occurrences fco "+
+			"WHERE fco.repo_id = %[1]s.repo_id::text "+
+			"AND fco.snapshot_id = %[1]s.snapshot_id::text "+
+			"AND fco.finding_type = %[1]s.type::text "+
+			"AND fco.fingerprint = %[1]s.fingerprint "+
+			"ORDER BY fco.id ASC LIMIT 1), "+
+			"'other') END",
+		alias,
+	)
+}
+
+func categoryQualifierToSQL(values []string, param int) (string, []interface{}, int, error) {
+	cats, err := NormalizeCategories(values)
+	if err != nil {
+		return "", nil, param, err
+	}
+	expr := EffectiveCategorySQL("v")
+	if len(cats) == 1 {
+		return fmt.Sprintf("%s = $%d", expr, param), []interface{}{cats[0]}, param + 1, nil
+	}
+	return fmt.Sprintf("%s = ANY($%d::text[])", expr, param), []interface{}{pq.Array(cats)}, param + 1, nil
+}
+
+func tagQualifierToSQL(values []string, param int) (string, []interface{}, int, error) {
+	normalized := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		slug := strings.ToLower(strings.TrimSpace(value))
+		if !validTagSlugPattern.MatchString(slug) {
+			return "", nil, param, fmt.Errorf("invalid tag %q", value)
+		}
+		if _, dup := seen[slug]; dup {
+			continue
+		}
+		seen[slug] = struct{}{}
+		normalized = append(normalized, slug)
+	}
+	clause := fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM finding_category_occurrences fco "+
+			"WHERE fco.repo_id = v.repo_id::text "+
+			"AND fco.snapshot_id = v.snapshot_id::text "+
+			"AND fco.finding_type = v.type::text "+
+			"AND fco.fingerprint = v.fingerprint "+
+			"AND jsonb_exists_any(fco.tags, $%d::text[]))",
+		param,
+	)
+	return clause, []interface{}{pq.Array(normalized)}, param + 1, nil
 }
 
 func fileQualifierToSQL(column string, values []string, param int) string {

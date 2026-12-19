@@ -128,6 +128,9 @@ type Server struct {
 	tokenExpiryChecker backgroundStarter
 	updateChecker      *updatecheck.Checker
 	gatePublisher      *forge.GatePublisher
+	// categoryFacetDisabled enables instant ADR-072 live rollback by hiding the
+	// category UI/API facet while preserving classifications and gate decisions.
+	categoryFacetDisabled atomic.Bool
 	instanceAdmins     instanceAdminState
 	forgeIPAllowlists  map[string]*forgeIPAllowlist
 	forgeLimiters      map[string]*ipRateLimiter
@@ -873,6 +876,8 @@ func (s *Server) routes(siteFS fs.FS) {
 					r.Route("/categories", func(r chi.Router) {
 						r.Post("/backfill", s.handleBackfillFindingCategories)
 						r.Get("/facets", s.handleGetCategoryFacets)
+						r.Get("/rollout", s.handleGetCategoryRollout)
+						r.Put("/rollout", s.handlePutCategoryRollout)
 					})
 					r.Get("/producer-policies", s.handleListProducerPolicies)
 					r.Get("/scanner-requirements", s.handleGetScannerRequirements)

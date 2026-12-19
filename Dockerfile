@@ -68,7 +68,7 @@ ARG FOUINE_SHA256_AMD64
 ARG FOUINE_SHA256_ARM64
 ARG FOUINE_RULES_SHA256
 RUN set -eux; \
-	mkdir -p /out/bin /out/share/fouine; \
+	mkdir -p /out/bin /out/share/fouine /out/share/licenses/fouine; \
 	if [ "${INCLUDE_FOUINE}" != 'true' ]; then exit 0; fi; \
 	for v in "${FOUINE_SHA256_AMD64}" "${FOUINE_SHA256_ARM64}" "${FOUINE_RULES_SHA256}"; do \
 		echo "$v" | grep -Eq '^[0-9a-f]{64}$' || { echo 'INCLUDE_FOUINE=true requires pinned FOUINE_*SHA256 digests' >&2; exit 1; }; \
@@ -87,7 +87,15 @@ RUN set -eux; \
 	rules="fouine-rules-v${FOUINE_VERSION}.rpack"; \
 	curl -fsSLO "${base}/${rules}"; \
 	echo "${FOUINE_RULES_SHA256}  ${rules}" | sha256sum -c -; \
-	install -m 0444 "${rules}" /out/share/fouine/fouine-rules.rpack
+	install -m 0444 "${rules}" /out/share/fouine/fouine-rules.rpack; \
+	curl -fsSLO "${base}/SHA256SUMS"; \
+	for notice in LICENSE RULES_LICENSE THIRD_PARTY_NOTICES.md; do \
+		curl -fsSLO "${base}/${notice}"; \
+	done; \
+	grep -E '  (LICENSE|RULES_LICENSE|THIRD_PARTY_NOTICES\.md)$' SHA256SUMS > /tmp/fouine-notices.sums; \
+	[ "$(wc -l < /tmp/fouine-notices.sums)" -eq 3 ]; \
+	sha256sum -c /tmp/fouine-notices.sums; \
+	install -m 0444 LICENSE RULES_LICENSE THIRD_PARTY_NOTICES.md /out/share/licenses/fouine/
 
 # Pinned to the multi-arch index digest; Renovate keeps the tag and digest current.
 FROM busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 AS prep
@@ -121,6 +129,8 @@ COPY --from=kingfisher /usr/local/bin/kingfisher /usr/local/bin/kingfisher
 COPY --from=kingfisher /var/cache/kingfisher /var/cache/kingfisher
 COPY --from=fouine /out/bin/ /usr/local/bin/
 COPY --from=fouine /out/share/fouine/ /usr/local/share/fouine/
+COPY --from=fouine /out/share/licenses/fouine/ /usr/local/share/licenses/fouine/
+COPY --chmod=0444 LICENSE THIRD_PARTY_NOTICES.md /usr/local/share/licenses/hibou/
 ENV KF_RULE_CACHE_DIR=/var/cache/kingfisher
 
 USER nonroot:nonroot

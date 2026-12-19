@@ -284,6 +284,15 @@ func (s *Server) handleGetRefFindingFingerprints(w http.ResponseWriter, r *http.
 		total           int
 		err             error
 	)
+	var categoryFilter []string
+	if rawCats := r.URL.Query()["category"]; len(rawCats) > 0 && s.CategoryFacetEnabled() {
+		parsedCats, catErr := filterquery.NormalizeCategories(rawCats)
+		if catErr != nil {
+			api.JSONError(w, http.StatusBadRequest, "invalid category filter")
+			return
+		}
+		categoryFilter = parsedCats
+	}
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
 		node, parseErr := filterquery.Parse(q)
 		if parseErr != nil {
@@ -295,8 +304,15 @@ func (s *Server) handleGetRefFindingFingerprints(w http.ResponseWriter, r *http.
 			api.JSONError(w, http.StatusBadRequest, "invalid filter query")
 			return
 		}
+		sqlResult.Where, sqlResult.Params = withCategoryCondition(sqlResult.Where, sqlResult.Params, 2, categoryFilter)
 		vulnerabilities, total, err = s.queries.ListVulnerabilitiesBySnapshotDynamicWithFilters(
 			r.Context(), snapshot.ID, sqlResult.Where, sqlResult.Params, normalizeExploitedFilter(r.URL.Query().Get("exploited")), r.URL.Query().Get("risk_only") == "true", "", maxFingerprintExport, 0,
+		)
+	} else if len(categoryFilter) > 0 {
+		options := vulnerabilityListOptionsFromRequest(r, maxFingerprintExport, 0)
+		where, params := buildDiscreteFindingFiltersSQL(options, 2, categoryFilter)
+		vulnerabilities, total, err = s.queries.ListVulnerabilitiesBySnapshotDynamicWithFilters(
+			r.Context(), snapshot.ID, where, params, options.Exploited, options.RiskOnly, options.Sort, maxFingerprintExport, 0,
 		)
 	} else {
 		vulnerabilities, total, err = s.queries.ListVulnerabilitiesBySnapshot(r.Context(), snapshot.ID, vulnerabilityListOptionsFromRequest(r, maxFingerprintExport, 0))
@@ -374,9 +390,17 @@ func (s *Server) handleGetRefFindings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pagination := api.ParsePagination(r)
-	// The shipped attribute is a policy over labels, not a column (ADR-045
-	// §6): the not-shipped set is computed once and passed as a parameter.
+	// shippedFilter + category query parsing.
 	shippedFilter, q := shippedFilterFromQuery(r)
+	var categoryFilter []string
+	if rawCats := r.URL.Query()["category"]; len(rawCats) > 0 && s.CategoryFacetEnabled() {
+		parsedCats, catErr := filterquery.NormalizeCategories(rawCats)
+		if catErr != nil {
+			api.JSONError(w, http.StatusBadRequest, "invalid category filter")
+			return
+		}
+		categoryFilter = parsedCats
+	}
 	var notShippedIDs []uuid.UUID
 	if shippedFilter == "yes" || shippedFilter == "no" {
 		ids, err := s.notShippedComponentIDs(r.Context(), org, repo, snapshot.ID)
@@ -400,6 +424,7 @@ func (s *Server) handleGetRefFindings(w http.ResponseWriter, r *http.Request) {
 			api.JSONError(w, http.StatusBadRequest, "invalid filter query")
 			return
 		}
+		sqlResult.Where, sqlResult.Params = withCategoryCondition(sqlResult.Where, sqlResult.Params, 2, categoryFilter)
 		sqlResult.Where, sqlResult.Params = withShippedCondition(sqlResult.Where, sqlResult.Params, 2, shippedFilter, notShippedIDs)
 
 		vulnerabilities, total, err := s.queries.ListVulnerabilitiesBySnapshotDynamicWithFilters(
@@ -424,12 +449,40 @@ func (s *Server) handleGetRefFindings(w http.ResponseWriter, r *http.Request) {
 		s.attachRiskMetrics(r.Context(), vulnerabilities, false)
 		s.attachPackageSignals(r.Context(), vulnerabilities)
 		s.attachShipped(r.Context(), org, repo, snapshot.ID, vulnerabilities)
+		s.attachCategories(r.Context(), org.ID, repo.ID, snapshot.ID, vulnerabilities)
 		api.JSONList(w, vulnerabilities, pagination.Page, pagination.PerPage, total)
 		return
 	}
 
 	options := vulnerabilityListOptionsFromRequest(r, pagination.PerPage, pagination.Offset)
 	options.Shipped, options.NotShippedComponentIDs = shippedFilter, notShippedIDs
+	if len(categoryFilter) > 0 {
+		where, params := buildDiscreteFindingFiltersSQL(options, 2, categoryFilter)
+		vulnerabilities, total, err := s.queries.ListVulnerabilitiesBySnapshotDynamicWithFilters(
+			r.Context(),
+			snapshot.ID,
+			where,
+			params,
+			options.Exploited,
+			options.RiskOnly,
+			options.Sort,
+			pagination.PerPage,
+			pagination.Offset,
+		)
+		if err != nil {
+			api.JSONError(w, http.StatusInternalServerError, "failed to list vulnerabilities")
+			return
+		}
+		s.attachFixingPullRequests(r.Context(), repo.ID, vulnerabilities)
+		s.attachKEV(r.Context(), vulnerabilities)
+		s.attachCWEs(r.Context(), vulnerabilities)
+		s.attachRiskMetrics(r.Context(), vulnerabilities, false)
+		s.attachPackageSignals(r.Context(), vulnerabilities)
+		s.attachShipped(r.Context(), org, repo, snapshot.ID, vulnerabilities)
+		s.attachCategories(r.Context(), org.ID, repo.ID, snapshot.ID, vulnerabilities)
+		api.JSONList(w, vulnerabilities, pagination.Page, pagination.PerPage, total)
+		return
+	}
 	vulnerabilities, total, err := s.queries.ListVulnerabilitiesBySnapshot(r.Context(), snapshot.ID, options)
 	if err != nil {
 		api.JSONError(w, http.StatusInternalServerError, "failed to list vulnerabilities")
@@ -444,7 +497,126 @@ func (s *Server) handleGetRefFindings(w http.ResponseWriter, r *http.Request) {
 	s.attachRiskMetrics(r.Context(), vulnerabilities, false)
 	s.attachPackageSignals(r.Context(), vulnerabilities)
 	s.attachShipped(r.Context(), org, repo, snapshot.ID, vulnerabilities)
+	s.attachCategories(r.Context(), org.ID, repo.ID, snapshot.ID, vulnerabilities)
 	api.JSONList(w, vulnerabilities, pagination.Page, pagination.PerPage, total)
+}
+
+func withCategoryCondition(where string, params []interface{}, startParam int, categories []string) (string, []interface{}) {
+	if len(categories) == 0 {
+		return where, params
+	}
+	idx := startParam + len(params)
+	params = append(params, pq.Array(categories))
+	cond := fmt.Sprintf("%s = ANY($%d::text[])", filterquery.EffectiveCategorySQL("v"), idx)
+	if strings.TrimSpace(where) == "" {
+		return cond, params
+	}
+	return "(" + where + ") AND " + cond, params
+}
+
+func normalizeDiscreteFilterValues(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		trimmed := strings.ToLower(strings.TrimSpace(value))
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func escapeLikeQueryFragment(value string) string {
+	trimmed := strings.TrimSpace(value)
+	trimmed = strings.ReplaceAll(trimmed, `\`, `\\`)
+	trimmed = strings.ReplaceAll(trimmed, `%`, `\%`)
+	trimmed = strings.ReplaceAll(trimmed, `_`, `\_`)
+	return trimmed
+}
+
+func buildDiscreteFindingFiltersSQL(opts store.VulnerabilityListOptions, startParam int, categories []string) (string, []interface{}) {
+	conds := make([]string, 0, 8)
+	params := make([]interface{}, 0, 8)
+	add := func(v interface{}) int { params = append(params, v); return startParam + len(params) - 1 }
+	statuses := normalizeDiscreteFilterValues(opts.Statuses)
+	if len(statuses) == 0 {
+		statuses = []string{"detected", "resolved", "suppressed"}
+	}
+	conds = append(conds, fmt.Sprintf("v.status = ANY($%d::vulnerability_status[])", add(pq.Array(statuses))))
+	if types := normalizeDiscreteFilterValues(opts.Types); len(types) > 0 {
+		conds = append(conds, fmt.Sprintf("v.type::text = ANY($%d::text[])", add(pq.Array(types))))
+	}
+	if severities := normalizeDiscreteFilterValues(opts.Severities); len(severities) > 0 {
+		conds = append(conds, fmt.Sprintf("v.severity::text = ANY($%d::text[])", add(pq.Array(severities))))
+	}
+	if scanners := normalizeDiscreteFilterValues(opts.Scanners); len(scanners) > 0 {
+		conds = append(conds, fmt.Sprintf("lower(v.scanner_name) = ANY($%d::text[])", add(pq.Array(scanners))))
+	}
+	if languages := normalizeDiscreteFilterValues(opts.Languages); len(languages) > 0 {
+		conds = append(conds, fmt.Sprintf("lower(v.language) = ANY($%d::text[])", add(pq.Array(languages))))
+	}
+	if fileQuery := escapeLikeQueryFragment(opts.FileQuery); fileQuery != "" {
+		conds = append(conds, fmt.Sprintf(`COALESCE(v.file_path, '') ILIKE '%%' || $%d || '%%' ESCAPE '\'`, add(fileQuery)))
+	}
+	if search := escapeLikeQueryFragment(opts.Search); search != "" {
+		idx := add(search)
+		conds = append(conds, fmt.Sprintf(`(v.title ILIKE '%%' || $%d || '%%' ESCAPE '\' OR v.component_name ILIKE '%%' || $%d || '%%' ESCAPE '\' OR v.component_purl ILIKE '%%' || $%d || '%%' ESCAPE '\' OR v.primary_identifier_value ILIKE '%%' || $%d || '%%' ESCAPE '\')`, idx, idx, idx, idx))
+	}
+	switch opts.Acceptance {
+	case "open":
+		conds = append(conds, "fa.fingerprint IS NULL")
+	case "accepted":
+		conds = append(conds, "fa.fingerprint IS NOT NULL")
+	case "disputed":
+		conds = append(conds, "fd.fingerprint IS NOT NULL")
+	case "risk_accepted", "false_positive":
+		conds = append(conds, fmt.Sprintf("fa.reason_kind::text = $%d", add(opts.Acceptance)))
+	}
+	where := strings.Join(conds, " AND ")
+	where, params = withCategoryCondition(where, params, startParam, categories)
+	where, params = withShippedCondition(where, params, startParam, opts.Shipped, opts.NotShippedComponentIDs)
+	return where, params
+}
+
+func (s *Server) attachCategories(ctx context.Context, orgID, repoID, snapshotID uuid.UUID, vulnerabilities []store.Vulnerability) {
+	if !s.CategoryFacetEnabled() || len(vulnerabilities) == 0 {
+		return
+	}
+	fps := make([]string, 0, len(vulnerabilities))
+	seen := make(map[string]struct{}, len(vulnerabilities))
+	for i := range vulnerabilities {
+		fp := vulnerabilities[i].Fingerprint
+		if fp == "" {
+			continue
+		}
+		if _, dup := seen[fp]; !dup {
+			seen[fp] = struct{}{}
+			fps = append(fps, fp)
+		}
+	}
+	lookup, err := s.queries.ListFindingCategoriesForSnapshot(ctx, orgID, repoID, snapshotID, fps)
+	if err != nil {
+		lookup = nil
+	}
+	for i := range vulnerabilities {
+		v := &vulnerabilities[i]
+		switch strings.ToLower(strings.TrimSpace(v.Type)) {
+		case "dependency", "malware", "secret":
+			v.Category = "security"
+		default:
+			if entry, ok := lookup[v.Type+"::"+v.Fingerprint]; ok {
+				v.Category = entry.Category
+				v.CategoryTags = entry.Tags
+			} else {
+				v.Category = "other"
+			}
+		}
+	}
 }
 
 // withShippedCondition appends the shipped filter to a filterquery WHERE
@@ -575,16 +747,27 @@ func (s *Server) handleGetRefFindingFacets(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	var categoryFilter []string
+	if rawCats := r.URL.Query()["category"]; len(rawCats) > 0 && s.CategoryFacetEnabled() {
+		parsedCats, catErr := filterquery.NormalizeCategories(rawCats)
+		if catErr != nil {
+			api.JSONError(w, http.StatusBadRequest, "invalid category filter")
+			return
+		}
+		categoryFilter = parsedCats
+	}
 	facets, err := s.queries.FacetVulnerabilitiesBySnapshot(r.Context(), snapshot.ID, store.VulnerabilityListOptions{
-		Types:      csvQueryFilterValues(r.URL.Query().Get("type")),
-		Severities: csvQueryFilterValues(r.URL.Query().Get("severity")),
-		Statuses:   csvQueryFilterValues(r.URL.Query().Get("status")),
-		Scanners:   mergeCSVFilters(csvQueryFilterValues(r.URL.Query().Get("scanner")), csvQueryFilterValues(r.URL.Query().Get("tool"))),
-		Languages:  csvQueryFilterValues(r.URL.Query().Get("language")),
-		FileQuery:  strings.TrimSpace(r.URL.Query().Get("file")),
-		Search:     strings.TrimSpace(r.URL.Query().Get("search")),
-		Acceptance: strings.TrimSpace(r.URL.Query().Get("acceptance")),
-		Filter:     filter,
+		Types:             csvQueryFilterValues(r.URL.Query().Get("type")),
+		Severities:        csvQueryFilterValues(r.URL.Query().Get("severity")),
+		Statuses:          csvQueryFilterValues(r.URL.Query().Get("status")),
+		Scanners:          mergeCSVFilters(csvQueryFilterValues(r.URL.Query().Get("scanner")), csvQueryFilterValues(r.URL.Query().Get("tool"))),
+		Languages:         csvQueryFilterValues(r.URL.Query().Get("language")),
+		FileQuery:         strings.TrimSpace(r.URL.Query().Get("file")),
+		Search:            strings.TrimSpace(r.URL.Query().Get("search")),
+		Acceptance:        strings.TrimSpace(r.URL.Query().Get("acceptance")),
+		Categories:        categoryFilter,
+		HideCategoryFacet: !s.CategoryFacetEnabled(),
+		Filter:            filter,
 	})
 	if err != nil {
 		api.JSONError(w, http.StatusInternalServerError, "failed to compute facets")

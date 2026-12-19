@@ -1152,6 +1152,9 @@ export interface Vulnerability {
   consecutive_absences?: number
   /** Delta resolutions only: fixed | file_removed | no_longer_reported | producer_changed. */
   resolution_reason?: string
+  /** ADR-072 primary inbox category and secondary author tags. */
+  category?: string
+  category_tags?: string[]
   // Server-side acceptance projection (ADR-023); absent = open.
   acceptance?: FindingAcceptance
   // Server-side dispute projection (ADR-026); absent = suppression uncontested.
@@ -1479,6 +1482,8 @@ export interface VulnerabilityFacets {
   file: Record<string, number>
   /** Busiest 20 CWEs under the current filter, keyed by numeric id ("79"). */
   cwe?: Record<string, number>
+  /** Deduplicated ADR-072 primary category counts; omitted during live rollback. */
+  category?: Record<string, number>
 }
 
 export interface Advisory {
@@ -3628,6 +3633,7 @@ class ApiClient {
       file?: string
       search?: string
       acceptance?: string
+      category?: string | string[]
       /** Server-side known-exploited facet (also available as `exploited:true` in q). */
       exploited?: boolean
       risk_only?: boolean
@@ -3684,6 +3690,12 @@ class ApiClient {
     if (params?.acceptance) {
       query.set('acceptance', params.acceptance)
     }
+    if (params?.category) {
+      const values = Array.isArray(params.category) ? params.category : [params.category]
+      for (const value of values) {
+        if (value) query.append('category', value)
+      }
+    }
     if (params?.sort) {
       query.set('sort', params.sort)
     }
@@ -3717,6 +3729,7 @@ class ApiClient {
       file?: string
       search?: string
       acceptance?: string
+      category?: string | string[]
       // The bar's server-side query; exclusive of the discrete params, like
       // the list it facets.
       q?: string
@@ -3727,6 +3740,12 @@ class ApiClient {
       const value = params?.[key]
       if (value) {
         query.set(key, value)
+      }
+    }
+    if (params?.category) {
+      const values = Array.isArray(params.category) ? params.category : [params.category]
+      for (const value of values) {
+        if (value) query.append('category', value)
       }
     }
 

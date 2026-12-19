@@ -767,3 +767,47 @@ func (s *Server) handleGetCategoryFacets(w http.ResponseWriter, r *http.Request)
 	}
 	api.JSON(w, http.StatusOK, map[string]any{"facets": facets})
 }
+
+// CategoryFacetEnabled reports whether the ADR-072 category facet is exposed in
+// list/facet responses (true by default).
+func (s *Server) CategoryFacetEnabled() bool {
+	return !s.categoryFacetDisabled.Load()
+}
+
+// SetCategoryFacetEnabled toggles the ADR-072 category facet for live rollback
+// without deleting classifications or altering gate decisions.
+func (s *Server) SetCategoryFacetEnabled(enabled bool) {
+	s.categoryFacetDisabled.Store(!enabled)
+}
+
+func (s *Server) handleGetCategoryRollout(w http.ResponseWriter, r *http.Request) {
+	org, role, ok := s.loadOrgMembership(r, w)
+	if !ok || !s.requireOrgWideAccess(w, r, org.ID, role) {
+		return
+	}
+	api.JSON(w, http.StatusOK, map[string]any{
+		"category_facet_enabled": s.CategoryFacetEnabled(),
+	})
+}
+
+func (s *Server) handlePutCategoryRollout(w http.ResponseWriter, r *http.Request) {
+	org, role, ok := s.loadOrgMembership(r, w)
+	if !ok || !s.requireOrgWideAccess(w, r, org.ID, role) || !requireWriteRole(w, r, role) {
+		return
+	}
+	if role != "owner" && role != "admin" {
+		api.JSONError(w, http.StatusForbidden, "org admin role required for category rollout toggle")
+		return
+	}
+	var req struct {
+		CategoryFacetEnabled bool `json:"category_facet_enabled"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		api.JSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	s.SetCategoryFacetEnabled(req.CategoryFacetEnabled)
+	api.JSON(w, http.StatusOK, map[string]any{
+		"category_facet_enabled": s.CategoryFacetEnabled(),
+	})
+}

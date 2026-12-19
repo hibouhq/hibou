@@ -45,9 +45,13 @@ type VulnerabilityListOptions struct {
 	// honors it, it is exclusive: the discrete fields above are ignored, the
 	// same contract the list endpoints have.
 	Filter filterquery.Node
-	Sort   string
-	Limit  int
-	Offset int
+	// Categories restricts rows to the given ADR-072 primary inbox categories.
+	Categories []string
+	// HideCategoryFacet suppresses computing the category facet (ADR-072 live rollback).
+	HideCategoryFacet bool
+	Sort              string
+	Limit             int
+	Offset            int
 }
 
 // normalizeShippedFilter keeps yes or no; anything else means unfiltered.
@@ -178,6 +182,10 @@ type Vulnerability struct {
 	ConsecutiveAbsences int        `json:"consecutive_absences,omitempty"`
 	// ResolutionReason is set on a delta's resolved findings only (not
 	// stored): fixed, file_removed, no_longer_reported, producer_changed.
+	// Category and CategoryTags are ADR-072 primary inbox classification and
+	// secondary author tags attached per page (never columns on vulnerabilities).
+	Category     string   `json:"category,omitempty"`
+	CategoryTags []string `json:"category_tags,omitempty"`
 	// Only the first two are fixes a PR can claim (ADR-034 §6).
 	ResolutionReason *string `json:"resolution_reason,omitempty"`
 }
@@ -721,6 +729,9 @@ type VulnerabilityFacets struct {
 	// CWE is keyed by the numeric id ("79"); the busiest 20 under the current
 	// filter (ADR-037). Titles come from the catalog endpoint.
 	CWE map[string]int `json:"cwe"`
+	// Category holds deduplicated ADR-072 primary category counts excluding
+	// only the category filter itself. Omitted during live rollback.
+	Category map[string]int `json:"category,omitempty"`
 }
 
 // FacetVulnerabilitiesBySnapshot computes per-option counts for each filter
@@ -739,6 +750,10 @@ func (q *Queries) FacetVulnerabilitiesBySnapshot(ctx context.Context, snapshotID
 	fileQuery := escapeLikeFragment(opts.FileQuery)
 	search := escapeLikeFragment(opts.Search)
 	acceptance := normalizeAcceptanceFilter(opts.Acceptance)
+	categories, err := filterquery.NormalizeCategories(opts.Categories)
+	if err != nil {
+		return nil, err
+	}
 
 	// The acceptance/dispute joins are only paid for when something reads
 	// them: the acceptance filter, or a filterquery expression (its
@@ -785,6 +800,9 @@ func (q *Queries) FacetVulnerabilitiesBySnapshot(ctx context.Context, snapshotID
 		}
 		if exclude != "file" && fileQuery != "" {
 			conds = append(conds, fmt.Sprintf(`v.file_path ILIKE $%d ESCAPE '\'`, add("%"+fileQuery+"%")))
+		}
+		if exclude != "category" && len(categories) > 0 {
+			conds = append(conds, fmt.Sprintf("%s = ANY($%d::text[])", filterquery.EffectiveCategorySQL("v"), add(pq.Array(categories))))
 		}
 		if search != "" {
 			idx := add("%" + search + "%")
@@ -851,7 +869,6 @@ GROUP BY x.cwe_id ORDER BY COUNT(DISTINCT x.id) DESC, x.cwe_id LIMIT 20`, findin
 	}
 
 	facets := &VulnerabilityFacets{}
-	var err error
 	if facets.Type, err = facetMap("type", "v.type", "", ""); err != nil {
 		return nil, err
 	}
@@ -874,7 +891,55 @@ GROUP BY x.cwe_id ORDER BY COUNT(DISTINCT x.id) DESC, x.cwe_id LIMIT 20`, findin
 	if facets.CWE, err = cweFacet(); err != nil {
 		return nil, err
 	}
+	if !opts.HideCategoryFacet {
+		if facets.Category, err = facetMap("category", filterquery.EffectiveCategorySQL("v"), "", ""); err != nil {
+			return nil, err
+		}
+	}
 	return facets, nil
+}
+
+// FindingCategoryEntry holds a finding's ADR-072 primary category and secondary tags.
+type FindingCategoryEntry struct {
+	Category string
+	Tags     []string
+}
+
+// ListFindingCategoriesForSnapshot loads ADR-072 primary category and secondary
+// tags for a snapshot's findings in one batched query.
+func (q *Queries) ListFindingCategoriesForSnapshot(ctx context.Context, orgID, repoID, snapshotID uuid.UUID, fingerprints []string) (map[string]FindingCategoryEntry, error) {
+	out := make(map[string]FindingCategoryEntry)
+	if len(fingerprints) == 0 {
+		return out, nil
+	}
+	rows, err := q.sqlDB.QueryContext(ctx, `
+		SELECT DISTINCT ON (finding_type, fingerprint) finding_type, fingerprint, category, tags
+		FROM finding_category_occurrences
+		WHERE org_id = $1 AND repo_id = $2 AND snapshot_id = $3 AND fingerprint = ANY($4::text[])
+		ORDER BY finding_type, fingerprint, id ASC
+	`, orgID.String(), repoID.String(), snapshotID.String(), pq.Array(fingerprints))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var fType, fp, cat string
+		var tagsRaw []byte
+		if err := rows.Scan(&fType, &fp, &cat, &tagsRaw); err != nil {
+			return nil, err
+		}
+		var tags []string
+		if len(tagsRaw) > 0 {
+			_ = json.Unmarshal(tagsRaw, &tags)
+		}
+		switch cat {
+		case "security", "reliability", "performance", "maintainability", "licensing", "other":
+		default:
+			cat = "other"
+		}
+		out[fType+"::"+fp] = FindingCategoryEntry{Category: cat, Tags: tags}
+	}
+	return out, rows.Err()
 }
 
 func normalizeStringFilters(values []string) []string {

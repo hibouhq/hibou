@@ -62,4 +62,5 @@ type reportScope struct {
 	inventoryMismatch bool
 	missingOnHead     int
 	comparison        *delta.DependencyDelta
+	hideCategoryFacet bool
 }

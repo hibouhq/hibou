@@ -37,6 +37,14 @@
         />
       </template>
     </FilterBar>
+    <CategoryFilterStrip
+      v-model="selectedCategories"
+      :counts="facetCounts.category"
+      :hidden-blocker-count="hiddenBlockerCount"
+      :filtered-total="pagination.total"
+      :has-any-filter="hasActiveFilters"
+      @clear-filters="clearAllFilters"
+    />
     <p
       v-if="baselineTotal === undefined && hasActiveFilters"
       class="text-xs text-gray-400"
@@ -553,6 +561,13 @@ import { remediationApi, remediationPath } from '@/api/remediation'
 import { sameFilterValues, sameListQueryState } from '@/lib/listQueryState'
 import { migrateRiskOnlyQuery, OPEN_RISK_MALWARE_QUERY } from '@/lib/openRiskPreset'
 import { barQueryText, barStateFromQuery, BUILTIN_FINDINGS_PRESETS } from '@/lib/searchPresets'
+import CategoryFilterStrip from '@/components/CategoryFilterStrip.vue'
+import {
+  CATEGORY_ORDER,
+  parseCategoryQueryParam,
+  sameCategorySelection,
+  serializeCategoryQueryParam,
+} from '@/lib/categoryFilters'
 
 const route = useRoute()
 const router = useRouter()
@@ -657,6 +672,7 @@ async function runSecretScan() {
 
 const loading = ref(true)
 const activeFilters = ref<Record<string, string>>({ status: 'detected' })
+const selectedCategories = ref<string[]>([])
 const exploitedOnly = computed(() => activeFilters.value.exploited === 'true')
 const searchQuery = ref('')
 // Non-empty while the filter bar holds an OR/parenthesised query (ADR-023
@@ -721,6 +737,9 @@ const filterDefs = computed(() => [
   ...cweFilterDefs(() => facetCounts.value.cwe),
   // ADR-038 §6: server-side comparisons on the rating and the EPSS mirror.
   ...riskFilterDefs(),
+  // ADR-072: primary inbox categories and secondary author tags.
+  { key: 'category', label: 'Category', options: [...CATEGORY_ORDER], multi: true },
+  { key: 'tag', label: 'Tag', options: [], multi: true, freeform: true },
 ])
 
 // The query the server runs: the bar's advanced text plus the hidden
@@ -753,11 +772,40 @@ const sortDirectionOptions = [
   { key: 'desc', label: '↓ Newest' },
 ]
 const filterKeys = ['type', 'severity', 'status', 'acceptance', 'tool', 'file', 'exploited'] as const
-const managedQueryKeys = [...filterKeys, 'search', 'q', 'sort', 'order', 'page'] as const
+const managedQueryKeys = [...filterKeys, 'category', 'search', 'q', 'sort', 'order', 'page'] as const
 const sortKeys = new Set(sortOptions.map((option) => option.key))
 const sortDirectionKeys = new Set(sortDirectionOptions.map((option) => option.key))
 const syncingFromRoute = ref(false)
-const hasActiveFilters = computed(() => Object.values(activeFilters.value).some(Boolean) || searchQuery.value.trim().length > 0 || advancedQuery.value.trim().length > 0)
+const hasActiveFilters = computed(() =>
+  Object.values(activeFilters.value).some(Boolean)
+  || selectedCategories.value.length > 0
+  || searchQuery.value.trim().length > 0
+  || advancedQuery.value.trim().length > 0,
+)
+const hiddenBlockerCount = computed(() => {
+  if (selectedCategories.value.length === 0) return 0
+  const cats = facetCounts.value.category
+  if (!cats) return 0
+  let total = 0
+  let visible = 0
+  for (const [k, n] of Object.entries(cats)) {
+    total += n
+    if (selectedCategories.value.includes(k)) visible += n
+  }
+  const hidden = total - visible
+  if (hidden <= 0) return 0
+  // Prefer open malware count if any malware rows are outside selected categories.
+  if (openMalwareCount.value > 0 && !selectedCategories.value.includes('security')) {
+    return openMalwareCount.value
+  }
+  return hidden
+})
+function clearAllFilters() {
+  activeFilters.value = { status: 'detected' }
+  selectedCategories.value = []
+  searchQuery.value = ''
+  advancedQuery.value = ''
+}
 // Open malware in the snapshot shown, whatever the bar says, counted the way
 // the dashboards count it (OPEN_RISK_MALWARE_QUERY = openMalwareCount): the
 // banner must never show resolved or false-positive malware.
@@ -855,6 +903,10 @@ watch(
         advancedQuery.value = nextState.q
       }
 
+      if (!sameCategorySelection(selectedCategories.value, nextState.categories)) {
+        selectedCategories.value = nextState.categories
+      }
+
       if (pagination.value.page !== nextState.page) {
         pagination.value = { ...pagination.value, page: nextState.page }
       }
@@ -866,7 +918,7 @@ watch(
 )
 
 watch(
-  [activeFilters, searchQuery, advancedQuery, currentSort, currentSortDirection],
+  [activeFilters, selectedCategories, searchQuery, advancedQuery, currentSort, currentSortDirection],
   () => {
     if (syncingFromRoute.value) {
       return
@@ -912,6 +964,7 @@ async function loadVulnerabilities() {
         file: advancedQuery.value ? undefined : activeFilters.value.file || undefined,
         search: advancedQuery.value ? undefined : searchQuery.value || undefined,
         acceptance: advancedQuery.value ? undefined : activeFilters.value.acceptance || undefined,
+        category: selectedCategories.value.length > 0 ? selectedCategories.value : undefined,
         exploited: advancedQuery.value ? undefined : activeFilters.value.exploited === 'true' ? true : activeFilters.value.exploited === 'false' ? false : undefined,
         // An OR/parenthesised bar query runs as the server-side filterquery;
         // the server uses it exclusively when present.
@@ -966,7 +1019,7 @@ async function loadVulnerabilities() {
 }
 
 watch(
-  [provider, slug, repoSlug, () => route.query.ref, () => route.query.snapshot, activeFilters, searchQuery, advancedQuery, exploitedOnly, currentSort, currentSortDirection, () => pagination.value.page],
+  [provider, slug, repoSlug, () => route.query.ref, () => route.query.snapshot, activeFilters, selectedCategories, searchQuery, advancedQuery, exploitedOnly, currentSort, currentSortDirection, () => pagination.value.page],
   () => { void loadVulnerabilities() },
   { immediate: true },
 )
@@ -1035,15 +1088,17 @@ function readQueryState() {
   const search = typeof searchValue === 'string' ? searchValue : ''
   const qValue = route.query.q
   const q = typeof qValue === 'string' ? qValue : ''
+  const categories = parseCategoryQueryParam(route.query.category)
   const pageValue = Number(typeof route.query.page === 'string' ? route.query.page : '1')
   const page = Number.isInteger(pageValue) && pageValue > 0 ? pageValue : 1
 
-  return { filters, search, q, sort, order, page }
+  return { filters, categories, search, q, sort, order, page }
 }
 
 function syncQueryFromState() {
   const nextState = {
     filters: normalizeFilters(activeFilters.value),
+    categories: parseCategoryQueryParam(selectedCategories.value),
     search: searchQuery.value.trim(),
     q: advancedQuery.value,
     sort: currentSort.value,
@@ -1051,7 +1106,11 @@ function syncQueryFromState() {
     page: pagination.value.page,
   }
 
-  if (sameListQueryState(filterKeys, nextState, readQueryState())) {
+  const currentState = readQueryState()
+  if (
+    sameListQueryState(filterKeys, nextState, currentState)
+    && sameCategorySelection(nextState.categories, currentState.categories)
+  ) {
     return
   }
 
@@ -1067,14 +1126,19 @@ function syncQueryFromState() {
   return router.replace({ query: nextQuery })
 }
 
-function buildQueryParams(state: { filters: Record<string, string>; search: string; q: string; sort: string; order: string; page: number }) {
-  const params: Record<string, string> = {}
+function buildQueryParams(state: { filters: Record<string, string>; categories: string[]; search: string; q: string; sort: string; order: string; page: number }) {
+  const params: Record<string, string | string[]> = {}
 
   for (const key of filterKeys) {
     const value = state.filters[key]
     if (value && !(key === 'status' && value === 'detected')) {
       params[key] = value
     }
+  }
+
+  const serializedCategories = serializeCategoryQueryParam(state.categories)
+  if (serializedCategories) {
+    params.category = serializedCategories
   }
 
   if (state.search) {

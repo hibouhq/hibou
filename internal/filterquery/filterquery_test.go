@@ -577,6 +577,8 @@ func TestIsFindingLevelOnly(t *testing.T) {
 		"presence:not-rechecked",
 		"exploited:true severity:critical",
 		"(type:malware OR file:main.go)",
+		"category:security",
+		"tag:performance",
 	}
 	for _, q := range snapshotDependent {
 		node, err := Parse(q)
@@ -586,5 +588,93 @@ func TestIsFindingLevelOnly(t *testing.T) {
 		if IsFindingLevelOnly(node) {
 			t.Errorf("IsFindingLevelOnly(%q) = true, want false", q)
 		}
+	}
+}
+
+func TestCategoryAndTagQualifiers(t *testing.T) {
+	// Single valid category
+	node, err := Parse("category:security")
+	if err != nil {
+		t.Fatalf("Parse category:security: %v", err)
+	}
+	res, err := ToSQL(node, 2)
+	if err != nil {
+		t.Fatalf("ToSQL category:security: %v", err)
+	}
+	if !strings.Contains(res.Where, "finding_category_occurrences") || !strings.Contains(res.Where, "= $2") {
+		t.Fatalf("unexpected category SQL: %s", res.Where)
+	}
+	if !reflect.DeepEqual(res.Params, []interface{}{"security"}) {
+		t.Fatalf("unexpected params: %#v", res.Params)
+	}
+
+	// Multi-value OR semantics
+	node, err = Parse("category:security,reliability severity:high")
+	if err != nil {
+		t.Fatalf("Parse multi category: %v", err)
+	}
+	res, err = ToSQL(node, 2)
+	if err != nil {
+		t.Fatalf("ToSQL multi category: %v", err)
+	}
+	if !strings.Contains(res.Where, "= ANY($2::text[])") || !strings.Contains(res.Where, "AND severity::text = $3") {
+		t.Fatalf("unexpected multi category SQL: %s", res.Where)
+	}
+
+	// Negated category
+	node, err = Parse("-category:other")
+	if err != nil {
+		t.Fatalf("Parse negated category: %v", err)
+	}
+	res, err = ToSQL(node, 1)
+	if err != nil {
+		t.Fatalf("ToSQL negated category: %v", err)
+	}
+	if !strings.HasPrefix(res.Where, "NOT COALESCE((") {
+		t.Fatalf("unexpected negated category SQL: %s", res.Where)
+	}
+
+	// Invalid category values must be rejected (ADR-072).
+	for _, bad := range []string{"category:compliance", "category:policy", "category:bogus", "category:🛡️"} {
+		n, perr := Parse(bad)
+		if perr != nil {
+			continue
+		}
+		if _, serr := ToSQL(n, 1); serr == nil {
+			t.Errorf("expected error for invalid filter %q", bad)
+		}
+	}
+
+	// Secondary tag filter stays independent of category column.
+	node, err = Parse("tag:performance")
+	if err != nil {
+		t.Fatalf("Parse tag:performance: %v", err)
+	}
+	res, err = ToSQL(node, 1)
+	if err != nil {
+		t.Fatalf("ToSQL tag:performance: %v", err)
+	}
+	if !strings.Contains(res.Where, "jsonb_exists_any(fco.tags, $1::text[])") {
+		t.Fatalf("unexpected tag SQL: %s", res.Where)
+	}
+	if strings.Contains(res.Where, "fco.category") {
+		t.Fatalf("tag filter must not touch primary category: %s", res.Where)
+	}
+}
+
+func TestNormalizeCategories(t *testing.T) {
+	got, err := NormalizeCategories([]string{"Security", "reliability,performance", "security"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"security", "reliability", "performance"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if _, err := NormalizeCategories([]string{"security", "unknown"}); err == nil {
+		t.Fatalf("expected error for unknown category")
+	}
+	if _, err := NormalizeCategories([]string{""}); err == nil {
+		t.Fatalf("expected error for empty category")
 	}
 }
