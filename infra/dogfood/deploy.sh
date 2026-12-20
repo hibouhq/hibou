@@ -12,6 +12,11 @@
 #   ./deploy.sh -n                 # dry run: print the helm command only
 #   HIBOU_DOGFOOD_REMEDIATION_VALUES=/path/to/values.yaml ./deploy.sh
 #
+# Env tuning:
+#   HIBOU_CI_ETA_SECONDS=1300      # override CI countdown baseline (seconds)
+#   HIBOU_CI_POLL_SECONDS=15       # CI status poll interval (seconds)
+#   HIBOU_CI_SLOWER_WARN_PCT=20    # warn when CI exceeds baseline by this %
+#
 # A pod of the release that crash-loops or cannot pull its image cancels the
 # upgrade early and prints its logs and events instead of waiting for the
 # helm timeout.
@@ -40,6 +45,7 @@ export KUBECONFIG
 VERSION=""
 WAIT=1
 DRY=0
+SCRIPT_START="$(date +%s)"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -53,6 +59,164 @@ done
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
+
+TTY=0
+[ -t 2 ] && TTY=1
+
+fmt_dur() {
+  local s=$1 sign=""
+  if [ "$s" -lt 0 ]; then
+    sign="-"
+    s=$(( -s ))
+  fi
+  printf '%s%d:%02d' "$sign" $((s / 60)) $((s % 60))
+}
+
+# Status line on stderr: rewrites in place on a TTY, plain lines otherwise.
+status_line() {
+  if [ "$TTY" -eq 1 ]; then
+    printf '\r\033[K%s' "$1" >&2
+  else
+    printf '%s\n' "$1" >&2
+  fi
+}
+
+ci_baseline() { # $1 = current run id (excluded)
+  local row
+  BASE_SECS=""
+  BASE_LABEL=""
+  if [ -n "${HIBOU_CI_ETA_SECONDS:-}" ]; then
+    BASE_SECS="$HIBOU_CI_ETA_SECONDS"
+    BASE_LABEL="HIBOU_CI_ETA_SECONDS"
+    return
+  fi
+  row="$(gh run list -R "$REPO" --workflow CI --event release --status success --limit 5 \
+    --json databaseId,headBranch,createdAt,updatedAt --jq \
+    "[.[] | select(.databaseId != $1)][0] // empty | [((.updatedAt|fromdateiso8601) - (.createdAt|fromdateiso8601) | tostring), .headBranch] | @tsv" \
+    2>/dev/null </dev/null || true)"
+  if [ -n "$row" ]; then
+    IFS=$'\t' read -r BASE_SECS BASE_LABEL <<<"$row"
+    return
+  fi
+  # No successful release on record: fall back to last green main push (no publish steps → underestimates).
+  row="$(gh run list -R "$REPO" --workflow CI --branch main --event push --status success --limit 1 \
+    --json createdAt,updatedAt --jq '.[0] // empty | (.updatedAt|fromdateiso8601) - (.createdAt|fromdateiso8601)' \
+    2>/dev/null </dev/null || true)"
+  if [ -n "$row" ]; then
+    BASE_SECS="$row"
+    BASE_LABEL="last green main push (approx)"
+    return
+  fi
+  BASE_SECS=1500
+  BASE_LABEL="default"
+}
+
+watch_run() {
+  local id="$1"
+  local poll="${HIBOU_CI_POLL_SECONDS:-15}"
+  local warn_pct="${HIBOU_CI_SLOWER_WARN_PCT:-20}"
+  local st="" concl="" created=0 updated=0 total=0 done_n=0 current="-" failed="-"
+  local err_count=0 last_sig="" next_poll=0 now elapsed remaining left_txt
+  local filled empty bar step_txt row dur delta pct dsign psign
+
+  ci_baseline "$id"
+  info "Watching run ${id} — baseline $(fmt_dur "$BASE_SECS") (${BASE_LABEL}) — https://github.com/${REPO}/actions/runs/${id}"
+
+  while :; do
+    now="$(date +%s)"
+    if [ "$now" -ge "$next_poll" ]; then
+      if row="$(gh run view "$id" -R "$REPO" --json status,conclusion,createdAt,updatedAt,jobs --jq '
+        [.jobs[].steps[] | select(.name | startswith("Post ") | not)] as $s
+        | [ .status,
+            (.conclusion // "" | if . == "" then "-" else . end),
+            (.createdAt|fromdateiso8601|floor|tostring),
+            (.updatedAt|fromdateiso8601|floor|tostring),
+            ($s|length|tostring),
+            ([$s[] | select(.status=="completed")] | length | tostring),
+            ([$s[] | select(.status=="in_progress") | .name] | join(", ") | if . == "" then "-" else . end),
+            ([$s[] | select(.conclusion=="failure") | .name] | join(", ") | if . == "" then "-" else . end)
+          ] | @tsv' 2>/dev/null </dev/null)"; then
+        IFS=$'\t' read -r st concl created updated total done_n current failed <<<"$row"
+        err_count=0
+      else
+        err_count=$(( err_count + 1 ))
+        if [ "$err_count" -ge 5 ]; then
+          [ "$TTY" -eq 1 ] && echo >&2
+          die "failed to query CI run ${id} ${err_count} times in a row"
+        fi
+        status_line "gh error (${err_count}/5), retrying in ${poll}s..."
+        sleep "$poll"
+        continue
+      fi
+      next_poll=$(( now + poll ))
+    fi
+
+    if [ "$st" = "completed" ] && [ "$updated" -ge "$created" ]; then
+      elapsed=$(( updated - created ))
+    else
+      elapsed=$(( now - created ))
+    fi
+    [ "$elapsed" -lt 0 ] && elapsed=0
+
+    if [ "$failed" != "-" ]; then
+      [ "$TTY" -eq 1 ] && echo >&2
+      die "CI step failed: ${failed} (after $(fmt_dur "$elapsed")) — nothing will be published. Logs: gh run view ${id} -R ${REPO} --log-failed"
+    fi
+
+    if [ "$st" = "completed" ]; then
+      [ "$TTY" -eq 1 ] && echo >&2
+      if [ "$concl" = "success" ]; then
+        dur=$(( updated - created ))
+        [ "$dur" -lt 0 ] && dur="$elapsed"
+        if [ "$BASE_LABEL" != "default" ] && [ "$BASE_SECS" -gt 0 ]; then
+          delta=$(( dur - BASE_SECS ))
+          pct=$(( delta * 100 / BASE_SECS ))
+          dsign=""; [ "$delta" -ge 0 ] && dsign="+"
+          psign=""; [ "$pct" -ge 0 ] && psign="+"
+          info "CI passed in $(fmt_dur "$dur") (${dsign}$(fmt_dur "$delta"), ${psign}${pct}% vs ${BASE_LABEL} $(fmt_dur "$BASE_SECS"))"
+          if [ "$pct" -ge "$warn_pct" ]; then
+            echo "warn: release CI is ${pct}% slower than ${BASE_LABEL}" >&2
+          fi
+        else
+          info "CI passed in $(fmt_dur "$dur")"
+        fi
+        return 0
+      fi
+      die "release CI finished with '${concl}' (after $(fmt_dur "$elapsed")) — nothing was published, see: gh run view ${id} -R ${REPO} --log-failed"
+    fi
+
+    local sig="${done_n}/${total}|${current}"
+    if [ "$TTY" -eq 1 ] || [ "$sig" != "$last_sig" ]; then
+      filled=0
+      if [ "$total" -gt 0 ]; then
+        filled=$(( done_n * 20 / total ))
+        [ "$filled" -gt 20 ] && filled=20
+      fi
+      empty=$(( 20 - filled ))
+      bar="$(printf '%*s' "$filled" '' | tr ' ' '#')$(printf '%*s' "$empty" '' | tr ' ' '.')"
+
+      remaining=$(( BASE_SECS - elapsed ))
+      if [ "$remaining" -ge 0 ]; then
+        left_txt="~$(fmt_dur "$remaining") left"
+      else
+        left_txt="+$(fmt_dur "$((-remaining))") over baseline"
+      fi
+
+      step_txt="$current"
+      if [ "$TTY" -eq 1 ] && [ "${#step_txt}" -gt 60 ]; then
+        step_txt="${step_txt:0:57}..."
+      fi
+      status_line "[${bar}] ${done_n}/${total} steps · $(fmt_dur "$elapsed") elapsed · ${left_txt} · ${step_txt}"
+      last_sig="$sig"
+    fi
+
+    if [ "$TTY" -eq 1 ]; then
+      sleep 1
+    else
+      sleep "$poll"
+    fi
+  done
+}
 
 command -v gh >/dev/null || die "gh not found"
 command -v helm >/dev/null || die "helm not found"
@@ -99,9 +263,7 @@ if [ "$WAIT" -eq 1 ]; then
   done
   [ -n "$RUN_ID" ] || die "no release run found for $TAG (was the release published?)"
 
-  info "Watching run $RUN_ID"
-  gh run watch "$RUN_ID" -R "$REPO" --exit-status \
-    || die "release CI failed — nothing was published, see: gh run view $RUN_ID -R $REPO --log-failed"
+  watch_run "$RUN_ID"
 
   # CI green is not the same as the registry serving the new tag.
   info "Waiting for chart ${VERSION} in GHCR (up to 5m)"
@@ -112,13 +274,14 @@ if [ "$WAIT" -eq 1 ]; then
       break
     fi
     if [ "$i" -eq 30 ]; then
+      [ "$TTY" -eq 1 ] && echo >&2
       echo "helm: ${CHART_ERR}" >&2
       die "chart ${VERSION} never appeared (if unauthorized: helm registry login ghcr.io)"
     fi
-    printf '.' >&2
+    status_line "Waiting for chart ${VERSION} in GHCR — attempt ${i}/30, ~$(fmt_dur $(( (30 - i) * 10 ))) left"
     sleep 10
   done
-  echo >&2
+  [ "$TTY" -eq 1 ] && echo >&2
 fi
 
 kubectl version --request-timeout=5s >/dev/null 2>&1 \
@@ -211,6 +374,7 @@ explain_failure() {
 }
 
 info "Deploying ${VERSION}"
+info "helm upgrade (waits up to 6m for rollout)"
 DEPLOY_START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 helm "${HELM_ARGS[@]}" &
 HELM_PID=$!
@@ -316,4 +480,4 @@ else
   info "Skipping release deployment recording for preview ${VERSION}"
 fi
 
-info "Done: ${VERSION}"
+info "Done: ${VERSION} (total $(fmt_dur $(( $(date +%s) - SCRIPT_START ))))"
