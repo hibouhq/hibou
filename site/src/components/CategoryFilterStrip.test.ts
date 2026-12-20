@@ -39,7 +39,6 @@ function loadComponent() {
 }
 
 import * as vueRuntime from 'vue'
-const { computed, ref } = vueRuntime
 
 describe('categoryFilters URL & chip helpers', () => {
   it('round-trips repeated category query params and ignores unknown legacy tokens', () => {

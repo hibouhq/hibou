@@ -1670,6 +1670,25 @@ type FindingAssertion struct {
 	UpdatedAt             time.Time      `json:"updated_at"`
 }
 
+type FindingCategoryOccurrence struct {
+	ID                     int64           `json:"id"`
+	OrgID                  string          `json:"org_id"`
+	RepoID                 string          `json:"repo_id"`
+	FindingType            string          `json:"finding_type"`
+	Fingerprint            string          `json:"fingerprint"`
+	SnapshotID             string          `json:"snapshot_id"`
+	Category               string          `json:"category"`
+	Tags                   json.RawMessage `json:"tags"`
+	MappingRevision        int64           `json:"mapping_revision"`
+	EvaluatedAtRevision    int64           `json:"evaluated_at_revision"`
+	RuleID                 string          `json:"rule_id"`
+	Producer               string          `json:"producer"`
+	PackDigest             string          `json:"pack_digest"`
+	ProducerVerified       bool            `json:"producer_verified"`
+	ClaimedSarifProperties json.RawMessage `json:"claimed_sarif_properties"`
+	CreatedAt              time.Time       `json:"created_at"`
+}
+
 type FindingCwe struct {
 	VulnerabilityID uuid.UUID `json:"vulnerability_id"`
 	CweID           int32     `json:"cwe_id"`
@@ -2664,6 +2683,74 @@ type Repository struct {
 	SastWorkerResumedAt    sql.NullTime  `json:"sast_worker_resumed_at"`
 }
 
+type RulepackBlobHold struct {
+	OrgID      string    `json:"org_id"`
+	BlobDigest string    `json:"blob_digest"`
+	InFlight   bool      `json:"in_flight"`
+	AuditHold  bool      `json:"audit_hold"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type RulepackEngine struct {
+	Digest    string    `json:"digest"`
+	Version   string    `json:"version"`
+	Revoked   bool      `json:"revoked"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type RulepackRelease struct {
+	OrgID              string          `json:"org_id"`
+	Namespace          string          `json:"namespace"`
+	Name               string          `json:"name"`
+	Version            string          `json:"version"`
+	ManifestDigest     string          `json:"manifest_digest"`
+	Publisher          string          `json:"publisher"`
+	Origin             string          `json:"origin"`
+	RuntimeDigest      string          `json:"runtime_digest"`
+	RuntimeSize        int64           `json:"runtime_size"`
+	TestsDigest        string          `json:"tests_digest"`
+	TestsSize          int64           `json:"tests_size"`
+	License            string          `json:"license"`
+	MinEngine          string          `json:"min_engine"`
+	SignedManifestJson json.RawMessage `json:"signed_manifest_json"`
+	CreatedAt          time.Time       `json:"created_at"`
+}
+
+type RulepackStackBinding struct {
+	OrgID        string          `json:"org_id"`
+	StackID      string          `json:"stack_id"`
+	Revision     int64           `json:"revision"`
+	ActiveDigest string          `json:"active_digest"`
+	PriorDigest  string          `json:"prior_digest"`
+	RuleIds      json.RawMessage `json:"rule_ids"`
+	PriorRuleIds json.RawMessage `json:"prior_rule_ids"`
+	CanaryOnly   bool            `json:"canary_only"`
+	UpdatedAt    time.Time       `json:"updated_at"`
+}
+
+type RulepackTrustPolicy struct {
+	OrgID             string          `json:"org_id"`
+	AllowedRegistries json.RawMessage `json:"allowed_registries"`
+	NamespaceOwners   json.RawMessage `json:"namespace_owners"`
+	TrustedKeysHex    json.RawMessage `json:"trusted_keys_hex"`
+	RevokedKeyIds     json.RawMessage `json:"revoked_key_ids"`
+	MinSnapshotEpoch  int64           `json:"min_snapshot_epoch"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+}
+
+type RulepackVerification struct {
+	OrgID           string    `json:"org_id"`
+	ManifestDigest  string    `json:"manifest_digest"`
+	EngineDigest    string    `json:"engine_digest"`
+	SuiteDigest     string    `json:"suite_digest"`
+	PolicyRevision  int64     `json:"policy_revision"`
+	Status          string    `json:"status"`
+	AssertionsTotal int32     `json:"assertions_total"`
+	AssertionsPass  int32     `json:"assertions_pass"`
+	Diagnostics     string    `json:"diagnostics"`
+	CompletedAt     time.Time `json:"completed_at"`
+}
+
 type Scan struct {
 	ID                 uuid.UUID     `json:"id"`
 	SnapshotID         uuid.UUID     `json:"snapshot_id"`
@@ -2688,6 +2775,16 @@ type ScanCoverage struct {
 	LastRunAt   sql.NullTime `json:"last_run_at"`
 	LastCommit  string       `json:"last_commit"`
 	ComputedAt  time.Time    `json:"computed_at"`
+}
+
+type ScanDispatchCoordination struct {
+	RepoID         string    `json:"repo_id"`
+	CommitSha      string    `json:"commit_sha"`
+	PolicyRevision int64     `json:"policy_revision"`
+	StackDigest    string    `json:"stack_digest"`
+	Source         string    `json:"source"`
+	Status         string    `json:"status"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type ScanPlan struct {

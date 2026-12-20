@@ -131,26 +131,26 @@ type Server struct {
 	// categoryFacetDisabled enables instant ADR-072 live rollback by hiding the
 	// category UI/API facet while preserving classifications and gate decisions.
 	categoryFacetDisabled atomic.Bool
-	instanceAdmins     instanceAdminState
-	forgeIPAllowlists  map[string]*forgeIPAllowlist
-	forgeLimiters      map[string]*ipRateLimiter
-	webhookHandlers    map[string][]forgeEventHandler
-	artifactWorkerID   string
-	enabledLoops       []string
-	lifecycleCtx       context.Context
-	shutdownCancel     context.CancelFunc
-	advisoryScanCtx    context.Context
-	advisoryScanCancel context.CancelFunc
-	startedAt          time.Time
-	router             chi.Router
-	http               *http.Server
-	draining           atomic.Bool
-	artifactStateMu    sync.Mutex
-	artifactIdleCh     chan struct{}
-	artifactInFlight   map[uuid.UUID]struct{}
-	activeArtifacts    int
-	advisoryScanActive atomic.Bool
-	advisoryScanTasks  sync.WaitGroup
+	instanceAdmins        instanceAdminState
+	forgeIPAllowlists     map[string]*forgeIPAllowlist
+	forgeLimiters         map[string]*ipRateLimiter
+	webhookHandlers       map[string][]forgeEventHandler
+	artifactWorkerID      string
+	enabledLoops          []string
+	lifecycleCtx          context.Context
+	shutdownCancel        context.CancelFunc
+	advisoryScanCtx       context.Context
+	advisoryScanCancel    context.CancelFunc
+	startedAt             time.Time
+	router                chi.Router
+	http                  *http.Server
+	draining              atomic.Bool
+	artifactStateMu       sync.Mutex
+	artifactIdleCh        chan struct{}
+	artifactInFlight      map[uuid.UUID]struct{}
+	activeArtifacts       int
+	advisoryScanActive    atomic.Bool
+	advisoryScanTasks     sync.WaitGroup
 	// limits is cfg.Limits with defaults filled in (http_hardening.go).
 	limits       config.LimitsConfig
 	rateLimiters rateLimiters

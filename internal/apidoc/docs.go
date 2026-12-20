@@ -20035,6 +20035,17 @@ const docTemplate = `{
                 }
             }
         },
+        "store.CoverageBoundary": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                }
+            }
+        },
         "store.CoverageException": {
             "type": "object",
             "properties": {
@@ -20662,6 +20673,26 @@ const docTemplate = `{
                 }
             }
         },
+        "store.ProducerCoverageMetadata": {
+            "type": "object",
+            "properties": {
+                "boundaries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/store.CoverageBoundary"
+                    }
+                },
+                "excluded_paths": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "global_gap": {
+                    "type": "boolean"
+                }
+            }
+        },
         "store.ProducerPolicy": {
             "type": "object",
             "properties": {
@@ -20690,6 +20721,9 @@ const docTemplate = `{
                 },
                 "config_digest": {
                     "type": "string"
+                },
+                "coverage_metadata": {
+                    "$ref": "#/definitions/store.ProducerCoverageMetadata"
                 },
                 "created_at": {
                     "type": "string"
@@ -21465,6 +21499,16 @@ const docTemplate = `{
                 "author_email": {
                     "type": "string"
                 },
+                "category": {
+                    "description": "ResolutionReason is set on a delta's resolved findings only (not\nstored): fixed, file_removed, no_longer_reported, producer_changed.\nCategory and CategoryTags are ADR-072 primary inbox classification and\nsecondary author tags attached per page (never columns on vulnerabilities).",
+                    "type": "string"
+                },
+                "category_tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "commit_sha": {
                     "type": "string"
                 },
@@ -21638,7 +21682,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "resolution_reason": {
-                    "description": "ResolutionReason is set on a delta's resolved findings only (not\nstored): fixed, file_removed, no_longer_reported, producer_changed.\nOnly the first two are fixes a PR can claim (ADR-034 §6).",
+                    "description": "Only the first two are fixes a PR can claim (ADR-034 §6).",
                     "type": "string"
                 },
                 "resolved_at": {

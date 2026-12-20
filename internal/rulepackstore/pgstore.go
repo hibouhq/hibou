@@ -46,7 +46,7 @@ func NormalizeHexDigest(raw string) (string, error) {
 	}
 	for i := 0; i < len(clean); i++ {
 		c := clean[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return "", fmt.Errorf("%w: invalid character in sha256 digest", ErrDigestMismatch)
 		}
 	}

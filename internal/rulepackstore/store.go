@@ -19,12 +19,12 @@ const (
 )
 
 var (
-	ErrUnauthorized       = errors.New("rulepackstore: capability denied")
-	ErrCrossTenantDenied  = errors.New("rulepackstore: cross-tenant access denied")
-	ErrArtifactTooLarge   = errors.New("rulepackstore: artifact exceeded bounded limit")
-	ErrDigestMismatch     = errors.New("rulepackstore: artifact digest mismatch")
-	ErrVerificationFailed = errors.New("rulepackstore: verification missing or incomplete")
-	ErrCASConflict        = errors.New("rulepackstore: binding compare-and-swap conflict")
+	ErrUnauthorized         = errors.New("rulepackstore: capability denied")
+	ErrCrossTenantDenied    = errors.New("rulepackstore: cross-tenant access denied")
+	ErrArtifactTooLarge     = errors.New("rulepackstore: artifact exceeded bounded limit")
+	ErrDigestMismatch       = errors.New("rulepackstore: artifact digest mismatch")
+	ErrVerificationFailed   = errors.New("rulepackstore: verification missing or incomplete")
+	ErrCASConflict          = errors.New("rulepackstore: binding compare-and-swap conflict")
 	ErrUpstreamForbidden    = errors.New("rulepackstore: upstream access forbidden")
 	ErrEngineIncompatible   = errors.New("rulepackstore: engine unavailable, revoked, or incompatible")
 	ErrTrustPolicyViolation = errors.New("rulepackstore: trust policy verification failed")

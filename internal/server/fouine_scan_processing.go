@@ -486,7 +486,7 @@ func (s *Server) ingestFouineSARIF(ctx context.Context, repo *store.Repository, 
 		return "", "", fmt.Errorf("parse fouine sarif: %w", err)
 	}
 	if len(doc.Runs) != 1 || !strings.EqualFold(strings.TrimSpace(doc.Runs[0].Tool.Driver.Name), "fouine") {
-		return "", "", fmt.Errorf("expected exactly one Fouine SARIF run")
+		return "", "", errors.New("expected exactly one Fouine SARIF run")
 	}
 	parsedFindings, err := sarif.ExtractFindings(doc, repo.ID.String())
 	if err != nil {

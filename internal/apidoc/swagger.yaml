@@ -4693,6 +4693,13 @@ definitions:
       status:
         type: string
     type: object
+  store.CoverageBoundary:
+    properties:
+      id:
+        type: string
+      path:
+        type: string
+    type: object
   store.CoverageException:
     properties:
       created_at:
@@ -5114,6 +5121,19 @@ definitions:
       updated_at:
         type: string
     type: object
+  store.ProducerCoverageMetadata:
+    properties:
+      boundaries:
+        items:
+          $ref: '#/definitions/store.CoverageBoundary'
+        type: array
+      excluded_paths:
+        items:
+          type: string
+        type: array
+      global_gap:
+        type: boolean
+    type: object
   store.ProducerPolicy:
     properties:
       policy:
@@ -5133,6 +5153,8 @@ definitions:
         type: string
       config_digest:
         type: string
+      coverage_metadata:
+        $ref: '#/definitions/store.ProducerCoverageMetadata'
       created_at:
         type: string
       detail:
@@ -5658,6 +5680,17 @@ definitions:
         type: string
       author_email:
         type: string
+      category:
+        description: |-
+          ResolutionReason is set on a delta's resolved findings only (not
+          stored): fixed, file_removed, no_longer_reported, producer_changed.
+          Category and CategoryTags are ADR-072 primary inbox classification and
+          secondary author tags attached per page (never columns on vulnerabilities).
+        type: string
+      category_tags:
+        items:
+          type: string
+        type: array
       commit_sha:
         type: string
       component_id:
@@ -5791,10 +5824,7 @@ definitions:
       remediation_link:
         type: string
       resolution_reason:
-        description: |-
-          ResolutionReason is set on a delta's resolved findings only (not
-          stored): fixed, file_removed, no_longer_reported, producer_changed.
-          Only the first two are fixes a PR can claim (ADR-034 §6).
+        description: Only the first two are fixes a PR can claim (ADR-034 §6).
         type: string
       resolved_at:
         type: string

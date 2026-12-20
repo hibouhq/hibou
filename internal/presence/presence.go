@@ -844,7 +844,8 @@ func tokenizeGlob(pattern string) []globToken {
 	runes := []rune(pattern)
 	tokens := make([]globToken, 0, len(runes))
 	for i := 0; i < len(runes); {
-		if runes[i] == '*' && i+1 < len(runes) && runes[i+1] == '*' {
+		switch {
+		case runes[i] == '*' && i+1 < len(runes) && runes[i+1] == '*':
 			if i+2 < len(runes) && runes[i+2] == '/' {
 				tokens = append(tokens, globToken{kind: globStarStarSlash})
 				i += 3
@@ -852,13 +853,13 @@ func tokenizeGlob(pattern string) []globToken {
 				tokens = append(tokens, globToken{kind: globStarStar})
 				i += 2
 			}
-		} else if runes[i] == '*' {
+		case runes[i] == '*':
 			tokens = append(tokens, globToken{kind: globStar})
 			i++
-		} else if runes[i] == '?' {
+		case runes[i] == '?':
 			tokens = append(tokens, globToken{kind: globQuestion})
 			i++
-		} else {
+		default:
 			tokens = append(tokens, globToken{kind: globChar, ch: runes[i]})
 			i++
 		}

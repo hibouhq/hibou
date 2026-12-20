@@ -174,14 +174,14 @@ func TestFouineNarrowerScopeWinsAcrossUploaderConfigAndSARIF(t *testing.T) {
 	fileFinding := func(fp, p string) store.Vulnerability {
 		path := p
 		return store.Vulnerability{
-			ID:           uuid.New(),
-			ScannerName:  "fouine",
-			Fingerprint:  fp,
-			Type:         "sast",
-			FilePath:     &path,
-			Presence:     store.PresenceReported,
-			Status:       "detected",
-			Metadata:     []byte(fmt.Sprintf(`{"fouine_dependencies":{"scope":"file","files":[%q]}}`, p)),
+			ID:          uuid.New(),
+			ScannerName: "fouine",
+			Fingerprint: fp,
+			Type:        "sast",
+			FilePath:    &path,
+			Presence:    store.PresenceReported,
+			Status:      "detected",
+			Metadata:    []byte(fmt.Sprintf(`{"fouine_dependencies":{"scope":"file","files":[%q]}}`, p)),
 		}
 	}
 	prev := presence.Snapshot{

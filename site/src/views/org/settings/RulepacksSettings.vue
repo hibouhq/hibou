@@ -19,9 +19,15 @@
       {{ statusMessage }}
     </div>
 
-    <section aria-labelledby="stacks-heading" class="space-y-2">
+    <section
+      aria-labelledby="stacks-heading"
+      class="space-y-2"
+    >
       <div class="flex items-center justify-between">
-        <h3 id="stacks-heading" class="text-sm font-medium text-gray-100">
+        <h3
+          id="stacks-heading"
+          class="text-sm font-medium text-gray-100"
+        >
           Active stack bindings
         </h3>
         <button
@@ -34,31 +40,71 @@
         </button>
       </div>
 
-      <p v-if="loading" class="text-sm text-gray-500">
+      <p
+        v-if="loading"
+        class="text-sm text-gray-500"
+      >
         Loading rulepack state…
       </p>
-      <p v-else-if="stacks.length === 0" class="text-sm text-gray-500">
+      <p
+        v-else-if="stacks.length === 0"
+        class="text-sm text-gray-500"
+      >
         No tenant stack bindings configured yet. Workers use the default instance rulepack.
       </p>
-      <div v-else class="overflow-x-auto rounded-lg border border-surface-border">
+      <div
+        v-else
+        class="overflow-x-auto rounded-lg border border-surface-border"
+      >
         <table class="min-w-full divide-y divide-surface-border-subtle text-sm">
           <caption class="sr-only">
             Active rulepack stack bindings
           </caption>
           <thead class="bg-surface-overlay/60 text-left text-xs uppercase tracking-wide text-gray-500">
             <tr>
-              <th scope="col" class="px-3 py-2">Stack</th>
-              <th scope="col" class="px-3 py-2">Revision</th>
-              <th scope="col" class="px-3 py-2">Active digest</th>
-              <th scope="col" class="px-3 py-2">Rules</th>
-              <th scope="col" class="px-3 py-2">Actions</th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Stack
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Revision
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Active digest
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Rules
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Actions
+              </th>
             </tr>
           </thead>
           <tbody class="divide-y divide-surface-border-subtle">
-            <tr v-for="stack in stacks" :key="stack.StackID">
+            <tr
+              v-for="stack in stacks"
+              :key="stack.StackID"
+            >
               <td class="px-3 py-2 font-mono text-xs text-gray-200">
                 {{ stack.StackID }}
-                <span v-if="stack.CanaryOnly" class="ml-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">canary</span>
+                <span
+                  v-if="stack.CanaryOnly"
+                  class="ml-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"
+                >canary</span>
               </td>
               <td class="px-3 py-2 text-xs text-gray-400">
                 v{{ stack.Revision }}
@@ -80,7 +126,10 @@
                 >
                   Rollback
                 </button>
-                <span v-else class="text-gray-600">—</span>
+                <span
+                  v-else
+                  class="text-gray-600"
+                >—</span>
               </td>
             </tr>
           </tbody>
@@ -88,15 +137,31 @@
       </div>
     </section>
 
-    <section aria-labelledby="engines-heading" class="space-y-2">
-      <h3 id="engines-heading" class="text-sm font-medium text-gray-100">
+    <section
+      aria-labelledby="engines-heading"
+      class="space-y-2"
+    >
+      <h3
+        id="engines-heading"
+        class="text-sm font-medium text-gray-100"
+      >
         Registered engines
       </h3>
-      <p v-if="engines.length === 0" class="text-sm text-gray-500">
+      <p
+        v-if="engines.length === 0"
+        class="text-sm text-gray-500"
+      >
         No engines registered yet.
       </p>
-      <ul v-else class="divide-y divide-surface-border-subtle rounded-lg border border-surface-border">
-        <li v-for="eng in engines" :key="eng.Digest" class="flex items-center justify-between px-3 py-2 text-xs">
+      <ul
+        v-else
+        class="divide-y divide-surface-border-subtle rounded-lg border border-surface-border"
+      >
+        <li
+          v-for="eng in engines"
+          :key="eng.Digest"
+          class="flex items-center justify-between px-3 py-2 text-xs"
+        >
           <span class="font-mono text-gray-200">{{ eng.Version || 'engine' }} · {{ eng.Digest.slice(0, 12) }}</span>
           <span
             class="rounded-full px-2 py-0.5"
@@ -108,29 +173,69 @@
       </ul>
     </section>
 
-    <section aria-labelledby="releases-heading" class="space-y-2">
-      <h3 id="releases-heading" class="text-sm font-medium text-gray-100">
+    <section
+      aria-labelledby="releases-heading"
+      class="space-y-2"
+    >
+      <h3
+        id="releases-heading"
+        class="text-sm font-medium text-gray-100"
+      >
         Quarantined &amp; published releases
       </h3>
-      <p v-if="releases.length === 0" class="text-sm text-gray-500">
+      <p
+        v-if="releases.length === 0"
+        class="text-sm text-gray-500"
+      >
         No tenant rulepack releases uploaded.
       </p>
-      <div v-else class="overflow-x-auto rounded-lg border border-surface-border">
+      <div
+        v-else
+        class="overflow-x-auto rounded-lg border border-surface-border"
+      >
         <table class="min-w-full divide-y divide-surface-border-subtle text-sm">
           <caption class="sr-only">
             Tenant rulepack releases
           </caption>
           <thead class="bg-surface-overlay/60 text-left text-xs uppercase tracking-wide text-gray-500">
             <tr>
-              <th scope="col" class="px-3 py-2">Pack</th>
-              <th scope="col" class="px-3 py-2">Version</th>
-              <th scope="col" class="px-3 py-2">Manifest</th>
-              <th scope="col" class="px-3 py-2">Tests</th>
-              <th scope="col" class="px-3 py-2">Verify</th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Pack
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Version
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Manifest
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Tests
+              </th>
+              <th
+                scope="col"
+                class="px-3 py-2"
+              >
+                Verify
+              </th>
             </tr>
           </thead>
           <tbody class="divide-y divide-surface-border-subtle">
-            <tr v-for="rel in releases" :key="`${rel.Key.Namespace}/${rel.Key.Name}@${rel.Key.Version}`">
+            <tr
+              v-for="rel in releases"
+              :key="`${rel.Key.Namespace}/${rel.Key.Name}@${rel.Key.Version}`"
+            >
               <td class="px-3 py-2 font-mono text-xs text-gray-200">
                 {{ rel.Key.Namespace }}/{{ rel.Key.Name }}
               </td>
@@ -154,7 +259,10 @@
                 >
                   Run verification
                 </button>
-                <span v-else class="text-gray-600">—</span>
+                <span
+                  v-else
+                  class="text-gray-600"
+                >—</span>
               </td>
             </tr>
           </tbody>
@@ -162,14 +270,23 @@
       </div>
     </section>
 
-    <section aria-labelledby="trust-heading" class="space-y-2">
-      <h3 id="trust-heading" class="text-sm font-medium text-gray-100">
+    <section
+      aria-labelledby="trust-heading"
+      class="space-y-2"
+    >
+      <h3
+        id="trust-heading"
+        class="text-sm font-medium text-gray-100"
+      >
         Trust policy
       </h3>
       <p class="text-xs text-gray-400">
         {{ trustConfigured ? 'Active trust policy enforces signed manifests, allowed registries, and namespace ownership.' : 'No tenant trust policy configured yet.' }}
       </p>
-      <p v-if="trustRegistries.length" class="text-xs text-gray-300">
+      <p
+        v-if="trustRegistries.length"
+        class="text-xs text-gray-300"
+      >
         Allowed registries: <span class="font-mono">{{ trustRegistries.join(', ') }}</span>
       </p>
     </section>
