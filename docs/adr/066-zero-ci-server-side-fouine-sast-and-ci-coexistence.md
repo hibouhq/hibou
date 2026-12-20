@@ -321,6 +321,47 @@ on default/protected branches, even repositories with **zero CI files**:
 
 ---
 
+## Fouine Release Selection
+
+Hibou embeds no Fouine binary and maintains no separate OCI installer image.
+Instead, `internal/fouinerelease` downloads the selected stable Fouine release
+(`X.Y.Z`, defaulting to `0.5.0`) directly from
+`https://github.com/hibouhq/fouine/releases/download/v<version>/` before the
+server accepts requests or claims scan jobs. Repository and scan configuration
+cannot select the version or source.
+
+Before storing or executing any asset, Hibou verifies `SHA256SUMS` against
+`SHA256SUMS.sigstore.json` using the embedded Sigstore Public Good trusted
+root (`sigstore-trusted-root.json`) and an exact GitHub OIDC identity bound to
+`hibouhq/fouine/.github/workflows/release.yml@refs/tags/v<version>` on a
+`github-hosted` runner (with transparency log, SCT, and observer timestamp
+checks). Every release file (notices, `.rpack`, and platform binaries) is
+SHA-256 verified while streaming into a private temporary file, installed
+atomically (`0500` for binaries, `0400` for rules and notices), and re-verified
+on open. Cached manifests and signatures are re-verified on every startup,
+including in offline mode.
+
+Server-side scans and the `/api/v1/bin/fouine/{os}/{arch}` download route use
+the same verified release snapshot within each pod. Platform binaries for
+connected clients are fetched on demand with `singleflight` deduplication so a
+disconnected client does not cancel a shared cold download. Connected IDE
+(`hibou lsp`) and CLI (`hibou diff`) clients fetch Fouine exclusively from the
+Hibou server via `internal/fouineclient`, verifying the SHA-256 reported by
+`/api/v1/bin/version` and caching under
+`<UserCacheDir>/hibou/bin/fouine/<sha256>/` without falling back to GitHub.
+
+Helm exposes `hibou.fouine.{version,offline,existingClaim}` with a `1Gi`
+`emptyDir` default (or an operator-provided PVC for offline/shared caches) and
+a `startupProbe` covering cold-start downloads. Changing `hibou.fouine.version`
+upgrades or rolls back independently of Hibou; clearing it restores the
+default. Explicit local paths (`HIBOU_FOUINE_SCAN_BINARY_PATH` and
+`HIBOU_FOUINE_SCAN_RULE_PACK_PATH`) remain available for scans only and cannot
+be combined with `HIBOU_FOUINE_SCAN_VERSION`. See the
+[deployment guide](../DEPLOYMENT.md#upgrade-fouine-independently) for the
+operator workflow.
+
+---
+
 ## Phased Implementation Roadmap
 
 1. **Phase 1 — Worker Loop, `internal/gitmirror` & Queue (`hibou`):**

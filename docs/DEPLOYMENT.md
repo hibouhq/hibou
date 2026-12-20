@@ -802,6 +802,104 @@ Supported chart combinations:
 
 Probe defaults are split intentionally: liveness stays on `/api/v1/health`, while readiness uses `/api/v1/ready` so pods stop receiving traffic when PostgreSQL is unavailable without being killed for a transient dependency outage.
 
+#### Enable Fouine on Helm
+
+Hibou downloads and verifies Fouine natively at startup (`internal/fouinerelease`)
+instead of bundling it in the Hibou image or using a separate installer image.
+Enable the scan feature with `hibou.fouineScan.enabled: true`. For a combined
+server and scan worker, use the following values. With a dedicated worker,
+enable `hibou.worker.background.fouineScan` instead of
+`hibou.background.fouineScan`.
+
+```yaml
+hibou:
+  fouineScan:
+    enabled: true
+  background:
+    fouineScan: true
+```
+
+When `hibou.fouineScan.enabled` is `true` (or `hibou.fouine.version` is set
+explicitly to serve IDE/CI clients without running server-side scans), the
+chart mounts a `1Gi` `emptyDir` cache at `/var/cache/hibou/fouine` (or the PVC
+named in `hibou.fouine.existingClaim`) and adds a `startupProbe` on
+`/api/v1/health` (`periodSeconds: 5`, `failureThreshold: 61`).
+
+Before serving traffic or claiming scan jobs, Hibou downloads `SHA256SUMS`,
+`SHA256SUMS.sigstore.json`, license notices (`LICENSE`, `RULES_LICENSE`,
+`THIRD_PARTY_NOTICES.md`), the matching `.rpack`, and its native platform
+binary from `https://github.com/hibouhq/fouine/releases/download/v<version>/`.
+It verifies the Sigstore bundle against the embedded Sigstore Public Good
+trusted root and the exact
+`https://github.com/hibouhq/fouine/.github/workflows/release.yml@refs/tags/v<version>`
+GitHub-hosted workflow identity, verifies every asset's SHA-256 while
+streaming, and stores files atomically (`0500` for binaries, `0400` for rules
+and notices). Outbound TCP 443 to GitHub release asset hosts is required on a
+cold cache.
+
+Connected IDE (`hibou lsp`) and CLI (`hibou diff`) clients fetch Fouine from
+the Hibou server (`/api/v1/bin/version` and
+`/api/v1/bin/fouine/{os}/{arch}`), verify the platform SHA-256, and cache it
+under `<UserCacheDir>/hibou/bin/fouine/<sha256>/`. Clients never fall back to
+GitHub directly.
+
+#### Upgrade Fouine independently
+
+Set `hibou.fouine.version` to a stable Fouine version without a leading `v`
+(for example `"0.5.1"`). The chart defaults the Hibou image tag to its app
+version; to keep the current Hibou image, pass `HIBOU_IMAGE_TAG` and
+`CHART_VERSION` explicitly.
+
+```bash
+helm upgrade hibou oci://ghcr.io/hibouhq/charts/hibou -n hibou \
+  --version "${CHART_VERSION:?}" -f values.yaml \
+  --set-string "hibou.fouine.version=0.5.1" \
+  --set-string "hibou.image.tag=${HIBOU_IMAGE_TAG:?}" --wait --timeout 6m
+```
+
+To roll back, set `hibou.fouine.version` to the previous verified version. To
+return to Hibou's compiled default (`0.5.0`), clear the override with
+`--set-string hibou.fouine.version=`. During a rolling upgrade, metadata and
+binary downloads can briefly reach pods running different versions; retry
+checksum mismatches after the rollout completes.
+
+#### Offline and air-gapped deployments
+
+Pre-populate `<cacheDir>/v<version>/` with the signed `SHA256SUMS`,
+`SHA256SUMS.sigstore.json`, `LICENSE`, `RULES_LICENSE`,
+`THIRD_PARTY_NOTICES.md`, `fouine-rules-v<version>.rpack`, and the required
+platform binaries (the server's own binary plus any client platforms you want
+to serve). On Helm, mount that cache via a PVC and disable outbound fetches:
+
+```yaml
+hibou:
+  fouine:
+    version: "0.5.0"
+    offline: true
+    existingClaim: fouine-cache-pvc
+```
+
+Even in offline mode, Hibou still verifies the cached Sigstore signature and
+every asset's SHA-256 before serving traffic or binaries.
+
+#### Use Fouine without Helm
+
+Standalone deployments download and cache Fouine automatically under
+`<UserCacheDir>/hibou/fouine` when `HIBOU_FOUINE_SCAN_ENABLED=true` or
+`HIBOU_FOUINE_SCAN_VERSION` is set. Configure it with:
+
+- `HIBOU_FOUINE_SCAN_VERSION` — stable version without leading `v` (blank uses Hibou's default `0.5.0`).
+- `HIBOU_FOUINE_SCAN_CACHE_DIR` — absolute path for the release cache.
+- `HIBOU_FOUINE_SCAN_OFFLINE` — `true` to verify and use only pre-populated cache files.
+
+Alternatively, an operator may opt into explicit local paths via
+`HIBOU_FOUINE_SCAN_BINARY_PATH` and `HIBOU_FOUINE_SCAN_RULE_PACK_PATH` (both
+must be absolute regular files, and cannot be combined with
+`HIBOU_FOUINE_SCAN_VERSION`). Local paths are used for server-side scans only;
+the client binary download routes require a verified release. See
+[ADR-066](adr/066-zero-ci-server-side-fouine-sast-and-ci-coexistence.md#fouine-release-selection)
+for the verification model.
+
 ### Artifact storage options
 
 Artifact bytes are never stored in PostgreSQL. PostgreSQL keeps control-plane state, coordination, and metadata only. Raw uploaded bytes live in one of three operator-selectable stores; see [ADR-015](adr/015-stateless-processing-and-worker-scaling.md) for the architecture rationale.

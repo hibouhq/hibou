@@ -383,6 +383,12 @@ func (s *Server) executeFouineScanJob(ctx context.Context, job *store.FouineScan
 	}
 	noRepoRules := tenantExec.ForceNoRepoRules || (refType == store.RefTypePullRequest && targetBranchCommit == "")
 
+	if s.fouineRelease != nil {
+		if err := s.fouineRelease.VerifyRuntime(); err != nil {
+			markFailed()
+			return &snapshot.ID, fmt.Errorf("verify Fouine runtime: %w", err)
+		}
+	}
 	runRes, runErr := fouinerun.Run(ctx, fouinerun.RunConfig{
 		BinaryPath:   s.cfg.FouineScan.BinaryPath,
 		RulePackPath: rulePackPath,

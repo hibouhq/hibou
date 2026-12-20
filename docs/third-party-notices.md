@@ -62,9 +62,10 @@ aligned with the image. For each Kingfisher version change, copy the tagged
 `LICENSE` and `NOTICE`, review the upstream dependency notices, then run
 `make notices` and `make check-notices`.
 
-For each Fouine version change, verify `LICENSE` (MPL-2.0), `RULES_LICENSE`
-(Apache-2.0), and `THIRD_PARTY_NOTICES.md` from the tagged release, update
-`NOTICES.manual.md`, then run `make notices` and `make check-notices`.
+Hibou downloads Fouine's `LICENSE` (MPL-2.0), `RULES_LICENSE` (Apache-2.0),
+and `THIRD_PARTY_NOTICES.md` alongside the verified release into its cache.
+Fouine upgrades need no change to Hibou's bundled notices. See the
+[deployment guide](DEPLOYMENT.md#upgrade-fouine-independently).
 
 ## From the server
 

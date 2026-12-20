@@ -31,31 +31,18 @@ func TestContainerImagesBundleRequiredNotices(t *testing.T) {
 	dockerfile := readRepoFile(t, root, "Dockerfile")
 	workload := readRepoFile(t, root, "Dockerfile.workload")
 
-	// Main runtime image must bundle Hibou LICENSE + THIRD_PARTY_NOTICES.md
-	// and checksum-verified Fouine LICENSE + RULES_LICENSE + THIRD_PARTY_NOTICES.md.
+	// Main runtime image must bundle Hibou LICENSE + THIRD_PARTY_NOTICES.md.
+	// Fouine is downloaded and verified natively at runtime with its own notices.
 	finalIdx := strings.LastIndex(dockerfile, "\nFROM runtime")
 	if finalIdx < 0 {
 		t.Fatalf("Dockerfile missing final `FROM runtime` stage")
 	}
 	finalStage := dockerfile[finalIdx:]
-	for _, want := range []string{
-		"COPY --chmod=0444 LICENSE THIRD_PARTY_NOTICES.md /usr/local/share/licenses/hibou/",
-		"COPY --from=fouine /out/share/licenses/fouine/ /usr/local/share/licenses/fouine/",
-	} {
-		if !strings.Contains(finalStage, want) {
-			t.Errorf("Dockerfile final stage missing %q", want)
-		}
+	if want := "COPY --chmod=0444 LICENSE THIRD_PARTY_NOTICES.md /usr/local/share/licenses/hibou/"; !strings.Contains(finalStage, want) {
+		t.Errorf("Dockerfile final stage missing %q", want)
 	}
-	for _, want := range []string{
-		"SHA256SUMS",
-		"LICENSE",
-		"RULES_LICENSE",
-		"THIRD_PARTY_NOTICES.md",
-		"sha256sum -c /tmp/fouine-notices.sums",
-	} {
-		if !strings.Contains(dockerfile[:finalIdx], want) {
-			t.Errorf("Dockerfile fouine stage missing %q", want)
-		}
+	if strings.Contains(dockerfile, "/out/share/licenses/fouine/") || strings.Contains(dockerfile, "FROM --platform=$BUILDPLATFORM alpine") && strings.Contains(dockerfile, "FOUINE_VERSION") {
+		t.Errorf("Dockerfile should no longer bundle Fouine or its notices")
 	}
 
 	// Workload image must bundle Hibou LICENSE + THIRD_PARTY_NOTICES.md.

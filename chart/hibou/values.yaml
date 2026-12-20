@@ -130,6 +130,15 @@ hibou:
     tag: ""
     pullPolicy: IfNotPresent
   replicas: 1
+  fouine:
+    # -- Blank uses Hibou's default release when fouineScan.enabled is true.
+    # An explicit stable version also enables distribution to clients without scans.
+    version: ""
+    # -- Verify and use the cache without contacting GitHub Releases.
+    offline: false
+    # -- Optional dedicated claim for the executable cache. The default emptyDir
+    # survives container restarts. A shared claim must support all pod placements.
+    existingClaim: ""
   # -- Delayed background loops for the primary deployment. Leave enabled for
   # combined mode, or disable them here when running dedicated worker pods.
   background:

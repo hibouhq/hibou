@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -29,15 +30,11 @@ var (
 // so they are no defence against that server itself.
 func (s *Server) handleBinVersion(w http.ResponseWriter, r *http.Request) {
 	checksums := map[string]string{}
-	fouineChecksums := map[string]string{}
 	if dir, err := binDir(); err == nil {
 		for _, osName := range binOSes {
 			for _, arch := range binArches {
 				if sum, ok := binChecksum(filepath.Join(dir, binFilename(osName, arch))); ok {
 					checksums[osName+"/"+arch] = sum
-				}
-				if sum, ok := binChecksum(filepath.Join(dir, fouineBinFilename(osName, arch))); ok {
-					fouineChecksums[osName+"/"+arch] = sum
 				}
 			}
 		}
@@ -49,10 +46,10 @@ func (s *Server) handleBinVersion(w http.ResponseWriter, r *http.Request) {
 		"arch":    runtime.GOARCH,
 		"sha256":  checksums,
 	}
-	if len(fouineChecksums) > 0 {
+	if release := s.fouineRelease; release != nil {
 		resp["fouine"] = map[string]any{
-			"version": version.Version,
-			"sha256":  fouineChecksums,
+			"version": release.Version,
+			"sha256":  release.Checksums(),
 		}
 	}
 	api.JSON(w, http.StatusOK, resp)
@@ -144,7 +141,34 @@ func (s *Server) handleBinDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFouineBinDownload(w http.ResponseWriter, r *http.Request) {
-	s.servePlatformBinary(w, r, fouineBinFilename, "fouine binary")
+	release := s.fouineRelease
+	if release == nil {
+		api.JSONError(w, http.StatusNotFound, "Fouine release is not enabled")
+		return
+	}
+	goos, arch := chi.URLParam(r, "os"), chi.URLParam(r, "arch")
+	checksum, ok := release.Checksums()[goos+"/"+arch]
+	if !ok {
+		api.JSONError(w, http.StatusNotFound, "Fouine binary is not available for this platform")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), fouineReleaseTimeout)
+	defer cancel()
+	file, err := release.OpenBinary(ctx, goos, arch)
+	if err != nil {
+		s.log.Warn().Err(err).Str("os", goos).Str("arch", arch).Msg("Fouine binary unavailable")
+		api.JSONError(w, http.StatusBadGateway, "verified Fouine binary unavailable")
+		return
+	}
+	defer func() { _ = file.Close() }()
+	filename := fouineBinFilename(goos, arch)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
+	w.Header().Set("X-Hibou-Version", version.Version)
+	w.Header().Set("X-Fouine-Version", release.Version)
+	w.Header().Set("X-Hibou-SHA256", checksum)
+	w.Header().Set("ETag", fmt.Sprintf("%q", checksum))
+	http.ServeContent(w, r, filename, time.Time{}, file)
 }
 
 func (s *Server) servePlatformBinary(w http.ResponseWriter, r *http.Request, nameFn func(osName, arch string) string, label string) {

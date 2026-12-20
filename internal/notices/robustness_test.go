@@ -33,6 +33,25 @@ func TestRealClassifierCorpus(t *testing.T) {
 			}
 		})
 	}
+	t.Run("Apache-2.0 header", func(t *testing.T) {
+		const header = `Copyright 2021 Example Developers
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.`
+		got, confidence := classifier.Classify([]byte(header))
+		if got != "Apache-2.0" || confidence < minClassifierConfidence {
+			t.Fatalf("classified Apache-2.0 header as %q (%.3f)", got, confidence)
+		}
+	})
 	if id, _ := classifier.Classify([]byte("This is not a licence, it is arbitrary package metadata.")); id != "" {
 		t.Fatalf("classified unknown text as %q", id)
 	}

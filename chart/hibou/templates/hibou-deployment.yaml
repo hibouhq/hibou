@@ -1,4 +1,5 @@
 {{- include "hibou.validateScratchForSecretScan" . -}}
+{{- $fouineEnabled := eq (include "hibou.fouineEnabled" .) "true" -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -62,6 +63,9 @@ spec:
                 name: {{ $forge.existingSecret | default (printf "%s-forge-%d" (include "hibou.fullname" $) $i) }}
             {{- end }}
           env:
+            {{- if $fouineEnabled }}
+            {{- include "hibou.fouineEnv" . | nindent 12 }}
+            {{- end }}
             {{- with (include "hibou.goMemLimit" (dict "resources" .Values.hibou.resources "percent" .Values.hibou.goMemLimitPercent)) }}
             - name: GOMEMLIMIT
               value: {{ . | quote }}
@@ -90,6 +94,9 @@ spec:
                   name: {{ include "hibou.artifactS3CredentialsSecretName" . }}
                   key: secretAccessKey
             {{- end }}
+          {{- if $fouineEnabled }}
+          {{- include "hibou.fouineStartupProbe" . | nindent 10 }}
+          {{- end }}
           livenessProbe:
             httpGet:
               path: {{ .Values.hibou.probes.liveness.path | quote }}
@@ -120,6 +127,9 @@ spec:
               drop:
                 - ALL
           volumeMounts:
+            {{- if $fouineEnabled }}
+            {{- include "hibou.fouineVolumeMount" . | nindent 12 }}
+            {{- end }}
             {{- if eq (include "hibou.artifactFilesystemPersistenceEnabled" .) "true" }}
             - name: artifact-filesystem
               mountPath: {{ include "hibou.artifactFilesystemPath" . | quote }}
@@ -135,6 +145,9 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if $fouineEnabled }}
+        {{- include "hibou.fouineVolume" . | nindent 8 }}
+        {{- end }}
         {{- if eq (include "hibou.artifactFilesystemPersistenceEnabled" .) "true" }}
         - name: artifact-filesystem
           persistentVolumeClaim:

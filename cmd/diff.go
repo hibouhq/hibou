@@ -8,9 +8,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +15,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hibouhq/hibou/internal/changes"
+	"github.com/hibouhq/hibou/internal/cliconfig"
 	"github.com/hibouhq/hibou/internal/executil"
+	"github.com/hibouhq/hibou/internal/fouineclient"
 )
 
 var (
@@ -53,7 +52,7 @@ Examples:
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		diffBranchSet = cmd.Flags().Changed("branch")
-		return runDiff(args)
+		return runDiff(cmd.Context(), args)
 	},
 }
 
@@ -69,10 +68,10 @@ func init() {
 	diffCmd.Flags().BoolVar(&diffOffline, "offline", false, "Run strictly offline without querying the Hibou server")
 	diffCmd.Flags().StringVar(&diffFormat, "format", "text", "Output format: text, json, markdown")
 	diffCmd.Flags().StringVar(&diffFailOn, "fail-on", "", "Exit 1 when any added finding matches: secret, critical, high, any")
-	diffCmd.Flags().StringVar(&diffFouinePath, "fouine-path", "", "Path to the fouine binary (default: HIBOU_FOUINE_PATH, cache, or PATH)")
+	diffCmd.Flags().StringVar(&diffFouinePath, "fouine-path", "", "Path to the fouine binary (default: HIBOU_FOUINE_PATH, configured Hibou server, verified cache, or PATH)")
 }
 
-func runDiff(args []string) error {
+func runDiff(ctx context.Context, args []string) error {
 	dir := "."
 	if len(args) == 1 {
 		dir = args[0]
@@ -84,7 +83,7 @@ func runDiff(args []string) error {
 		return exitError{2, fmt.Errorf("invalid --branch reference %q", diffBranch)}
 	}
 
-	fouineBin, err := resolveCLIFouineBinary()
+	fouineBin, err := resolveCLIFouineBinary(ctx)
 	if err != nil {
 		return exitError{2, err}
 	}
@@ -112,7 +111,7 @@ func runDiff(args []string) error {
 	}
 	cliArgs = append(cliArgs, "--", dir)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
 	stdout, stderr := executil.NewBuffer(32<<20), executil.NewBuffer(64<<10)
@@ -267,49 +266,21 @@ func enrichCLIDiffFromServer(dir string, res *changes.ChangesResult) {
 	})
 }
 
-func resolveCLIFouineBinary() (string, error) {
-	for _, cand := range []string{strings.TrimSpace(diffFouinePath), strings.TrimSpace(os.Getenv("HIBOU_FOUINE_PATH"))} {
-		if cand != "" {
-			abs, err := filepath.Abs(filepath.Clean(cand))
+func resolveCLIFouineBinary(ctx context.Context) (string, error) {
+	override := strings.TrimSpace(diffFouinePath)
+	if override == "" {
+		override = strings.TrimSpace(os.Getenv("HIBOU_FOUINE_PATH"))
+	}
+	var serverURL string
+	if !diffOffline && override == "" {
+		serverURL = strings.TrimSpace(os.Getenv("HIBOU_SERVER"))
+		if serverURL == "" {
+			cfg, err := cliconfig.Load()
 			if err != nil {
-				return "", fmt.Errorf("invalid fouine binary path %q: %w", cand, err)
+				return "", err
 			}
-			if info, err := os.Stat(abs); err == nil && info.Mode().IsRegular() {
-				return abs, nil
-			}
-			return "", fmt.Errorf("configured fouine binary %q does not exist", cand)
+			serverURL = strings.TrimSpace(cfg.Server)
 		}
 	}
-	binName := "fouine"
-	if runtime.GOOS == "windows" {
-		binName = "fouine.exe"
-	}
-	if cacheBase, err := os.UserCacheDir(); err == nil && cacheBase != "" {
-		root := filepath.Join(cacheBase, "hibou", "bin", "fouine")
-		if entries, err := os.ReadDir(root); err == nil {
-			var paths []string
-			for _, e := range entries {
-				if !e.IsDir() {
-					continue
-				}
-				p := filepath.Join(root, e.Name(), binName)
-				if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-					paths = append(paths, p)
-				}
-			}
-			if len(paths) > 0 {
-				sort.Sort(sort.Reverse(sort.StringSlice(paths)))
-				return paths[0], nil
-			}
-		}
-	}
-	if p, err := exec.LookPath("fouine"); err == nil && p != "" {
-		if !filepath.IsAbs(p) {
-			return "", errors.New("refusing relative fouine path from PATH")
-		}
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-			return p, nil
-		}
-	}
-	return "", errors.New("fouine binary not found; install fouine or pass --fouine-path / HIBOU_FOUINE_PATH")
+	return fouineclient.Resolve(ctx, override, serverURL)
 }

@@ -30,7 +30,7 @@ func (g *googleClassifier) Classify(text []byte) (string, float64) {
 	var ids []string
 	confidence := 1.0
 	for _, match := range g.c.Match(text).Matches {
-		if match.MatchType != "License" || match.Confidence < minClassifierConfidence {
+		if (match.MatchType != "License" && match.MatchType != "Header") || match.Confidence < minClassifierConfidence {
 			continue
 		}
 		ids = append(ids, match.Name)

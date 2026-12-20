@@ -2,23 +2,17 @@ package lsp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/hibouhq/hibou/internal/changes"
+	"github.com/hibouhq/hibou/internal/fouineclient"
 )
 
 // localEngineStatus mirrors Fouine's local workspace engine state inside hibou/status.
@@ -496,186 +490,9 @@ func (b *fouineBridge) codeActions(ctx context.Context, p codeActionParams) []co
 	return actions
 }
 
-// resolveFouineBinary resolves `fouine` in Connected Mode without touching
-// GitHub (ADR-062 §4):
-//  1. Explicit `fouinePath` initialization option
-//  2. Configured Hibou server `/api/v1/bin/version` + `/api/v1/bin/fouine/{os}/{arch}`
-//     (cached under UserCacheDir with offline-first cache fallback)
-//  3. Local PATH (`exec.LookPath("fouine")`)
 func (s *Server) resolveFouineBinary(ctx context.Context) (string, error) {
 	s.mu.Lock()
-	override := strings.TrimSpace(s.opts.FouinePath)
-	serverURL := s.server
+	override, serverURL := s.opts.FouinePath, s.server
 	s.mu.Unlock()
-
-	if override != "" {
-		if info, err := os.Stat(override); err == nil && !info.IsDir() {
-			return override, nil
-		}
-		return "", fmt.Errorf("configured fouinePath %q does not exist", override)
-	}
-
-	if serverURL != "" {
-		if p, err := resolveFouineFromHibouServer(ctx, serverURL); err == nil && p != "" {
-			return p, nil
-		}
-	}
-
-	if cached := findLatestCachedFouine(); cached != "" {
-		return cached, nil
-	}
-
-	if p, err := exec.LookPath("fouine"); err == nil && p != "" {
-		return p, nil
-	}
-	return "", errors.New("fouine binary not found in hibou server bundle, local cache, or PATH")
-}
-
-func resolveFouineFromHibouServer(ctx context.Context, serverURL string) (string, error) {
-	key := runtime.GOOS + "/" + runtime.GOARCH
-	binName := "fouine"
-	if runtime.GOOS == "windows" {
-		binName = "fouine.exe"
-	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(serverURL, "/")+"/api/v1/bin/version", nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := client.Do(req) // #nosec G107 -- configured hibou server URL
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("bin version HTTP %d", resp.StatusCode)
-	}
-	var env struct {
-		Data struct {
-			Version string `json:"version"`
-			Fouine  *struct {
-				Version string            `json:"version"`
-				SHA256  map[string]string `json:"sha256"`
-			} `json:"fouine"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&env); err != nil {
-		return "", err
-	}
-	if env.Data.Fouine == nil {
-		return "", errors.New("server does not serve fouine binary")
-	}
-	expected := strings.ToLower(env.Data.Fouine.SHA256[key])
-	if expected == "" {
-		return "", fmt.Errorf("server has no fouine binary for %s", key)
-	}
-	ver := env.Data.Fouine.Version
-	if ver == "" {
-		ver = env.Data.Version
-	}
-	safeVer := sanitizeVersionDir(ver)
-	cacheBase, err := os.UserCacheDir()
-	if err != nil || cacheBase == "" {
-		return "", errors.New("no cache directory")
-	}
-	dir := filepath.Join(cacheBase, "hibou", "bin", "fouine", safeVer)
-	target := filepath.Join(dir, binName)
-	if data, err := os.ReadFile(target); err == nil { // #nosec G304 -- under UserCacheDir/hibou/bin/fouine
-		sum := sha256HexBytes(data)
-		if sum == expected {
-			return target, nil
-		}
-	}
-
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/bin/fouine/%s/%s", strings.TrimRight(serverURL, "/"), runtime.GOOS, runtime.GOARCH), nil)
-	if err != nil {
-		return "", err
-	}
-	dlResp, err := client.Do(dlReq) // #nosec G107 -- configured hibou server URL
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = dlResp.Body.Close() }()
-	if dlResp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("fouine download HTTP %d", dlResp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(dlResp.Body, 200<<20))
-	if err != nil {
-		return "", err
-	}
-	if actual := sha256HexBytes(data); actual != expected {
-		return "", fmt.Errorf("fouine checksum mismatch: got %s want %s", actual, expected)
-	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", err
-	}
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o755); err != nil { // #nosec G306 -- executable binary
-		return "", err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
-	}
-	return target, nil
-}
-
-func findLatestCachedFouine() string {
-	cacheBase, err := os.UserCacheDir()
-	if err != nil || cacheBase == "" {
-		return ""
-	}
-	binName := "fouine"
-	if runtime.GOOS == "windows" {
-		binName = "fouine.exe"
-	}
-	root := filepath.Join(cacheBase, "hibou", "bin", "fouine")
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return ""
-	}
-	type cand struct {
-		path string
-		mod  time.Time
-	}
-	var cands []cand
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		p := filepath.Join(root, e.Name(), binName)
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-			cands = append(cands, cand{path: p, mod: info.ModTime()})
-		}
-	}
-	if len(cands) == 0 {
-		return ""
-	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].mod.After(cands[j].mod) })
-	return cands[0].path
-}
-
-func sanitizeVersionDir(v string) string {
-	var b strings.Builder
-	for _, r := range v {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	out := b.String()
-	if len(out) > 64 {
-		out = out[:64]
-	}
-	if out == "" {
-		return "unknown"
-	}
-	return out
-}
-
-func sha256HexBytes(data []byte) string {
-	h := sha256.Sum256(data)
-	return hex.EncodeToString(h[:])
+	return fouineclient.Resolve(ctx, override, serverURL)
 }

@@ -304,6 +304,9 @@ type GitMirrorConfig struct {
 // FouineScanConfig configures server-side Fouine SAST/IaC execution (ADR-066).
 type FouineScanConfig struct {
 	Enabled          bool
+	Version          string
+	CacheDir         string
+	Offline          bool
 	BinaryPath       string
 	RulePackPath     string
 	TempDir          string
@@ -542,8 +545,11 @@ func Load() (Config, error) {
 	v.SetDefault("git_mirror.dir", "")
 	v.SetDefault("git_mirror.pin_max_age", "168h")
 	v.SetDefault("fouine_scan.enabled", false)
-	v.SetDefault("fouine_scan.binary_path", "/usr/local/bin/fouine")
-	v.SetDefault("fouine_scan.rule_pack_path", "/usr/local/share/fouine/fouine-rules.rpack")
+	v.SetDefault("fouine_scan.version", "")
+	v.SetDefault("fouine_scan.cache_dir", "")
+	v.SetDefault("fouine_scan.offline", false)
+	v.SetDefault("fouine_scan.binary_path", "")
+	v.SetDefault("fouine_scan.rule_pack_path", "")
 	v.SetDefault("fouine_scan.temp_dir", "")
 	v.SetDefault("fouine_scan.max_concurrency", 1)
 	v.SetDefault("fouine_scan.timeout", "5m")
@@ -1003,6 +1009,9 @@ func Load() (Config, error) {
 		GitMirror: gitMirror,
 		FouineScan: FouineScanConfig{
 			Enabled:          v.GetBool("fouine_scan.enabled"),
+			Version:          strings.TrimSpace(v.GetString("fouine_scan.version")),
+			CacheDir:         strings.TrimSpace(v.GetString("fouine_scan.cache_dir")),
+			Offline:          v.GetBool("fouine_scan.offline"),
 			BinaryPath:       strings.TrimSpace(v.GetString("fouine_scan.binary_path")),
 			RulePackPath:     strings.TrimSpace(v.GetString("fouine_scan.rule_pack_path")),
 			TempDir:          strings.TrimSpace(v.GetString("fouine_scan.temp_dir")),

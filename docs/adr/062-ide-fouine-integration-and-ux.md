@@ -356,6 +356,15 @@ Binary acquisition follows two distinct, strict provenance rules by mode:
      IDE global storage. If present, they launch `hibou lsp` using the cached
      binary and surface an `"offline"` / `"server unreachable"` status while
      keeping local `fouine` analysis running.
+   - The connected Go LSP downloads Fouine from
+     `/api/v1/bin/fouine/{os}/{arch}` and verifies it against the platform
+     SHA-256 from `/api/v1/bin/version`. [ADR-066](066-zero-ci-server-side-fouine-sast-and-ci-coexistence.md#fouine-release-selection)
+     allows Fouine upgrades independent of Hibou. The LSP therefore installs
+     each verified binary atomically under
+     `<UserCacheDir>/hibou/bin/fouine/<sha256>/`. Offline lookup rechecks
+     the bytes and skips legacy version-only directories. Connect once after
+     upgrading to populate this cache before going offline. A checksum
+     mismatch stops resolution even if another cached copy is available.
    - Machine/app-level overrides: `hibou.path` (for `hibou`) and
      `hibou.fouine.path` (forwarded via `initializationOptions.fouinePath`).
 

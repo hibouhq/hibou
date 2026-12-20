@@ -20,9 +20,9 @@ case "$1" in
   pull) : ;;
   create) printf 'container-id\n' ;;
   cp)
-    if [[ "$2" == *RULES_LICENSE && "$TEST_MODE" == missing ]]; then exit 1; fi
-    if [[ "$2" == *RULES_LICENSE && "$TEST_MODE" == linked ]]; then ln -s "$TEST_CALLS" "$3"; exit; fi
-    if [[ "$2" == *RULES_LICENSE && "$TEST_MODE" == empty ]]; then : > "$3"; else printf notice > "$3"; fi ;;
+    if [[ "$2" == */hibou/LICENSE && "$TEST_MODE" == missing ]]; then exit 1; fi
+    if [[ "$2" == */hibou/LICENSE && "$TEST_MODE" == linked ]]; then ln -s "$TEST_CALLS" "$3"; exit; fi
+    if [[ "$2" == */hibou/LICENSE && "$TEST_MODE" == empty ]]; then : > "$3"; else printf notice > "$3"; fi ;;
   rm) : ;;
   *) exit 1 ;;
 esac
@@ -42,7 +42,9 @@ test('checks both image platforms and the applicable notices', (t) => {
     assert.equal(result.status, 0, result.stderr)
     assert.equal((log.match(/^create /gm) || []).length, 4)
     assert.equal((log.match(/^pull /gm) || []).length, 4)
-    assert.equal((log.match(/^cp /gm) || []).length, 14)
+    assert.equal((log.match(/^cp .*\/hibou\/LICENSE /gm) || []).length, 4)
+    assert.equal((log.match(/^cp .*\/hibou\/THIRD_PARTY_NOTICES\.md /gm) || []).length, 4)
+    assert.equal((log.match(/^cp /gm) || []).length, 8)
     assert.match(log, /linux\/amd64/)
     assert.match(log, /linux\/arm64/)
 })

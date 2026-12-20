@@ -871,3 +871,20 @@ func TestFouineScanFlagSplit(t *testing.T) {
 		t.Fatal("expected background.fouine_scan.enabled to remain false independently")
 	}
 }
+
+func TestFouineReleaseConfigFromEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HIBOU_FOUINE_SCAN_VERSION", " 0.5.0 ")
+	t.Setenv("HIBOU_FOUINE_SCAN_CACHE_DIR", dir)
+	t.Setenv("HIBOU_FOUINE_SCAN_OFFLINE", "true")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FouineScan.Version != "0.5.0" || cfg.FouineScan.CacheDir != dir || !cfg.FouineScan.Offline {
+		t.Fatalf("Fouine release config was not loaded from the environment: %+v", cfg.FouineScan)
+	}
+	if cfg.FouineScan.BinaryPath != "" || cfg.FouineScan.RulePackPath != "" {
+		t.Fatal("default local paths would bypass release verification")
+	}
+}

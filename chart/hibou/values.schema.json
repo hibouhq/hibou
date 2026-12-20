@@ -3,6 +3,20 @@
   "type": "object",
   "additionalProperties": true,
   "properties": {
+    "hibou": {
+      "type": "object",
+      "properties": {
+        "fouine": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {"type": "string", "pattern": "^((0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*))?$"},
+            "offline": {"type": "boolean"},
+            "existingClaim": {"$ref": "#/definitions/optionalDNSLabel"}
+          }
+        }
+      }
+    },
     "workload": {
       "type": "object",
       "additionalProperties": false,

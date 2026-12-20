@@ -37,6 +37,7 @@ import (
 	"github.com/hibouhq/hibou/internal/delta"
 	"github.com/hibouhq/hibou/internal/events"
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/fouinerelease"
 	"github.com/hibouhq/hibou/internal/fpackcas"
 	"github.com/hibouhq/hibou/internal/gitmirror"
 	"github.com/hibouhq/hibou/internal/kev"
@@ -107,6 +108,7 @@ type Server struct {
 	secretScanBulkSlots        chan struct{}
 	depExtractionSlots         chan struct{}
 	fouineScanSlots            chan struct{}
+	fouineRelease              *fouinerelease.Release
 	// gitMirror is the shared per-pod mirror cache (ADR-066); nil keeps
 	// consumers on their disposable clone paths.
 	gitMirror    *gitmirror.Cache
@@ -403,6 +405,9 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 		return err
 	}
 	s.scanCatalog = scanCatalog
+	if err := s.prepareFouineRelease(); err != nil {
+		return err
+	}
 	s.advisoryScanSlots = make(chan struct{}, max(1, cfg.AdvisoryScan.MaxConcurrency))
 	if len(s.advisoryProviders) == 0 {
 		log.Info().Strs("configured_providers", append([]string(nil), cfg.AdvisoryScan.Providers...)).Msg("advisory scanning disabled: no supported providers are configured")
