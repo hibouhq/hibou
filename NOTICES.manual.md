@@ -408,26 +408,26 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Fouine 0.4.0
+### Fouine 0.5.0
 
 The Hibou image includes the Fouine binary (`fouine-linux-amd64` /
-`fouine-linux-arm64`) and compiled rule pack (`fouine-rules-v0.4.0.rpack`) from
-[hibouhq/fouine v0.4.0](https://github.com/hibouhq/fouine/releases/tag/v0.4.0).
+`fouine-linux-arm64`) and compiled rule pack (`fouine-rules-v0.5.0.rpack`) from
+[hibouhq/fouine v0.5.0](https://github.com/hibouhq/fouine/releases/tag/v0.5.0).
 
 - **Engine binary:** licensed under the **MPL-2.0**. Source code for this
   release is available at
-  [github.com/hibouhq/fouine (tag v0.4.0)](https://github.com/hibouhq/fouine/tree/v0.4.0).
-  See the release's [LICENSE](https://github.com/hibouhq/fouine/blob/v0.4.0/LICENSE)
-  and [THIRD_PARTY_NOTICES.md](https://github.com/hibouhq/fouine/blob/v0.4.0/THIRD_PARTY_NOTICES.md).
-- **Compiled rule pack (`fouine-rules-v0.4.0.rpack`):** licensed under
+  [github.com/hibouhq/fouine (tag v0.5.0)](https://github.com/hibouhq/fouine/tree/v0.5.0).
+  See the release's [LICENSE](https://github.com/hibouhq/fouine/blob/v0.5.0/LICENSE)
+  and [THIRD_PARTY_NOTICES.md](https://github.com/hibouhq/fouine/blob/v0.5.0/THIRD_PARTY_NOTICES.md).
+- **Compiled rule pack (`fouine-rules-v0.5.0.rpack`):** licensed under
   **Apache-2.0 AND MIT** (Apache-2.0 text reproduced in the Kingfisher section
-  above and in [`rules/LICENSE`](https://github.com/hibouhq/fouine/blob/v0.4.0/rules/LICENSE)).
+  above and in [`rules/LICENSE`](https://github.com/hibouhq/fouine/blob/v0.5.0/rules/LICENSE)).
 - **Secret detector catalogue attributions:** derived from Kingfisher v2.22.0
   (Apache-2.0; NOTICE reproduced above), Betterleaks (MIT, Copyright (c) 2026
   Zachary Rice; reproduced above), and OSV-SCALIBR (Apache-2.0; additional file
   notices below).
 
-[MPL-2.0 license](https://github.com/hibouhq/fouine/blob/v0.4.0/LICENSE)
+[MPL-2.0 license](https://github.com/hibouhq/fouine/blob/v0.5.0/LICENSE)
 
 ```text
 Mozilla Public License Version 2.0
