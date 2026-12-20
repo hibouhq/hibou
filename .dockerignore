@@ -3,3 +3,7 @@
 
 # Allow pre-built binaries (slim Dockerfile copies these directly)
 !dist/
+
+# License notices copied into runtime and workload images
+!LICENSE
+!THIRD_PARTY_NOTICES.md
