@@ -6,14 +6,16 @@ hibou:
     tag: ""
     pullPolicy: Always
   replicas: 1
+  # Leave memory headroom for the Fouine subprocess on the combined pod.
+  goMemLimitPercent: 50
   resources:
     requests:
       cpu: 250m
       memory: 256Mi
     limits:
       cpu: "1"
-      # GOMEMLIMIT is derived from this (80%, hibou.goMemLimitPercent).
-      memory: 1536Mi
+      # GOMEMLIMIT is derived from this (50%, hibou.goMemLimitPercent).
+      memory: 2Gi
   # Below Cloudflare's 100 MB request-body cap, so oversized uploads get a
   # clear 413 from Hibou instead of an opaque proxy error. 85 MiB.
   maxUploadSize: "89128960"
@@ -99,6 +101,21 @@ hibou:
     onPush: true
   background:
     secretScan: true
+    fouineScan: true
+  fouineScan:
+    enabled: true
+    maxMemory: 512MiB
+    jobs: "1"
+  licenses:
+    recovery:
+      cargoIndexUrl: https://index.crates.io
+      cargoDownloadUrl: https://static.crates.io/crates
+      npmRegistryUrl: https://registry.npmjs.org
+      pypiRegistryUrl: https://pypi.org
+      mavenRegistryUrl: https://repo1.maven.org/maven2
+      nugetRegistryUrl: https://api.nuget.org/v3-flatcontainer
+      rubygemsRegistryUrl: https://rubygems.org
+      githubApiUrl: https://api.github.com
   scratch:
     enabled: true
     sizeLimit: 5Gi

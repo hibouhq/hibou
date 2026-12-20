@@ -845,3 +845,29 @@ func TestValidateForgeTier(t *testing.T) {
 		t.Fatalf("tier report: err %v, log %q", err, logBuffer.String())
 	}
 }
+
+func TestFouineScanFlagSplit(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load defaults: %v", err)
+	}
+	if cfg.FouineScan.Enabled {
+		t.Fatal("expected fouine_scan.enabled disabled by default")
+	}
+	if cfg.Background.FouineScanEnabled {
+		t.Fatal("expected background.fouine_scan.enabled disabled by default")
+	}
+
+	t.Setenv("HIBOU_FOUINE_SCAN_ENABLED", "true")
+	t.Setenv("HIBOU_BACKGROUND_FOUINE_SCAN_ENABLED", "false")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load with split flags: %v", err)
+	}
+	if !cfg.FouineScan.Enabled {
+		t.Fatal("expected fouine_scan.enabled true from env")
+	}
+	if cfg.Background.FouineScanEnabled {
+		t.Fatal("expected background.fouine_scan.enabled to remain false independently")
+	}
+}

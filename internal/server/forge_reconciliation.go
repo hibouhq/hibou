@@ -706,7 +706,7 @@ func (s *Server) applyObservedRefs(ctx context.Context, repo *store.Repository, 
 			}
 			needsEnqueue := (s.cfg.SecretScan.Enabled && s.cfg.SecretScan.OnPush && kind == store.RefTypeBranch) ||
 				(s.cfg.DepInventory.Enabled && s.cfg.DepInventory.OnPush) ||
-				s.cfg.Background.FouineScanEnabled
+				s.cfg.FouineScan.Enabled
 			if needsEnqueue && applied >= forgeRefApplyBatch {
 				deferred++
 				continue

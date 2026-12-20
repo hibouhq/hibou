@@ -139,6 +139,8 @@ hibou:
     stalePending: true
     # -- Secret scanning loop on the request-serving pod. Off by default: it clones repositories, which competes with request handling. Prefer worker.enabled with worker.background.secretScan. Enabling it here also means raising scratch.sizeLimit, since repository clones are far larger than the default allows.
     secretScan: false
+    # -- Server-side Fouine SAST/IaC loop on the request-serving pod (ADR-066). Off by default: it clones repositories and runs the fouine subprocess. Needs scratch and memory headroom; prefer worker.enabled with worker.background.fouineScan.
+    fouineScan: false
   # -- Writable scratch volume for the request-serving pod. Always mounted: the root filesystem is read-only, and the CVE feed sweep keeps a blobless clone of the CVE list (~10 MB, no file contents) that cannot be made optional without the feed silently watching nothing. TMPDIR points here, so anything else that needs temporary space lands here too and stays bounded by sizeLimit — the omission that caused the Trivy-DB DiskPressure eviction storm.
   scratch:
     mountPath: /var/tmp/hibou
@@ -169,6 +171,38 @@ hibou:
     maxRepoMB: ""
     # -- Per-job scan timeout. Empty uses the app default (5m).
     timeout: ""
+  # -- Server-side Fouine SAST/IaC feature config (shared by API and worker pods via the configmap). enabled gates enqueue + the feature as a whole; the loop that clones and runs fouine is gated separately by background.fouineScan (API pod) / worker.background.fouineScan (worker pod).
+  fouineScan:
+    enabled: false
+    # -- Per-scan Fouine memory limit (e.g. 512MiB). Empty uses the app default (1GiB).
+    maxMemory: ""
+    # -- Fouine worker threads (-j). Empty uses the app default (2).
+    jobs: ""
+    # -- Per-job scan timeout (e.g. 5m). Empty uses the app default (5m).
+    timeout: ""
+    # -- Concurrent Fouine scans per replica. Empty uses the app default (1).
+    maxConcurrency: ""
+  # -- Opt-in registry license evidence recovery (ADR-064 §5). Empty URLs disable the corresponding route. Requires outbound TCP 443 (enabled by default via networkPolicy.externalPorts). Go proxy also requires per-package approval.
+  licenses:
+    recovery:
+      # -- crates.io sparse index base URL (e.g. https://index.crates.io).
+      cargoIndexUrl: ""
+      # -- crates.io crate download base URL (e.g. https://static.crates.io/crates).
+      cargoDownloadUrl: ""
+      # -- npm registry base URL (e.g. https://registry.npmjs.org).
+      npmRegistryUrl: ""
+      # -- PyPI base URL (e.g. https://pypi.org).
+      pypiRegistryUrl: ""
+      # -- Maven repository base URL (e.g. https://repo1.maven.org/maven2).
+      mavenRegistryUrl: ""
+      # -- NuGet flat-container base URL (e.g. https://api.nuget.org/v3-flatcontainer).
+      nugetRegistryUrl: ""
+      # -- RubyGems base URL (e.g. https://rubygems.org).
+      rubygemsRegistryUrl: ""
+      # -- GitHub REST API base URL (e.g. https://api.github.com).
+      githubApiUrl: ""
+      # -- Go module proxy base URL (e.g. https://proxy.golang.org); requires per-package approval.
+      goProxyUrl: ""
   resources:
     requests:
       cpu: 100m

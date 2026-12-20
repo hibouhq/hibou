@@ -169,8 +169,9 @@ type BackgroundConfig struct {
 	// repositories, so a single-replica install must opt in knowingly rather
 	// than discover clone load on its API pod after an upgrade.
 	SecretScanEnabled bool
-	// FouineScanEnabled defaults to false for the same reason: the worker
-	// clones into scratch and runs the fouine subprocess.
+	// FouineScanEnabled defaults to false for the same reason: the loop
+	// clones into scratch and runs the fouine subprocess. Feature enablement
+	// and job enqueueing are gated separately by FouineScan.Enabled.
 	FouineScanEnabled bool
 }
 
@@ -302,6 +303,7 @@ type GitMirrorConfig struct {
 
 // FouineScanConfig configures server-side Fouine SAST/IaC execution (ADR-066).
 type FouineScanConfig struct {
+	Enabled          bool
 	BinaryPath       string
 	RulePackPath     string
 	TempDir          string
@@ -539,6 +541,7 @@ func Load() (Config, error) {
 	v.SetDefault("dep_inventory.poll_interval", "15s")
 	v.SetDefault("git_mirror.dir", "")
 	v.SetDefault("git_mirror.pin_max_age", "168h")
+	v.SetDefault("fouine_scan.enabled", false)
 	v.SetDefault("fouine_scan.binary_path", "/usr/local/bin/fouine")
 	v.SetDefault("fouine_scan.rule_pack_path", "/usr/local/share/fouine/fouine-rules.rpack")
 	v.SetDefault("fouine_scan.temp_dir", "")
@@ -999,6 +1002,7 @@ func Load() (Config, error) {
 		},
 		GitMirror: gitMirror,
 		FouineScan: FouineScanConfig{
+			Enabled:          v.GetBool("fouine_scan.enabled"),
 			BinaryPath:       strings.TrimSpace(v.GetString("fouine_scan.binary_path")),
 			RulePackPath:     strings.TrimSpace(v.GetString("fouine_scan.rule_pack_path")),
 			TempDir:          strings.TrimSpace(v.GetString("fouine_scan.temp_dir")),

@@ -642,7 +642,7 @@ func fouineTriggerForJob(job *store.FouineScanJob, repo *store.Repository, refTy
 }
 
 func (s *Server) maybeEnqueueFouineScan(ctx context.Context, repo *store.Repository, refType store.RefType, refName string, event forge.PushEvent) error {
-	if !s.cfg.Background.FouineScanEnabled || repo == nil || s.queries == nil {
+	if !s.cfg.FouineScan.Enabled || repo == nil || s.queries == nil {
 		return nil
 	}
 	commit := strings.TrimSpace(event.After)
@@ -675,7 +675,7 @@ func (s *Server) maybeEnqueueFouineScan(ctx context.Context, repo *store.Reposit
 }
 
 func (s *Server) maybeEnqueuePRFouineScan(ctx context.Context, repo *store.Repository, ref *store.Ref, headSHA string) error {
-	if !s.cfg.Background.FouineScanEnabled || repo == nil || ref == nil || s.queries == nil {
+	if !s.cfg.FouineScan.Enabled || repo == nil || ref == nil || s.queries == nil {
 		return nil
 	}
 	allowed, _, err := s.fouineScanAllowed(ctx, repo, sastTriggerPullRequest, ref.Name)
@@ -693,7 +693,7 @@ func (s *Server) maybeEnqueuePRFouineScan(ctx context.Context, repo *store.Repos
 }
 
 func (s *Server) enqueueEnrollmentFouineScan(ctx context.Context, repo *store.Repository) {
-	if !s.cfg.Background.FouineScanEnabled || repo == nil || s.queries == nil {
+	if !s.cfg.FouineScan.Enabled || repo == nil || s.queries == nil {
 		return
 	}
 	refName := normalizeStoredRefName(strings.TrimSpace(repo.DefaultBranch))
@@ -719,7 +719,7 @@ func (s *Server) handleTriggerFouineScan(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !s.cfg.Background.FouineScanEnabled {
+	if !s.cfg.FouineScan.Enabled {
 		api.JSONError(w, http.StatusConflict, "server-side fouine scanning is disabled on this instance")
 		return
 	}

@@ -100,6 +100,7 @@ EOF
 	}
 	s.gitMirror = cache
 	s.cfg.GitMirror.MaxBytes = 1 << 30
+	s.cfg.FouineScan.Enabled = true
 	s.cfg.Background.FouineScanEnabled = true
 	s.cfg.FouineScan.BinaryPath = fakeBin
 	s.cfg.FouineScan.TempDir = t.TempDir()

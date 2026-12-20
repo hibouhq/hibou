@@ -97,6 +97,52 @@ data:
   {{- if .Values.hibou.secretScan.timeout }}
   HIBOU_SECRET_SCAN_TIMEOUT: {{ .Values.hibou.secretScan.timeout | quote }}
   {{- end }}
+  {{- /* Worker pods override this via env: the configmap value is the request-serving pod's setting. */}}
+  HIBOU_BACKGROUND_FOUINE_SCAN_ENABLED: {{ .Values.hibou.background.fouineScan | quote }}
+  HIBOU_FOUINE_SCAN_ENABLED: {{ .Values.hibou.fouineScan.enabled | quote }}
+  {{- with .Values.hibou.fouineScan.maxMemory }}
+  HIBOU_FOUINE_SCAN_MAX_MEMORY: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.hibou.fouineScan.jobs }}
+  HIBOU_FOUINE_SCAN_JOBS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.hibou.fouineScan.timeout }}
+  HIBOU_FOUINE_SCAN_TIMEOUT: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.hibou.fouineScan.maxConcurrency }}
+  HIBOU_FOUINE_SCAN_MAX_CONCURRENCY: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.hibou.licenses }}
+  {{- with .recovery }}
+  {{- with .cargoIndexUrl }}
+  HIBOU_LICENSES_RECOVERY_CARGO_INDEX_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .cargoDownloadUrl }}
+  HIBOU_LICENSES_RECOVERY_CARGO_DOWNLOAD_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .npmRegistryUrl }}
+  HIBOU_LICENSES_RECOVERY_NPM_REGISTRY_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .pypiRegistryUrl }}
+  HIBOU_LICENSES_RECOVERY_PYPI_REGISTRY_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .mavenRegistryUrl }}
+  HIBOU_LICENSES_RECOVERY_MAVEN_REGISTRY_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .nugetRegistryUrl }}
+  HIBOU_LICENSES_RECOVERY_NUGET_REGISTRY_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .rubygemsRegistryUrl }}
+  HIBOU_LICENSES_RECOVERY_RUBYGEMS_REGISTRY_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .githubApiUrl }}
+  HIBOU_LICENSES_RECOVERY_GITHUB_API_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .goProxyUrl }}
+  HIBOU_LICENSES_RECOVERY_GO_PROXY_URL: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
   {{- if .Values.hibou.cveFeed.remote }}
   HIBOU_CVE_FEED_REMOTE: {{ .Values.hibou.cveFeed.remote | quote }}
   {{- end }}

@@ -449,7 +449,7 @@ func initializeServerServices(s *Server, cfg config.Config, log zerolog.Logger, 
 	if s.db != nil && cfg.DepInventory.Enabled {
 		s.depExtractionSlots = make(chan struct{}, cfg.DepInventory.MaxConcurrency)
 	}
-	if s.db != nil && cfg.Background.FouineScanEnabled {
+	if s.db != nil && cfg.FouineScan.Enabled && cfg.Background.FouineScanEnabled {
 		s.fouineScanSlots = make(chan struct{}, cfg.FouineScan.MaxConcurrency)
 	}
 	if cfg.GitMirror.Dir != "" {
