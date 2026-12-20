@@ -20,7 +20,7 @@ func TestPGCategoryHistoryStore_BackfillAndFacets(t *testing.T) {
 	ctx := context.Background()
 	db, err := store.New(dsn)
 	if err != nil {
-		t.Fatalf("store.New: %v", err)
+		t.Skipf("database not available: %v", err)
 	}
 	defer func() { _ = db.Close() }()
 	if err := store.Migrate(db); err != nil {
@@ -96,7 +96,7 @@ func TestPGCategoryHistoryStore_Latency1000(t *testing.T) {
 	ctx := context.Background()
 	db, err := store.New(dsn)
 	if err != nil {
-		t.Fatalf("store.New: %v", err)
+		t.Skipf("database not available: %v", err)
 	}
 	defer func() { _ = db.Close() }()
 	if err := store.Migrate(db); err != nil {

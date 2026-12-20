@@ -241,6 +241,12 @@ func (s *Server) handle(ctx, sessionCtx context.Context, stop context.CancelFunc
 			return nil, err
 		}
 		return s.hover(ctx, p), nil
+	case "textDocument/inlayHint":
+		var p inlayHintParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return s.inlayHints(ctx, p), nil
 	case "textDocument/codeAction":
 		var p codeActionParams
 		if err := decode(params, &p); err != nil {
@@ -449,7 +455,8 @@ func (s *Server) initialize(params json.RawMessage) (any, error) {
 				"change":    1, // full
 				"save":      true,
 			},
-			"hoverProvider": true,
+			"hoverProvider":     true,
+			"inlayHintProvider": true,
 			"codeActionProvider": map[string]any{
 				"codeActionKinds": []string{"quickfix"},
 			},

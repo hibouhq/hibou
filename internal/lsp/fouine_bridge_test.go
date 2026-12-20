@@ -208,3 +208,78 @@ func TestFouineBridgeForwardsHover(t *testing.T) {
 		t.Fatalf("expected nil when child returns null hover, got %+v", got)
 	}
 }
+
+func TestInlayHintsCapabilityAndBridgePassthrough(t *testing.T) {
+	t.Parallel()
+
+	var targetURI string
+	s, ws, uri := newMockFouineBridge(t, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		if method != "textDocument/inlayHint" {
+			return nil, nil
+		}
+		var req inlayHintParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			t.Fatalf("unmarshal inlayHintParams: %v", err)
+		}
+		if req.TextDocument.URI != targetURI {
+			return nil, nil
+		}
+		return []map[string]any{
+			{
+				"position":    map[string]any{"line": 2, "character": 18},
+				"label":       "🛡️ command-injection",
+				"paddingLeft": true,
+			},
+		}, nil
+	})
+	targetURI = uri
+
+	// Initialize advertises inlayHintProvider.
+	initRaw, err := s.handle(context.Background(), context.Background(), func() {}, "initialize", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	initMap, ok := initRaw.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected initialize result type %T", initRaw)
+	}
+	caps, _ := initMap["capabilities"].(map[string]any)
+	if caps["inlayHintProvider"] != true {
+		t.Fatalf("expected inlayHintProvider=true, got %#v", caps["inlayHintProvider"])
+	}
+
+	// Passthrough returns child hints.
+	params := inlayHintParams{
+		TextDocument: textDocumentIdentifier{URI: uri},
+		Range:        lspRange{Start: position{Line: 0}, End: position{Line: 10}},
+	}
+	got := s.inlayHints(context.Background(), params)
+	if len(got) != 1 || !strings.Contains(string(got[0]), "command-injection") {
+		t.Fatalf("unexpected inlay hints: %s", string(mustMarshalJSON(t, got)))
+	}
+
+	// Unknown doc returns non-nil empty JSON array ([] not null).
+	unknown := s.inlayHints(context.Background(), inlayHintParams{
+		TextDocument: textDocumentIdentifier{URI: "file:///does/not/exist.go"},
+		Range:        lspRange{Start: position{Line: 0}, End: position{Line: 10}},
+	})
+	if unknown == nil || string(mustMarshalJSON(t, unknown)) != "[]" {
+		t.Fatalf("expected [] for unknown doc, got %s", string(mustMarshalJSON(t, unknown)))
+	}
+
+	// Nil bridge returns non-nil empty JSON array ([] not null).
+	ws.fouine = nil
+	nilBridge := s.inlayHints(context.Background(), params)
+	if nilBridge == nil || string(mustMarshalJSON(t, nilBridge)) != "[]" {
+		t.Fatalf("expected [] for nil bridge, got %s", string(mustMarshalJSON(t, nilBridge)))
+	}
+}
+
+func mustMarshalJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	return b
+}

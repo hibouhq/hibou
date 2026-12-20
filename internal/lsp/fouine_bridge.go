@@ -428,6 +428,39 @@ func (b *fouineBridge) hover(ctx context.Context, p textDocumentPositionParams) 
 	return &h
 }
 
+const maxInlayHints = 500
+
+func (b *fouineBridge) inlayHints(ctx context.Context, p inlayHintParams) []json.RawMessage {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	c, ready := b.conn, b.ready
+	b.mu.Unlock()
+	if !ready || c == nil {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var raw json.RawMessage
+	if err := c.call(callCtx, "textDocument/inlayHint", p, &raw); err != nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var hints []json.RawMessage
+	if err := json.Unmarshal(raw, &hints); err != nil {
+		return nil
+	}
+	if len(hints) > maxInlayHints {
+		hints = hints[:maxInlayHints]
+	}
+	return hints
+}
+
 func (b *fouineBridge) codeActions(ctx context.Context, p codeActionParams) []codeAction {
 	if b == nil {
 		return nil

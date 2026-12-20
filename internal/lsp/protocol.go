@@ -136,6 +136,11 @@ type hover struct {
 	Range    *lspRange     `json:"range,omitempty"`
 }
 
+type inlayHintParams struct {
+	TextDocument textDocumentIdentifier `json:"textDocument"`
+	Range        lspRange               `json:"range"`
+}
+
 type codeActionParams struct {
 	TextDocument textDocumentIdentifier `json:"textDocument"`
 	Range        lspRange               `json:"range"`

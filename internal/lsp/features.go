@@ -420,6 +420,22 @@ func (s *Server) hover(ctx context.Context, p textDocumentPositionParams) *hover
 	return &hover{Contents: markupContent{Kind: "markdown", Value: strings.Join(parts, "\n\n---\n\n")}, Range: &r}
 }
 
+func (s *Server) inlayHints(ctx context.Context, p inlayHintParams) []json.RawMessage {
+	live := s.doc(p.TextDocument.URI)
+	if live == nil {
+		return []json.RawMessage{}
+	}
+	d := s.snapshotDoc(live)
+	if d.ws == nil || d.ws.fouine == nil {
+		return []json.RawMessage{}
+	}
+	hints := d.ws.fouine.inlayHints(ctx, p)
+	if hints == nil {
+		return []json.RawMessage{}
+	}
+	return hints
+}
+
 func hoverMarkdown(server string, repo *repoRef, p placedFinding) string {
 	f := p.f
 	var b strings.Builder

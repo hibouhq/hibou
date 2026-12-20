@@ -34,7 +34,7 @@ func newPublicationFixture(t *testing.T, providerType string) publicationFixture
 	}
 	db, err := store.New(url)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("database not available: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	if err = store.Migrate(db); err != nil {
