@@ -843,6 +843,20 @@ the Hibou server (`/api/v1/bin/version` and
 under `<UserCacheDir>/hibou/bin/fouine/<sha256>/`. Clients never fall back to
 GitHub directly.
 
+#### Scope managed scans for a test corpus
+
+The chart accepts `hibou.fouineScan.repositoryExclusions` keyed by Hibou's
+repository UUID. Each entry can set `paths` to repository-relative globs (`*` and `?` within a segment, `**` across directories) and
+`excludeRustTests` to omit findings inside Rust `#[cfg(test)]` items. See
+`infra/dogfood/values-dogfood.yaml` for the policy scoped to Fouine itself.
+Other repositories keep their existing coverage. The deployment operator
+controls these settings. A scanned pull request cannot change them.
+
+Fouine 0.5.0 supports the path exclusions only. Inline Rust filtering requires
+a build supporting `--exclude-rust-tests`. These settings leave test execution
+and rule validation enabled. Excluded code counts as partial coverage, so old
+findings may remain listed as `not_rechecked` until triaged.
+
 #### Upgrade Fouine independently
 
 Set `hibou.fouine.version` to a stable Fouine version without a leading `v`

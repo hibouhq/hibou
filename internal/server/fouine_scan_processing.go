@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/mod/semver"
 
 	"github.com/hibouhq/hibou/internal/api"
 	"github.com/hibouhq/hibou/internal/findings"
@@ -389,15 +390,22 @@ func (s *Server) executeFouineScanJob(ctx context.Context, job *store.FouineScan
 			return &snapshot.ID, fmt.Errorf("verify Fouine runtime: %w", err)
 		}
 	}
+	exclusions := s.cfg.FouineScan.RepositoryExclusions[repo.ID.String()]
+	if exclusions.ExcludeRustTests && s.fouineRelease != nil && semver.Compare("v"+s.fouineRelease.Version, "v0.5.1") < 0 {
+		// Older releases predate the inline Rust test flag.
+		exclusions.ExcludeRustTests = false
+	}
 	runRes, runErr := fouinerun.Run(ctx, fouinerun.RunConfig{
-		BinaryPath:   s.cfg.FouineScan.BinaryPath,
-		RulePackPath: rulePackPath,
-		SourceDir:    srcDir,
-		CacheDir:     cacheDir,
-		ScratchDir:   slot,
-		Jobs:         s.cfg.FouineScan.Jobs,
-		MaxMemory:    s.cfg.FouineScan.MaxMemory,
-		NoRepoRules:  noRepoRules,
+		BinaryPath:       s.cfg.FouineScan.BinaryPath,
+		RulePackPath:     rulePackPath,
+		SourceDir:        srcDir,
+		CacheDir:         cacheDir,
+		ScratchDir:       slot,
+		Jobs:             s.cfg.FouineScan.Jobs,
+		MaxMemory:        s.cfg.FouineScan.MaxMemory,
+		NoRepoRules:      noRepoRules,
+		ExcludePaths:     exclusions.Paths,
+		ExcludeRustTests: exclusions.ExcludeRustTests,
 	})
 	// Immediately discard the unpacked repository tree as required by ADR-066 §2.
 	_ = os.RemoveAll(srcDir)

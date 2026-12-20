@@ -104,6 +104,29 @@ hibou:
     fouineScan: true
   fouineScan:
     enabled: true
+    repositoryExclusions:
+      # hibouhq/fouine only. Keep scanning the rule definitions and tooling.
+      acfdf63e-97bd-418c-a8fe-6f19592ffd1d:
+        excludeRustTests: true
+        paths:
+          - "bench/holdouts/*/corpus/**"
+          - "crates/*/tests/**"
+          - "rules/*/H-*.c"
+          - "rules/*/H-*.cpp"
+          - "rules/*/H-*.cs"
+          - "rules/*/H-*.go"
+          - "rules/*/H-*.java"
+          - "rules/*/H-*.kt"
+          - "rules/*/H-*.php"
+          - "rules/*/H-*.py"
+          - "rules/*/H-*.rb"
+          - "rules/*/H-*.rs"
+          - "rules/*/H-*.sh"
+          - "rules/*/H-*.dash"
+          - "rules/*/H-*.ts"
+          - "rules/iac/H-*.Dockerfile"
+          - "rules/iac/H-*.k8s.yaml"
+          - "rules/iac/H-*.tf"
     maxMemory: 512MiB
     jobs: "1"
   licenses:

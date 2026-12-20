@@ -319,6 +319,8 @@ type FouineScanConfig struct {
 	MaxCheckoutBytes int64
 	MaxFiles         int
 	MaxFileBytes     int64
+
+	RepositoryExclusions map[string]FouineRepositoryExclusion
 }
 
 // KEVSourceConfig is one catalog's switch and mirror override.
@@ -548,6 +550,7 @@ func Load() (Config, error) {
 	v.SetDefault("fouine_scan.version", "")
 	v.SetDefault("fouine_scan.cache_dir", "")
 	v.SetDefault("fouine_scan.offline", false)
+	v.SetDefault("fouine_scan.repository_exclusions", "")
 	v.SetDefault("fouine_scan.binary_path", "")
 	v.SetDefault("fouine_scan.rule_pack_path", "")
 	v.SetDefault("fouine_scan.temp_dir", "")
@@ -774,6 +777,10 @@ func Load() (Config, error) {
 		if gitMirror.MaxBytes <= 0 {
 			return Config{}, errors.New("parsing git_mirror.max_bytes: must be positive when git_mirror.dir is set")
 		}
+	}
+	fouineRepositoryExclusions, err := parseFouineRepositoryExclusions(v.GetString("fouine_scan.repository_exclusions"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parsing fouine_scan.repository_exclusions: %w", err)
 	}
 	fouineTimeout, err := time.ParseDuration(v.GetString("fouine_scan.timeout"))
 	if err != nil || fouineTimeout <= 0 {
@@ -1024,6 +1031,8 @@ func Load() (Config, error) {
 			MaxCheckoutBytes: fouineMaxCheckoutBytes,
 			MaxFiles:         fouineMaxFiles,
 			MaxFileBytes:     fouineMaxFileBytes,
+
+			RepositoryExclusions: fouineRepositoryExclusions,
 		},
 		Metrics:      metricsCfg,
 		StorageUsage: storageUsage,

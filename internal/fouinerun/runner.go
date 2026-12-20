@@ -68,6 +68,12 @@ func Run(ctx context.Context, cfg RunConfig) (*RunResult, error) {
 	if cfg.NoRepoRules {
 		args = append(args, "--no-repo-rules")
 	}
+	for _, pattern := range cfg.ExcludePaths {
+		args = append(args, "--exclude="+pattern)
+	}
+	if cfg.ExcludeRustTests {
+		args = append(args, "--exclude-rust-tests")
+	}
 	args = append(args, "--", cfg.SourceDir)
 
 	// #nosec G204 -- fixed operator-configured binary and structured argv.

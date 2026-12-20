@@ -183,6 +183,9 @@ hibou:
   # -- Server-side Fouine SAST/IaC feature config (shared by API and worker pods via the configmap). enabled gates enqueue + the feature as a whole; the loop that clones and runs fouine is gated separately by background.fouineScan (API pod) / worker.background.fouineScan (worker pod).
   fouineScan:
     enabled: false
+    # -- Trusted scan exclusions keyed by Hibou repository UUID. Paths are
+    # repository-relative globs. Exclusions leave coverage explicitly partial.
+    repositoryExclusions: {}
     # -- Per-scan Fouine memory limit (e.g. 512MiB). Empty uses the app default (1GiB).
     maxMemory: ""
     # -- Fouine worker threads (-j). Empty uses the app default (2).

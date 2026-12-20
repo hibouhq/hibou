@@ -14,6 +14,10 @@
   value: {{ dig "offline" false $fouine | quote }}
 - name: HIBOU_FOUINE_SCAN_CACHE_DIR
   value: /var/cache/hibou/fouine
+{{- with .Values.hibou.fouineScan.repositoryExclusions }}
+- name: HIBOU_FOUINE_SCAN_REPOSITORY_EXCLUSIONS
+  value: {{ . | mustToJson | quote }}
+{{- end }}
 {{- end -}}
 
 {{- define "hibou.fouineStartupProbe" -}}

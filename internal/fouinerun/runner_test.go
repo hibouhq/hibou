@@ -113,12 +113,23 @@ func TestRunScrubsEnvAndKillsProcessGroup(t *testing.T) {
 	body := `#!/bin/sh
 set -eu
 env | grep -E '^(HIBOU_|AWS_)' && exit 99
+managed=false
+test_paths=false
+rule_paths=false
+rust_tests=false
 sarif=""
 prev=""
 for a in "$@"; do
+  case "$a" in
+    --managed) managed=true ;;
+    '--exclude=crates/*/tests/**') test_paths=true ;;
+    '--exclude=rules/**') rule_paths=true ;;
+    --exclude-rust-tests) rust_tests=true ;;
+  esac
   if [ "$prev" = "--sarif-output" ]; then sarif="$a"; fi
   prev="$a"
 done
+"$managed" && "$test_paths" && "$rule_paths" && "$rust_tests" || exit 98
 printf '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"fouine"}},"results":[]}]}' > "$sarif"
 `
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
@@ -126,11 +137,13 @@ printf '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"fouine"}},"results
 	}
 
 	res, err := Run(context.Background(), RunConfig{
-		BinaryPath: script,
-		SourceDir:  srcDir,
-		ScratchDir: dir,
-		Jobs:       2,
-		MaxMemory:  "512MiB",
+		BinaryPath:       script,
+		SourceDir:        srcDir,
+		ScratchDir:       dir,
+		Jobs:             2,
+		MaxMemory:        "512MiB",
+		ExcludePaths:     []string{"crates/*/tests/**", "rules/**"},
+		ExcludeRustTests: true,
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)

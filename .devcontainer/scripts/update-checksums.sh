@@ -53,9 +53,11 @@ from_sibling() { # url suffix
 
 # GitHub release asset digest (for projects without a checksums file).
 from_gh_digest() { # url owner/repo tag
-    local name auth=() sha
+    local name auth=() sha github_token="${GITHUB_TOKEN:-}"
     name="$(basename "$1")"
-    [ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+    if [ -n "${github_token}" ]; then
+        auth=(-H "Authorization: Bearer ${github_token}")
+    fi
     sha="$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/$2/releases/tags/$3" \
         | python3 -c 'import json,sys; n=sys.argv[1]; print(next(a["digest"] for a in json.load(sys.stdin)["assets"] if a["name"]==n).removeprefix("sha256:"))' "${name}")"
     emit "${sha}" "$1"

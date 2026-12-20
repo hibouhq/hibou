@@ -6,6 +6,9 @@
 # Inputs (env): VERSION, IS_LATEST, DOCS_RELEASE (optional). Run from the repository root.
 set -euo pipefail
 
+: "${VERSION:?set VERSION to the docs version to publish}"
+: "${IS_LATEST:?set IS_LATEST to true or false}"
+
 mkdir -p _site
 
 # Custom domain for GitHub Pages. This MUST be re-written into the

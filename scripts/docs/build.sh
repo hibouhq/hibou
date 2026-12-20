@@ -5,6 +5,8 @@
 # Inputs (env): DOCS_VERSION, DOCS_RELEASE (optional), IS_LATEST (optional).
 set -euo pipefail
 
+: "${DOCS_VERSION:?set DOCS_VERSION to the docs version to build}"
+
 cd docs
 npm ci
 DOCS_BASE="/${DOCS_VERSION}" \

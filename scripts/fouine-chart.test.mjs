@@ -72,6 +72,15 @@ test('packaged chart activates the downloader with existing dogfood values', t =
         '--show-only', 'templates/hibou-deployment.yaml'], { encoding: 'utf8' })
     assert.equal(dogfood.status, 0, dogfood.stderr)
     checkDownloader(dogfood.stdout)
+    const policy = dogfood.stdout.match(/name: HIBOU_FOUINE_SCAN_REPOSITORY_EXCLUSIONS\s+value: (.+)/)
+    assert.ok(policy)
+    const exclusions = JSON.parse(JSON.parse(policy[1]))
+    const id = 'acfdf63e-97bd-418c-a8fe-6f19592ffd1d'
+    assert.deepEqual(Object.keys(exclusions), [id])
+    assert.equal(exclusions[id].excludeRustTests, true)
+    assert.ok(exclusions[id].paths.includes('crates/*/tests/**'))
+    assert.ok(!exclusions[id].paths.includes('rules/**'))
+    assert.doesNotMatch(render(...enabled).stdout, /HIBOU_FOUINE_SCAN_REPOSITORY_EXCLUSIONS/)
 })
 
 test('rejects invalid versions and obsolete installer image configuration', () => {
