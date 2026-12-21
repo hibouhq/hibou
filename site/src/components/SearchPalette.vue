@@ -150,7 +150,7 @@ const entity = computed<DetectedEntity | null>(() => {
     if (pattern.re.test(value)) return { label: pattern.label }
   }
   if (/\bpkg:[a-z.+-]+\/\S+/i.test(value)) return { label: 'package' }
-  if (/^[0-9a-f]{7,40}$/i.test(value)) return { label: 'commit' }
+  if (/^[0-9a-f]{7,64}$/i.test(value)) return { label: 'commit' }
   return null
 })
 

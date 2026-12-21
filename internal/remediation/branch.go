@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/hibouhq/hibou/internal/forge"
+	"github.com/hibouhq/hibou/internal/gitoid"
 )
 
 // BranchName uses exactly one slash while keeping differently named targets distinct.
@@ -43,9 +44,5 @@ func BranchName(target, baseSHA, artifactSHA256 string) (string, error) {
 }
 
 func validSHA(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	return gitoid.IsFull(s)
 }

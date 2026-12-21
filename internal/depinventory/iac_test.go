@@ -71,3 +71,59 @@ func TestExtractIaC(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractIaCGitPinObjectFormats(t *testing.T) {
+	sha1Pin := "0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32"
+	sha256Pin := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	invalid39 := sha1Pin[:39]
+	invalid41 := sha1Pin + "a"
+	invalid63 := sha256Pin[:63]
+	invalid65 := sha256Pin + "a"
+
+	root := t.TempDir()
+	writeFile(t, root, ".github/workflows/pins.yml", "jobs:\n  build:\n    steps:\n"+
+		"      - uses: acme/sha1@"+sha1Pin+"\n"+
+		"      - uses: acme/sha256@"+sha256Pin+"\n"+
+		"      - uses: acme/len39@"+invalid39+"\n"+
+		"      - uses: acme/len41@"+invalid41+"\n"+
+		"      - uses: acme/len63@"+invalid63+"\n"+
+		"      - uses: acme/len65@"+invalid65+"\n")
+	writeFile(t, root, ".gitlab-ci.yml", "include:\n"+
+		"  - project: group/sha1-proj\n    ref: "+sha1Pin+"\n"+
+		"  - project: group/sha256-proj\n    ref: "+sha256Pin+"\n"+
+		"  - project: group/bad-proj\n    ref: "+invalid63+"\n"+
+		"  - component: gitlab.example.com/group/sha256-comp@"+sha256Pin+"\n"+
+		"  - component: gitlab.example.com/group/bad-comp@"+invalid41+"\n")
+
+	inv, err := Extract(context.Background(), root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Resolution{
+		"acme/sha1":                                ResolutionRecorded,
+		"acme/sha256":                              ResolutionRecorded,
+		"acme/len39":                               ResolutionDeclared,
+		"acme/len41":                               ResolutionDeclared,
+		"acme/len63":                               ResolutionDeclared,
+		"acme/len65":                               ResolutionDeclared,
+		"group/sha1-proj":                          ResolutionRecorded,
+		"group/sha256-proj":                        ResolutionRecorded,
+		"group/bad-proj":                           ResolutionDeclared,
+		"gitlab.example.com/group/sha256-comp":     ResolutionRecorded,
+		"gitlab.example.com/group/bad-comp":        ResolutionDeclared,
+	}
+	seen := map[string]bool{}
+	for _, c := range inv.Components {
+		expected, ok := want[c.Name]
+		if !ok {
+			continue
+		}
+		seen[c.Name] = true
+		if c.Resolution != expected {
+			t.Errorf("%s (%s): resolution = %s, want %s", c.Name, c.Version, c.Resolution, expected)
+		}
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("matched %d components, want %d", len(seen), len(want))
+	}
+}

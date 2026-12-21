@@ -6,14 +6,18 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/hibouhq/hibou/internal/gitoid"
 )
 
 var (
-	commitSHAPattern      = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
-	maintenanceCommitSHA  = commitSHAPattern
 	artifactDigestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	maintenanceRefName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 )
+
+func isCommitSHA(value string) bool {
+	return gitoid.IsLower(value)
+}
 
 // AtomicRemediationRequest describes a verified dependency remediation to commit
 // and open as a pull/merge request against Target.

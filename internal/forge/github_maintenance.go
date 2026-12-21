@@ -37,7 +37,7 @@ func (g *GitHub) maintenanceRef(ctx context.Context, owner, prefix, kind, name s
 	if err != nil {
 		return "", "", false, err
 	}
-	if !maintenanceCommitSHA.MatchString(response.Object.SHA) {
+	if !isCommitSHA(response.Object.SHA) {
 		return "", "", false, errors.New("forge returned an invalid object SHA")
 	}
 	return response.Object.SHA, response.Object.Type, true, nil
@@ -47,7 +47,7 @@ func (g *GitHub) confirmedMaintenanceSource(ctx context.Context, owner, prefix, 
 	if err := ValidateMaintenanceRef(tag); err != nil {
 		return "", err
 	}
-	if !maintenanceCommitSHA.MatchString(expected) {
+	if !isCommitSHA(expected) {
 		return "", errors.New("full pinned release SHA required")
 	}
 	sha, kind, exists, err := g.maintenanceRef(ctx, owner, prefix, "tags", tag)
@@ -73,7 +73,7 @@ func (g *GitHub) confirmedMaintenanceSource(ctx context.Context, owner, prefix, 
 			return "", err
 		}
 		sha, kind = annotation.Object.SHA, annotation.Object.Type
-		if !maintenanceCommitSHA.MatchString(sha) {
+		if !isCommitSHA(sha) {
 			return "", errors.New("source tag contains an invalid object SHA")
 		}
 	}
